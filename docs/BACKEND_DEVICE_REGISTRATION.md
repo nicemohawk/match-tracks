@@ -228,6 +228,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   untagged and its uuid is listed in the response's `untagged_sessions`. A
   session whose uuid already belongs to another device is skipped and listed in
   `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
+  This also holds when another device stores the same uuid while the upload is
+  in flight: the upload no longer replaces that match, and the session is listed
+  as `uuid_taken` (and left out of `added_sessions`).
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
   server-minted uuid, returned in `added_sessions` / `added_fields`.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions

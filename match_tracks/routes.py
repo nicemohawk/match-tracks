@@ -83,27 +83,24 @@ def _upsert_player(device_id, player_name, team_code):
 
 
 def _save_match_record(match_uuid, existing_match, field_values):
-    """Save a Match idempotently by uuid, tolerating a concurrent insert of the
-    same uuid (the client's retry queue may double-fire one session)."""
+    """Write ``field_values`` to match ``match_uuid`` for ``field_values['device_id']``;
+    False when another device owns the uuid. Race-safe like
+    ``events._upsert_own_event``: a new match is a strict insert (a plain save()
+    on an explicit primary key would replace a row a concurrent upload just
+    inserted) and an existing one is updated only while it belongs to the
+    uploading device. The client's retry queue may double-fire one session, so
+    a duplicate insert of the device's own uuid falls through to the update."""
     from mongoengine import NotUniqueError
 
-    match = existing_match or Match(uuid=match_uuid)
-    for key, value in field_values.items():
-        setattr(match, key, value)
-    try:
-        match.save()
-        return
-    except NotUniqueError:
-        pass
-    # The concurrent insert won; reload the winning row and apply our values.
-    match = Match.objects(uuid=match_uuid).first()
-    if match is None:
-        raise RuntimeError('match vanished after duplicate-key on insert')
-    if match.device_id != field_values.get('device_id'):
-        return  # another device's upload won the race for this uuid; never overwrite it
-    for key, value in field_values.items():
-        setattr(match, key, value)
-    match.save()
+    if existing_match is None:
+        try:
+            Match(uuid=match_uuid, **field_values).save(force_insert=True)
+            return True
+        except NotUniqueError:
+            pass  # a concurrent insert won; update it only if it is ours
+    owned = Match.objects(uuid=match_uuid, device_id=field_values['device_id'])
+    return bool(owned.update_one(
+        **{f'set__{name}': value for name, value in field_values.items()}))
 
 
 def _parse_timestamp(value):
@@ -452,7 +449,13 @@ def add_session(identifier):
     # --- Extended dual-write into the top-level Match collection ---
     rejected_events = []
     for session_dict in json_data:
-        rejected_events += _upsert_match_from_session(device_id, session_dict)
+        session_rejected_events = _upsert_match_from_session(device_id, session_dict)
+        if session_rejected_events is None:  # another device stored the uuid meanwhile
+            taken_uuid = str(session_dict['uuid']).lower()
+            rejected_sessions.append({'uuid': taken_uuid, 'reason': 'uuid_taken'})
+            result = [entry for entry in result if entry.get('uuid') != taken_uuid]
+        else:
+            rejected_events += session_rejected_events
 
     return jsonify({'added_sessions': result,
                     'untagged_sessions': untagged_sessions,
@@ -540,7 +543,8 @@ def _drop_unauthorized_team_tags(device_id, session_dicts):
 
 def _upsert_match_from_session(device_id, session_dict):
     """Upsert a Match (and related Team/Player rows) from one session dict.
-    Returns the session's events refused because another device owns their id."""
+    Returns the session's events refused because another device owns their id,
+    or None when the match uuid itself belongs to another device."""
     match_uuid = session_dict.get('uuid')
     if not match_uuid:
         return []
@@ -548,7 +552,7 @@ def _upsert_match_from_session(device_id, session_dict):
 
     existing_match = Match.objects(uuid=match_uuid).first()
     if existing_match is not None and existing_match.device_id != device_id:
-        return []  # the uuid belongs to another device (M-4)
+        return None  # the uuid belongs to another device (M-4)
     is_new = existing_match is None
 
     team_code = session_dict.get('team_code')
@@ -580,7 +584,7 @@ def _upsert_match_from_session(device_id, session_dict):
     from match_tracks.sports_config import normalized_sport_id
 
     events = session_dict.get('events') or []
-    _save_match_record(match_uuid, existing_match, dict(
+    saved = _save_match_record(match_uuid, existing_match, dict(
         device_id=device_id,
         field_uuid=field_uuid_value,
         recorded_at=_parse_timestamp(session_dict.get('recorded_at')),
@@ -591,6 +595,8 @@ def _upsert_match_from_session(device_id, session_dict):
         team_code=team_code,
         sport_id=normalized_sport_id(sport_id),
     ))
+    if not saved:
+        return None
 
     # §11: reconcile this match's events into the team timeline — the uploaded
     # copy is authoritative (coach_label kept), and provisional live events the

@@ -59,6 +59,38 @@ def test_save_match_survives_concurrent_insert(app, monkeypatch):
     assert rows.first().team_code == 'NEW'   # our values applied over the winner
 
 
+def test_racing_upload_of_another_devices_match_uuid_is_rejected(client, monkeypatch):
+    """Another device stores the same match uuid between this upload's ownership
+    check and its write: the upload must not replace that row (a plain save()
+    on an explicit primary key is an upsert) and reports the uuid as taken."""
+    from mongoengine.queryset import QuerySet
+    from tests.helpers import make_session_payload, new_uuid
+
+    uploader, other_device = new_uuid(), new_uuid()
+    original_first = QuerySet.first
+    armed = [True]
+
+    def racing_first(queryset):
+        if armed[0] and queryset._document is Match and queryset._query.get('_id') == 'm-race':
+            armed[0] = False
+            Match(uuid='m-race', device_id=other_device, team_code='THEIRS').save(
+                force_insert=True)
+            return None
+        return original_first(queryset)
+
+    monkeypatch.setattr(QuerySet, 'first', racing_first)
+    response = client.post(f'/devices/{uploader}/sessions/', headers={'X-Device-ID': uploader},
+                           json={'sessions': [make_session_payload(
+                               'm-race', '2026-07-14T02:00:00Z', [[1, 2]])]})
+
+    assert response.status_code == 200
+    stored = Match.objects(uuid='m-race').first()
+    assert stored.device_id == other_device and stored.team_code == 'THEIRS'
+    body = response.get_json()
+    assert body['rejected_sessions'] == [{'uuid': 'm-race', 'reason': 'uuid_taken'}]
+    assert body['added_sessions'] == []
+
+
 def test_ingest_batch_with_shared_player_and_team_is_idempotent(client, admin_headers, membership):
     """Sequential sanity: many sessions for one device sharing a player/team
     upsert cleanly to a single Player/Team and one Match each."""
