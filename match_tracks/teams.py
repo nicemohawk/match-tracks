@@ -274,6 +274,7 @@ def restore_member(code, member_id):
             row.role = 'player'
         row.save()
         memberships.log_audit(canonical, 'restore', subject_member_id=member_id)
+        memberships.reassign_captain(canonical)  # in case the captain left meanwhile
     return '', 204
 
 

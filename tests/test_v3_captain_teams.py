@@ -201,6 +201,33 @@ def test_removed_members_matches_leave_the_totals(client, device_key):
     assert not any(p['player_name'] == 'Mover' for p in after)
 
 
+def test_restore_racing_the_captains_leave_elects_a_captain(client, device_key, monkeypatch):
+    """The captain passes restore's role check, then leaves before the restore
+    lands: the restored member, now the only one, must be captain at once."""
+    from match_tracks import memberships
+    cap_id, member_id_device = '5d0c3a52-7f0e-4c1e-9a43-0c7f3c1d2b10', '6e1d4b63-8a1f-4d2f-8b54-1d8a4d2e3c21'
+    cap = _secret_headers(client, device_key, 'v3-c4c-key', cap_id)
+    member = _secret_headers(client, device_key, 'v3-m4c-key', member_id_device)
+    code = create_team(client)
+    _join(client, cap, cap_id, code)
+    _join(client, member, member_id_device, code)
+    member_member_id = _member_id(member_id_device, code)
+    assert client.delete(f'/teams/{code}/members/{member_member_id}', headers=cap).status_code == 204
+
+    original_require_captain = memberships.require_captain
+
+    def captain_leaves_after_the_check(team_code):
+        denial = original_require_captain(team_code)
+        DeviceTeamMembership.objects(device_id=cap_id, team_code=team_code).delete()
+        return denial
+
+    monkeypatch.setattr(memberships, 'require_captain', captain_leaves_after_the_check)
+    restored = client.post(f'/teams/{code}/members/{member_member_id}/restore', headers=cap)
+    assert restored.status_code == 204
+    assert DeviceTeamMembership.objects(
+        device_id=member_id_device, team_code=code).first().role == 'captain'
+
+
 # --- Acceptance #5 ---------------------------------------------------------
 
 def test_captain_deletion_promotes_longest_standing_member(client, device_key):
