@@ -119,18 +119,14 @@ def effective_device_id():
     """The device acting in the current request, or None.
 
     App routes: the device authenticated by ``device_auth_required``. Operator
-    routes: whatever ``X-Device-ID`` names (for audit attribution), else None.
+    routes: always None. An operator is not a device, and ``X-Device-ID`` on an
+    operator request is an unauthenticated claim that must never feed
+    authorization or audit attribution.
     """
     principal = current_principal()
-    if not principal:
+    if not principal or principal.get('admin'):
         return None
-    if not principal.get('admin'):
-        return principal.get('device_id')
-
-    header_device_id = request.headers.get('X-Device-ID')
-    if header_device_id and is_valid_device_id(header_device_id):
-        return header_device_id.lower()
-    return None
+    return principal.get('device_id')
 
 
 def hash_device_secret(secret):

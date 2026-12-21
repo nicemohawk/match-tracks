@@ -286,7 +286,17 @@ def owner_denial(team):
 
 def log_audit(team_code, action, subject_member_id=None, detail=None,
               subject_device_id=None):
-    """Record a role change / removal / operator action for 90 days (V3 §3/§7)."""
+    """Record a role change / removal / operator action for 90 days (V3 §3/§7).
+
+    A device action records the authenticated device as ``actor_device``. An
+    operator action has no device actor; the operator's label goes in ``detail``.
+    """
+    principal = current_principal()
+    if principal and principal.get('admin'):
+        label = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
+        if not any(marker + label in (detail or '')
+                   for marker in ('operator=', 'admin:', 'reviewer=')):
+            detail = ' '.join(part for part in (detail, 'operator=%s' % label) if part)
     AuditLog(team_code=team_code, action=action,
              actor_device=effective_device_id(),
              subject_member_id=subject_member_id, detail=detail,

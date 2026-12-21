@@ -152,3 +152,33 @@ def test_operator_route_resolves_rotated_current_code(bare_client, admin_headers
                                  headers=admin_headers)
     assert response.status_code == 200
     assert Team.objects(code=code).first().name == 'Team 1'
+
+
+def test_operator_audit_row_ignores_a_spoofed_device_header(client, bare_client, admin_headers,
+                                                            device_key, membership):
+    """S10-02: X-Device-ID on an operator request is an unauthenticated claim."""
+    _, code = _owned_team(client, device_key, membership)
+    spoofed = '99999999-9999-4999-8999-999999999999'
+
+    response = bare_client.patch(f'/operator/teams/{code}', json={'name': 'Team 2'},
+                                 headers={**admin_headers, 'X-Device-ID': spoofed})
+
+    assert response.status_code == 200
+    entry = AuditLog.objects(team_code=code, action='operator_team_renamed').first()
+    assert entry.actor_device is None
+    assert 'operator=bob' in entry.detail
+    assert spoofed not in (entry.detail or '')
+
+
+def test_operator_secret_revocation_audit_has_no_claimed_device(
+        bare_client, admin_headers, issue_device_secret):
+    victim = '88888888-8888-4888-8888-888888888888'
+    issue_device_secret(victim)
+    spoofed = '99999999-9999-4999-8999-999999999999'
+    response = bare_client.delete(f'/devices/{victim}/secret',
+                                  headers={**admin_headers, 'X-Device-ID': spoofed})
+    assert response.status_code == 204
+    entry = AuditLog.objects(action='device_secret_revoked').first()
+    assert entry.actor_device is None
+    assert entry.subject_device_id == victim
+    assert entry.detail == 'admin:bob'
