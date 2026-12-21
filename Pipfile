@@ -5,11 +5,11 @@ name = "pypi"
 
 [packages]
 flask = ">=3.1,<4"
-werkzeug = ">=3.1,<4"
-pymongo = ">=4.6,<5"
+werkzeug = ">=3.1.9,<4"
+pymongo = ">=4.20.3,<5"
 mongoengine = ">=0.29,<0.30"
-marshmallow = ">=3.20,<4"
-gunicorn = ">=23"
+marshmallow = ">=4.4.0,<5"
+gunicorn = ">=27.0.1"
 flask-httpauth = "*"
 cryptography = ">=43"
 
