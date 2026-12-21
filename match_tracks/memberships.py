@@ -29,6 +29,7 @@ memberships_blueprint = Blueprint('memberships', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 CHALLENGE_LIFETIME = timedelta(minutes=5)
+MAX_OUTSTANDING_CHALLENGES = 5  # per claimed device id
 JOIN_REQUEST_LIFETIME = timedelta(days=14)
 JOIN_DECLINE_COOLDOWN = timedelta(days=7)
 JOIN_POLICIES = ('approval', 'open')
@@ -471,12 +472,16 @@ def _verified_attestation(identifier_device_id, body):
 
 # ISSUE a fresh App Attest challenge for this device
 @memberships_blueprint.route('/devices/challenge', methods=['GET'])
-@rate_limited('read', unauthenticated=True)
+@rate_limited('bootstrap', unauthenticated=True)
 def issue_device_challenge():
     # Bootstrap route: no credential exists yet, only a (UUID) claimed device id.
     device_id = (request.headers.get('X-Device-ID') or '').lower()
     if not device_id:
         return jsonify({'reason': 'device_id_required'}), 400
+    # Bound the outstanding challenges per claimed id: the 6th evicts the oldest.
+    outstanding = list(DeviceChallenge.objects(device_id=device_id).order_by('created_at'))
+    for stale_challenge in outstanding[:max(0, len(outstanding) - MAX_OUTSTANDING_CHALLENGES + 1)]:
+        stale_challenge.delete()
     challenge = secrets.token_urlsafe(32)
     DeviceChallenge(challenge=challenge, device_id=device_id).save()
     expires_at = datetime.utcnow() + CHALLENGE_LIFETIME
@@ -486,7 +491,7 @@ def issue_device_challenge():
 
 # ISSUE the per-device secret, once (V3 §1) — gated by App Attest
 @memberships_blueprint.route('/devices/<identifier>/secret', methods=['POST'])
-@rate_limited('write', unauthenticated=True)
+@rate_limited('bootstrap', unauthenticated=True)
 def issue_device_secret(identifier):
     # Bootstrap route: no credential exists yet; attestation is the proof.
     denial = bootstrap_device_denial(identifier)

@@ -154,6 +154,25 @@ def test_rate_limit_buckets_are_per_key(app, client, admin_headers, device_key):
     assert third_response_other_key.status_code == 200
 
 
+def test_random_authorization_values_share_the_ip_bucket(app, client):
+    """S03-2: an unverified token must not buy a fresh bucket per request."""
+    app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 2
+    path = _register_rate_limited_route(app, 'write')
+    statuses = [client.post(path, headers={'Authorization': f'APIKey random-{index}'}).status_code
+                for index in range(4)]
+    assert statuses == [200, 200, 429, 429]
+    from match_tracks import rate_limit
+    assert len(rate_limit._buckets) == 1
+
+
+def test_valid_operator_key_gets_its_own_bucket_apart_from_the_ip(app, client, admin_headers):
+    app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 1
+    path = _register_rate_limited_route(app, 'write')
+    assert client.post(path).status_code == 200  # IP bucket
+    assert client.post(path).status_code == 429
+    assert client.post(path, headers=admin_headers).status_code == 200  # operator bucket
+
+
 def test_rate_limit_refill_math_is_deterministic(app, client, admin_headers, monkeypatch):
     import match_tracks.rate_limit as rate_limit_module
 

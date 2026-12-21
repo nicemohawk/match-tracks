@@ -20,6 +20,9 @@ DEFAULT_COMMENT_LIMIT_PER_MINUTE = 10
 # App Store Server Notifications arrive from a few Apple IPs in bursts.
 DEFAULT_APPSTORE_LIMIT_PER_MINUTE = 600
 
+# Unauthenticated device bootstrap (challenge, secret issuance), per client IP.
+DEFAULT_BOOTSTRAP_LIMIT_PER_MINUTE = 20
+
 # A bucket idle this long (and refilled to capacity) is indistinguishable from a
 # fresh one, so it can be dropped without changing limiting behavior.
 BUCKET_IDLE_SECONDS = 600
@@ -80,27 +83,28 @@ def _evict_buckets(max_buckets, now=None):
 
 
 def _bucket_key(scope):
-    """Authenticated device id, else the presented API key, else the client IP."""
+    """Authenticated device id, else a *valid* operator API key, else the client IP.
+
+    An ``Authorization`` value is only trusted as a bucket identity when it is a
+    configured operator key; anything else (random or guessed tokens) falls
+    through to the IP, so a caller cannot mint unlimited buckets.
+    """
     device_principal = g.get('device_principal')
     if device_principal and device_principal.get('device_id'):
         return (scope, 'device:%s' % device_principal['device_id'])
     auth_header = request.headers.get('Authorization', '')
     parts = auth_header.split(None, 1)
     token = parts[1] if len(parts) == 2 and parts[0] == 'APIKey' else None
-    identity = token if token else request.remote_addr
-    return (scope, identity)
+    if token and token in (current_app.config.get('API_TOKENS') or {}):
+        return (scope, token)
+    return (scope, request.remote_addr)
 
 
 def _unauthenticated_bucket_keys(scope):
-    """Bootstrap routes carry no credential: limit per client IP AND per claimed
-    device id, so one IP cannot mint for many devices and one device id cannot
-    be hammered from many IPs."""
-    keys = [(scope, 'ip:%s' % request.remote_addr)]
-    claimed_device_id = request.headers.get('X-Device-ID') or (request.view_args or {}).get(
-        'identifier')
-    if claimed_device_id:
-        keys.append((scope, 'claimed-device:%s' % str(claimed_device_id).lower()))
-    return keys
+    """Unauthenticated routes (bootstrap, App Store notifications) are limited
+    per client IP only. Never per claimed device id: that value is attacker
+    supplied, so a per-id bucket would let anyone lock a victim out."""
+    return [(scope, 'ip:%s' % request.remote_addr)]
 
 
 def _limit_for_scope(scope):
@@ -113,6 +117,9 @@ def _limit_for_scope(scope):
     if scope == 'comment':
         return current_app.config.get(
             'RATE_LIMIT_COMMENT_PER_MINUTE', DEFAULT_COMMENT_LIMIT_PER_MINUTE)
+    if scope == 'bootstrap':
+        return current_app.config.get(
+            'RATE_LIMIT_BOOTSTRAP_PER_MINUTE', DEFAULT_BOOTSTRAP_LIMIT_PER_MINUTE)
     if scope == 'appstore':
         return current_app.config.get(
             'RATE_LIMIT_APPSTORE_PER_MINUTE', DEFAULT_APPSTORE_LIMIT_PER_MINUTE)
@@ -123,9 +130,9 @@ def _limit_for_scope(scope):
 def rate_limited(scope, unauthenticated=False):
     """Decorator factory enforcing a per-minute request budget for `scope`.
 
-    `scope` should be 'write' or 'read'; each scope/key combination has its
-    own independent bucket. With `unauthenticated=True` (bootstrap routes) the
-    request must fit both its per-IP and its per-claimed-device bucket.
+    `scope` is e.g. 'write', 'read' or 'bootstrap'; each scope/key combination has its
+    own independent bucket. With `unauthenticated=True` (bootstrap and webhook
+    routes) the bucket is keyed on the client IP alone.
     """
 
     def decorator(view_function):

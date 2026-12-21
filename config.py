@@ -78,6 +78,9 @@ class Config(object):
     ENTITLEMENT_ALLOWED_ENVIRONMENTS = _list_env('ENTITLEMENT_ALLOWED_ENVIRONMENTS') or {
         'Production', 'Sandbox'}
 
+    # Unauthenticated device bootstrap (challenge, secret issuance): requests/minute per client IP.
+    RATE_LIMIT_BOOTSTRAP_PER_MINUTE = int(os.environ.get('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', 20))
+
     # Optional error reporting (see match_tracks/observability.py); unset => off.
     SENTRY_DSN = os.environ.get('SENTRY_DSN')
 
