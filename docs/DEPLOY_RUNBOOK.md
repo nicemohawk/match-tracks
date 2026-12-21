@@ -13,39 +13,69 @@ StoreKit receipts travel in request headers/bodies, and Apple only delivers App
 Store Server Notifications to `https://`. Do not deploy (or point a build at the
 backend) until the host terminates TLS; every verify step below uses `https://`.
 
-## Pre-deploy data steps (one maintenance window, app stopped)
-Run these against prod Mongo **before** `git push`; the new code creates unique
-indexes on first use and would fail on existing duplicates.
+## Pre-deploy data steps (one maintenance window, web scaled to zero)
+These run against prod Mongo **before** the new build serves traffic; the new
+code creates unique indexes on first use and would fail on existing duplicates.
 
 The running build (PR #14, `30c7e11`) must not serve traffic once any step has
 run. Its mongoengine models are strict and don't declare the fields these steps
 write (e.g. `Entitlement.kind`/`status`/`source`/`team_code`,
 `Team.current_code`/`join_policy`, `DeviceTeamMembership.member_id`/`role`), so
-it raises `FieldDoesNotExist` on every migrated row it reads. Do the whole list
-in one window:
+it raises `FieldDoesNotExist` on every migrated row it reads.
 
-- **Stop the app:** `ssh dokku@service.nicemohawk.com ps:stop match-tracks`.
-- **Back up the database** (after stopping, so nothing writes after the dump);
-  keep the archive until the new build is verified:
-  ```
-  mongodump --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz
-  ```
-- Run steps 1–5, then push (section 4); the push starts the new build.
+**Where the steps run.** On the dokku host, in one-off containers of the **new**
+image (`dokku run`), which carry the app's config and so pass the `ENV=prod`
+boot checks. The PR #14 image doesn't contain the scripts, and a run from a
+checkout elsewhere would need every boot setting in the local shell plus
+network access to prod Mongo. So the push comes first, with web scaled to zero,
+which builds the new image without serving it. Steps 3–4 are `mongosh`
+commands: run them from the machine that took the backup
+(`mongosh "<prod MONGO_URL>"`) or with `dokku mongo:connect <service>`.
+`dokku <command>` below is `ssh dokku@service.nicemohawk.com <command>` from
+your machine.
+
+The window, in order:
+
+1. **Before the window:** apply the section 1 config (section 1 gives the
+   commands, with `--no-restart`). The running PR #14 build doesn't read the new
+   keys.
+2. **Stop serving:** `dokku ps:scale match-tracks web=0`. This stops the PR #14
+   containers, and later deploys start no web container while the scale is 0.
+3. **Back up the database** (after the scale-down, so nothing writes after the
+   dump); keep it until the new build is verified. Use one of:
+   - with the dokku mongo plugin (the app's `MONGO_URL` comes from
+     `dokku mongo:link`): `dokku mongo:export <service> > match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`
+     (over ssh the archive streams to your machine);
+   - otherwise, from a machine that can reach the `MONGO_URL` host (normally the
+     dokku host itself, with MongoDB Database Tools installed; read the URL with
+     `dokku config:get match-tracks MONGO_URL`):
+     ```
+     mongodump --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz
+     ```
+4. **Build the new image without serving:** from a checkout of `master`,
+   `git push dokku master:main` (section 4). With web at 0 it builds and
+   releases but starts nothing.
+5. **Run data steps 1–5 below**, the Python ones with `dokku run`.
+6. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
 
 **Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
-the migrated rows (strict models, above). Roll back by stopping the app,
-restoring the backup, then deploying `30c7e11`:
+the migrated rows (strict models, above). Roll back by scaling web to 0,
+restoring the backup, deploying `30c7e11`, then scaling web back to 1. Restore
+with `mongorestore` from the same machine as the dump:
 ```
 mongorestore --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz --drop
 ```
+or, with the plugin, `dokku mongo:import <service> < match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`
+(check that it replaces existing collections rather than merging into them;
+if not, drop the migrated collections first).
 Anything written after the window (new teams, joins, purchases) is lost by the
 restore; App Store purchases come back when the app re-posts receipts.
 
-1. **Entitlements migration:** `ENV=prod PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
+1. **Entitlements migration:** `dokku run match-tracks env PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
    `kind`/`status`, so the new code never has to run against the old index.
    Re-runnable.
-2. **Grandfathered teams:** `ENV=prod PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
+2. **Grandfathered teams:** `dokku run match-tracks env PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
    only after step 1. It refuses to run (exit 1) while the old
    `device_id_1_product_id_1` index exists, which would otherwise fail its
    second team with E11000. Details under "Grandfathered teams" below. Re-runnable.
@@ -72,7 +102,7 @@ restore; App Store purchases come back when the app re-posts receipts.
    ```
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
-5. **V3 teams migration:** `ENV=prod PYTHONPATH=. python -m match_tracks.migrate_v3`.
+5. **V3 teams migration:** `dokku run match-tracks python -m match_tracks.migrate_v3`.
    It gives default-team players membership rows, elects a captain where none
    exists, and moves every legacy team (no `join_policy`: its code predates
    server-minted codes and may be guessable) to `approval`, recording its
@@ -305,7 +335,7 @@ At boot mongoengine asks Mongo to create each declared index. A missing index
 is built; an existing index with the same keys but different options is **not**
 changed: Mongo raises `IndexOptionsConflict` (code 85) on the first access to
 that collection, so every query on it answers 500. Run both steps below in
-`mongosh` against prod **before** pushing, as pre-deploy step 3 (app stopped).
+`mongosh` against prod **before** web is scaled up, as pre-deploy step 3.
 If `join_requests` does not exist yet, skip them.
 
 1. **Remove duplicate join requests.** The new unique index on
@@ -339,10 +369,11 @@ The unique `(device_id, team_code)` index can stay: builds that declare it use
 the same options, and mongoengine leaves undeclared indexes alone.
 
 ## 4. Deploy + verify
+Push inside the pre-deploy window, with web scaled to 0 (window item 4):
 ```
-git push dokku <this-branch-or-master>:refs/heads/main
+git push dokku master:main
 ```
-Then verify:
+Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
 - `curl -s https://match-tracks.service.nicemohawk.com/health` → `{"status":"ok"}`.
 - `dokku logs match-tracks` shows no `RuntimeError: ENV=prod requires ... ;
   refusing to start` (that names the missing setting or cert path — fix config,
