@@ -15,6 +15,7 @@ from match_tracks.auth import (auth, current_principal, effective_device_id)
 from match_tracks.memberships import (owner_denial, principal_owns_team,
                                      require_member)
 from match_tracks.models import DeviceTeamMembership, Player, Team
+from match_tracks.rate_limit import rate_limited
 
 team_admin_blueprint = Blueprint('team_admin', __name__)
 
@@ -50,6 +51,7 @@ def _team_detail_json(team):
 # RENAME / toggle consent / (un)archive a team (owner or admin)
 @team_admin_blueprint.route('/teams/<code>', methods=['PATCH'])
 @auth.login_required
+@rate_limited('write')
 def patch_team(code):
     team = Team.objects(code=code).first()
     if team is None:
@@ -74,6 +76,7 @@ def patch_team(code):
 # DELETE a team → reversible soft-archive (owner or admin)
 @team_admin_blueprint.route('/teams/<code>', methods=['DELETE'])
 @auth.login_required
+@rate_limited('write')
 def delete_team(code):
     team = Team.objects(code=code).first()
     if team is None:
@@ -93,6 +96,7 @@ def delete_team(code):
 # CLAIM ownership of an (unowned) team (any member; admin may transfer)
 @team_admin_blueprint.route('/teams/<code>/claim', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def claim_team(code):
     team = Team.objects(code=code).first()
     if team is None:

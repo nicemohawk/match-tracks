@@ -94,8 +94,8 @@ def test_delete_archives_but_preserves_stats_and_blocks_join(client, admin_heade
     stats = client.get(f'/teams/{code}/stats', headers=admin_headers)
     assert stats.status_code == 200
 
-    joiner_headers = device_key('tadmin-j3-key', 'tadmin-j3')
-    blocked = client.post('/devices/tadmin-j3/teams', json={'team_code': code},
+    joiner_headers = device_key('tadmin-j3-key', '3c934172-764d-59d8-a4a1-933636f589c5')
+    blocked = client.post('/devices/3c934172-764d-59d8-a4a1-933636f589c5/teams', json={'team_code': code},
                           headers=joiner_headers)
     assert blocked.status_code == 409
     assert blocked.get_json() == {'reason': 'team_archived'}
@@ -113,8 +113,8 @@ def test_unarchive_reopens_joins(client, device_key, membership):
     assert unarchived.get_json()['team']['archived'] is False
     assert Team.objects(code=code).first().archived_at is None
 
-    joiner_headers = device_key('tadmin-j4-key', 'tadmin-j4')
-    rejoined = client.post('/devices/tadmin-j4/teams', json={'team_code': code},
+    joiner_headers = device_key('tadmin-j4-key', '107dce15-e531-5679-a5c3-35d212d023e6')
+    rejoined = client.post('/devices/107dce15-e531-5679-a5c3-35d212d023e6/teams', json={'team_code': code},
                            headers=joiner_headers)
     assert rejoined.status_code in (200, 201)
 
@@ -123,9 +123,9 @@ def test_unarchive_reopens_joins(client, device_key, membership):
 def test_claim_unowned_then_second_claim_forbidden(client, device_key):
     code = 'tadmin-claimable'
 
-    first_headers = device_key('tadmin-c1-key', 'tadmin-c1')
+    first_headers = device_key('tadmin-c1-key', '2ba408db-9dac-58cb-a99a-7c9282979477')
     # Joining an unknown team auto-creates an unowned stub and joins the device.
-    joined = client.post('/devices/tadmin-c1/teams', json={'team_code': code},
+    joined = client.post('/devices/2ba408db-9dac-58cb-a99a-7c9282979477/teams', json={'team_code': code},
                          headers=first_headers)
     assert joined.status_code == 201
     assert Team.objects(code=code).first().owner_device_id is None
@@ -133,7 +133,7 @@ def test_claim_unowned_then_second_claim_forbidden(client, device_key):
     claim = client.post(f'/teams/{code}/claim', headers=first_headers)
     assert claim.status_code == 200
     assert claim.get_json() == {'claimed': True, 'is_owner': True}
-    assert Team.objects(code=code).first().owner_device_id == 'tadmin-c1'
+    assert Team.objects(code=code).first().owner_device_id == '2ba408db-9dac-58cb-a99a-7c9282979477'
 
     # Re-claim by the owner is idempotent.
     reclaim = client.post(f'/teams/{code}/claim', headers=first_headers)
@@ -141,8 +141,8 @@ def test_claim_unowned_then_second_claim_forbidden(client, device_key):
     assert reclaim.get_json() == {'claimed': False, 'is_owner': True}
 
     # A second member cannot steal ownership.
-    second_headers = device_key('tadmin-c2-key', 'tadmin-c2')
-    client.post('/devices/tadmin-c2/teams', json={'team_code': code}, headers=second_headers)
+    second_headers = device_key('tadmin-c2-key', '270fc25b-18af-5ba4-ba6e-aaa8b73cbab6')
+    client.post('/devices/270fc25b-18af-5ba4-ba6e-aaa8b73cbab6/teams', json={'team_code': code}, headers=second_headers)
     stolen = client.post(f'/teams/{code}/claim', headers=second_headers)
     assert stolen.status_code == 403
     assert stolen.get_json() == {'reason': 'already_owned'}

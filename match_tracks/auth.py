@@ -19,6 +19,7 @@ match data just because it knows (or guesses) that team's code.
 import hashlib
 import hmac
 import os
+import uuid
 
 from flask import current_app, jsonify, request
 from flask_httpauth import HTTPTokenAuth
@@ -85,6 +86,34 @@ def current_principal():
     return auth.current_user()
 
 
+def is_valid_device_id(value):
+    """True when `value` is a canonical UUID string (any case, hyphenated)."""
+    try:
+        return str(uuid.UUID(str(value))) == str(value).lower()
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def invalid_device_id_response():
+    return jsonify({'reason': 'invalid_device_id'}), 400
+
+
+def reject_invalid_device_ids():
+    """``before_request`` hook: 400 ``invalid_device_id`` when a device-scoped
+    path (``/devices/<identifier|device_id>/...``) or the ``X-Device-ID`` header
+    carries something that is not a UUID. Runs ahead of auth so a malformed id
+    never reaches a lookup, key comparison or DB query.
+    """
+    view_args = request.view_args or {}
+    for argument_name in ('identifier', 'device_id'):
+        if argument_name in view_args and not is_valid_device_id(view_args[argument_name]):
+            return invalid_device_id_response()
+    header_device_id = request.headers.get('X-Device-ID')
+    if header_device_id is not None and not is_valid_device_id(header_device_id):
+        return invalid_device_id_response()
+    return None
+
+
 def effective_device_id():
     """The device acting in the current request, or None.
 
@@ -97,6 +126,8 @@ def effective_device_id():
         return None
 
     header_device_id = request.headers.get('X-Device-ID')
+    if header_device_id and not is_valid_device_id(header_device_id):
+        return None  # reject_invalid_device_ids answers 400 before we get here
     normalized_header = header_device_id.lower() if header_device_id else None
 
     if principal.get('admin'):

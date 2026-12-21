@@ -260,6 +260,7 @@ def log_audit(team_code, action, subject_member_id=None, detail=None):
 # JOIN a team
 @memberships_blueprint.route('/devices/<identifier>/teams', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def join_team(identifier):
     denial = actor_denial(identifier)
     if denial:
@@ -324,6 +325,7 @@ def join_team(identifier):
 # LEAVE a team
 @memberships_blueprint.route('/devices/<identifier>/teams/<code>', methods=['DELETE'])
 @auth.login_required
+@rate_limited('write')
 def leave_team(identifier, code):
     denial = actor_denial(identifier)
     if denial:
@@ -340,6 +342,7 @@ def leave_team(identifier, code):
 # LIST memberships
 @memberships_blueprint.route('/devices/<identifier>/teams', methods=['GET'])
 @auth.login_required
+@rate_limited('read')
 def list_teams(identifier):
     denial = actor_denial(identifier)
     if denial:
@@ -429,6 +432,7 @@ def issue_device_challenge():
 # ISSUE the per-device secret, once (V3 §1) — gated by App Attest
 @memberships_blueprint.route('/devices/<identifier>/secret', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def issue_device_secret(identifier):
     # Bootstrap route: the secret does not exist yet, so only the actor check applies.
     denial = actor_denial(identifier, require_secret=False)
@@ -456,6 +460,7 @@ def issue_device_secret(identifier):
 # ROTATE the per-device secret (current secret, or a fresh attestation)
 @memberships_blueprint.route('/devices/<identifier>/secret/rotate', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def rotate_device_secret(identifier):
     denial = actor_denial(identifier, require_secret=False)
     if denial:
@@ -495,6 +500,7 @@ def rotate_device_secret(identifier):
 # REVOKE the per-device secret (operators only)
 @memberships_blueprint.route('/devices/<identifier>/secret', methods=['DELETE'])
 @auth.login_required
+@rate_limited('write')
 def revoke_device_secret(identifier):
     principal = current_principal()
     if not (principal and principal.get('admin')):

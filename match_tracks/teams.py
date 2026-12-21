@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks import memberships
+from match_tracks import memberships, payload_limits
 from match_tracks.auth import auth, effective_device_id, require_device_secret
 from match_tracks.models import (DeviceTeamMembership, JoinRequest, Match,
                                  Player, Team, TeamLineup, TeamNext)
@@ -184,6 +184,9 @@ def put_device_player(identifier):
     player_name = json_data.get('player_name')
     if not isinstance(player_name, str) or not player_name.strip():
         return jsonify({'reason': 'player_name_required'}), 400
+    limit_denial = payload_limits.check_string(player_name, 'player_name')
+    if limit_denial:
+        return limit_denial
 
     device_id = str(identifier).lower()
     player = Player.objects(device_id=device_id).first() or Player(device_id=device_id)
@@ -642,6 +645,7 @@ def get_team_matches(code):
 # --- §6 invites ------------------------------------------------------------
 
 @teams_blueprint.route('/join/<code>', methods=['GET'])
+@rate_limited('read')
 def join_page(code):
     """A shareable invite page. No member names and no confirmation that a code
     exists — the team name comes from the link's own ``?team=`` query (§6)."""

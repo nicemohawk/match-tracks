@@ -64,7 +64,7 @@ def _register_entitlement_route(app):
 # --- POST /devices/<id>/receipt ---------------------------------------------
 
 def test_receipt_with_active_fake_verifier_returns_active_entitlement(client, app, device_key):
-    device_uuid = 'enttest-active-device'
+    device_uuid = '1b7cd6de-a4a1-5f50-b2b6-d68179f40ddf'
     headers = device_key('enttest-active-key', device_uuid)
     future = datetime.utcnow() + timedelta(days=30)
 
@@ -83,7 +83,7 @@ def test_receipt_with_active_fake_verifier_returns_active_entitlement(client, ap
 
 
 def test_receipt_with_expired_fake_verifier_returns_inactive(client, app, device_key):
-    device_uuid = 'enttest-expired-device'
+    device_uuid = 'e1d6be70-f548-5cfb-9eb3-928a40cb7eef'
     headers = device_key('enttest-expired-key', device_uuid)
     past = datetime.utcnow() - timedelta(days=1)
 
@@ -96,7 +96,7 @@ def test_receipt_with_expired_fake_verifier_returns_inactive(client, app, device
 
 
 def test_receipt_invalid_receipt_returns_400(client, app, device_key):
-    device_uuid = 'enttest-invalid-device'
+    device_uuid = 'cc328a66-4fd3-5c8f-8fb6-eb119ce73e26'
     headers = device_key('enttest-invalid-key', device_uuid)
 
     def raising_verifier(jws_string):
@@ -110,7 +110,7 @@ def test_receipt_invalid_receipt_returns_400(client, app, device_key):
 
 
 def test_receipt_verifier_unavailable_returns_503(client, app, device_key):
-    device_uuid = 'enttest-unavailable-device'
+    device_uuid = 'c01303c7-4e3c-5e0a-be87-e5febe8071d7'
     headers = device_key('enttest-unavailable-key', device_uuid)
 
     def unavailable_verifier(jws_string):
@@ -124,7 +124,7 @@ def test_receipt_verifier_unavailable_returns_503(client, app, device_key):
 
 
 def test_receipt_missing_jws_returns_400(client, device_key):
-    device_uuid = 'enttest-missing-jws-device'
+    device_uuid = '36a5fadd-72a7-5b72-9812-2a8f6a12a581'
     headers = device_key('enttest-missing-jws-key', device_uuid)
 
     response = client.post(f'/devices/{device_uuid}/receipt', json={}, headers=headers)
@@ -216,7 +216,7 @@ def test_default_jws_verifier_malformed_jws_raises_invalid_receipt(app):
 def test_receipt_actor_rule_forbids_other_device(client, device_key):
     device_a_headers = device_key('enttest-actor-a-key', 'enttest-actor-a')
 
-    response = client.post('/devices/enttest-actor-b/receipt', json={'jws': 'x'},
+    response = client.post('/devices/c2fc97a6-0431-5151-9ea7-cc0daa266a54/receipt', json={'jws': 'x'},
                             headers=device_a_headers)
     assert response.status_code == 403
     assert response.get_json() == {'reason': 'not_your_device'}
@@ -225,6 +225,6 @@ def test_receipt_actor_rule_forbids_other_device(client, device_key):
 def test_entitlements_get_actor_rule_forbids_other_device(client, device_key):
     device_a_headers = device_key('enttest-actor-get-a-key', 'enttest-actor-get-a')
 
-    response = client.get('/devices/enttest-actor-get-b/entitlements', headers=device_a_headers)
+    response = client.get('/devices/00fcc9b7-1401-550d-878a-1fa40724c10c/entitlements', headers=device_a_headers)
     assert response.status_code == 403
     assert response.get_json() == {'reason': 'not_your_device'}

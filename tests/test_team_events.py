@@ -38,11 +38,11 @@ def _live_body(team_code, match_uuid='match-evt-1', sequence=1, new_events=None)
 
 def test_live_new_events_surface_in_team_timeline_oldest_first(client, device_key, membership):
     team = 'EVT-TIMELINE'
-    headers = device_key('k-evt1', 'dev-evt1')
-    membership('dev-evt1', team)
-    Player(device_id='dev-evt1', name='Ben L').save()
+    headers = device_key('k-evt1', '2d5ae311-a27a-5a52-8bc9-8207c6cb762e')
+    membership('2d5ae311-a27a-5a52-8bc9-8207c6cb762e', team)
+    Player(device_id='2d5ae311-a27a-5a52-8bc9-8207c6cb762e', name='Ben L').save()
 
-    resp = client.post('/devices/dev-evt1/live', headers=headers, json=_live_body(
+    resp = client.post('/devices/2d5ae311-a27a-5a52-8bc9-8207c6cb762e/live', headers=headers, json=_live_body(
         team, new_events=[
             _event('e-late', 'flag', _recent(1)),
             _event('e-early', 'goalMine', _recent(5), note='top corner', source='manual'),
@@ -63,14 +63,14 @@ def test_live_new_events_surface_in_team_timeline_oldest_first(client, device_ke
 
 def test_live_resend_updates_event_latest_wins(client, device_key, membership):
     team = 'EVT-MUT'
-    headers = device_key('k-evt2', 'dev-evt2')
-    membership('dev-evt2', team)
+    headers = device_key('k-evt2', '1f1e88e0-3e83-5368-87f7-1ddd3d4546e5')
+    membership('1f1e88e0-3e83-5368-87f7-1ddd3d4546e5', team)
 
     # Streamed as goalFor; the watch then corrects it to goalMine ("who scored?")
     # and re-sends with the SAME id + a newer sequence. Latest wins (upsert).
-    client.post('/devices/dev-evt2/live', headers=headers, json=_live_body(
+    client.post('/devices/1f1e88e0-3e83-5368-87f7-1ddd3d4546e5/live', headers=headers, json=_live_body(
         team, sequence=1, new_events=[_event('e-mut', 'goalFor', _recent(2), note='first')]))
-    client.post('/devices/dev-evt2/live', headers=headers, json=_live_body(
+    client.post('/devices/1f1e88e0-3e83-5368-87f7-1ddd3d4546e5/live', headers=headers, json=_live_body(
         team, sequence=2, new_events=[_event('e-mut', 'goalMine', _recent(1), note='SECOND')]))
 
     assert MatchEvent.objects(event_uuid='e-mut').count() == 1  # no duplicate
@@ -82,13 +82,13 @@ def test_live_resend_updates_event_latest_wins(client, device_key, membership):
 
 def test_stale_live_post_does_not_append_new_events(client, device_key, membership):
     team = 'EVT-STALE'
-    headers = device_key('k-evt3', 'dev-evt3')
-    membership('dev-evt3', team)
+    headers = device_key('k-evt3', '1fd50a2c-fd03-53de-8265-13c8d0ed5658')
+    membership('1fd50a2c-fd03-53de-8265-13c8d0ed5658', team)
 
-    client.post('/devices/dev-evt3/live', headers=headers,
+    client.post('/devices/1fd50a2c-fd03-53de-8265-13c8d0ed5658/live', headers=headers,
                 json=_live_body(team, sequence=5, new_events=[_event('e-ok', 'flag', _recent(1))]))
     # A stale (older-sequence) POST for the same match is rejected; its events must not append.
-    stale = client.post('/devices/dev-evt3/live', headers=headers,
+    stale = client.post('/devices/1fd50a2c-fd03-53de-8265-13c8d0ed5658/live', headers=headers,
                         json=_live_body(team, sequence=2,
                                         new_events=[_event('e-stale', 'flag', _recent(1))]))
     assert stale.status_code == 200
@@ -100,11 +100,11 @@ def test_stale_live_post_does_not_append_new_events(client, device_key, membersh
 
 def test_timeline_respects_initials_only_and_since_hours(client, device_key, membership):
     team = 'EVT-PRIV'
-    headers = device_key('k-evt4', 'dev-evt4')
-    membership('dev-evt4', team)
-    Player(device_id='dev-evt4', name='Ben Lachman', initials_only=True).save()
+    headers = device_key('k-evt4', '65cf5bf9-6fed-570f-8dc4-778f5d7a32ee')
+    membership('65cf5bf9-6fed-570f-8dc4-778f5d7a32ee', team)
+    Player(device_id='65cf5bf9-6fed-570f-8dc4-778f5d7a32ee', name='Ben Lachman', initials_only=True).save()
 
-    client.post('/devices/dev-evt4/live', headers=headers, json=_live_body(
+    client.post('/devices/65cf5bf9-6fed-570f-8dc4-778f5d7a32ee/live', headers=headers, json=_live_body(
         team, new_events=[
             _event('e-inwindow', 'flag', _recent(30)),
             _event('e-old', 'flag', _iso_z(datetime.utcnow() - timedelta(hours=10))),
@@ -120,9 +120,9 @@ def test_timeline_respects_initials_only_and_since_hours(client, device_key, mem
 
 def test_timeline_requires_membership(client, device_key, membership):
     team = 'EVT-MEMBER'
-    owner = device_key('k-evt5', 'dev-evt5')
-    membership('dev-evt5', team)
-    client.post('/devices/dev-evt5/live', headers=owner,
+    owner = device_key('k-evt5', 'ed3528e7-58d3-53b7-9a7b-79df69922ef2')
+    membership('ed3528e7-58d3-53b7-9a7b-79df69922ef2', team)
+    client.post('/devices/ed3528e7-58d3-53b7-9a7b-79df69922ef2/live', headers=owner,
                 json=_live_body(team, new_events=[_event('e-m', 'flag', _recent(1))]))
 
     outsider = device_key('k-evt5x', 'dev-evt5x')  # not a member of EVT-MEMBER
@@ -133,9 +133,9 @@ def test_timeline_requires_membership(client, device_key, membership):
 def test_annotation_sets_coach_label_separate_from_note_idempotent_and_clearable(
         client, device_key, membership):
     team = 'EVT-ANNO'
-    headers = device_key('k-evt6', 'dev-evt6')
-    membership('dev-evt6', team)
-    client.post('/devices/dev-evt6/live', headers=headers, json=_live_body(
+    headers = device_key('k-evt6', 'd51a6ee0-463d-541c-ad0d-bc8f61d7fe87')
+    membership('d51a6ee0-463d-541c-ad0d-bc8f61d7fe87', team)
+    client.post('/devices/d51a6ee0-463d-541c-ad0d-bc8f61d7fe87/live', headers=headers, json=_live_body(
         team, new_events=[_event('e-anno', 'goalMine', _recent(1), note='player note')]))
 
     # Set a coach label — the player's note is untouched.
@@ -162,9 +162,9 @@ def test_annotation_sets_coach_label_separate_from_note_idempotent_and_clearable
 
 def test_annotation_resolves_by_event_id_regardless_of_match_uuid(client, device_key, membership):
     team = 'EVT-404'
-    headers = device_key('k-evt7', 'dev-evt7')
-    membership('dev-evt7', team)
-    client.post('/devices/dev-evt7/live', headers=headers,
+    headers = device_key('k-evt7', 'f75e4c56-e553-5475-bcd3-1564ec0e3ccb')
+    membership('f75e4c56-e553-5475-bcd3-1564ec0e3ccb', team)
+    client.post('/devices/f75e4c56-e553-5475-bcd3-1564ec0e3ccb/live', headers=headers,
                 json=_live_body(team, new_events=[_event('e-known', 'flag', _recent(1))]))
 
     # A DIFFERENT match uuid in the path still resolves the event by its id -> 204
@@ -181,9 +181,9 @@ def test_annotation_resolves_by_event_id_regardless_of_match_uuid(client, device
 def test_annotation_requires_membership_and_entitlement(client, app, device_key, membership,
                                                         grant_entitlement):
     team = 'EVT-ENT'
-    author = device_key('k-evt8', 'dev-evt8')
-    membership('dev-evt8', team)
-    client.post('/devices/dev-evt8/live', headers=author,
+    author = device_key('k-evt8', '08217b37-5086-5818-92a1-169ebf0f470a')
+    membership('08217b37-5086-5818-92a1-169ebf0f470a', team)
+    client.post('/devices/08217b37-5086-5818-92a1-169ebf0f470a/live', headers=author,
                 json=_live_body(team, new_events=[_event('e-ent', 'flag', _recent(1))]))
 
     # Non-member of the event's team -> 403.
@@ -208,11 +208,11 @@ def test_annotation_requires_membership_and_entitlement(client, app, device_key,
 
 def test_session_upload_reconciles_across_unreliable_live_match_uuid(client, device_key, membership):
     team = 'EVT-RECON'
-    headers = device_key('k-evt9', 'dev-evt9')
-    membership('dev-evt9', team)
+    headers = device_key('k-evt9', 'b47135f7-f36f-5140-8860-5a5fb538edb3')
+    membership('b47135f7-f36f-5140-8860-5a5fb538edb3', team)
 
     # Live: provisional event under the per-launch live match id (NOT the session uuid).
-    client.post('/devices/dev-evt9/live', headers=headers, json=_live_body(
+    client.post('/devices/b47135f7-f36f-5140-8860-5a5fb538edb3/live', headers=headers, json=_live_body(
         team, match_uuid='live-launch-xyz',
         new_events=[_event('e-recon', 'goalMine', _recent(3), note='rough note', source='automatic')]))
     # Coach annotates it via the live match id (the only id the client has mid-match).
@@ -220,7 +220,7 @@ def test_session_upload_reconciles_across_unreliable_live_match_uuid(client, dev
                        json={'label': 'keep me'}).status_code == 204
 
     # Upload the finished match under the REAL session uuid, editing note + source.
-    upload = client.post('/devices/dev-evt9/sessions', headers=headers, json={'sessions': [{
+    upload = client.post('/devices/b47135f7-f36f-5140-8860-5a5fb538edb3/sessions', headers=headers, json={'sessions': [{
         'uuid': 'm-real', 'recorded_at': _recent(4), 'duration_s': 600.0, 'team_code': team,
         'player_name': 'Ben L', 'track': {'coordinates': [[1, 2]]},
         'events': [_event('e-recon', 'goalMine', _recent(3), note='edited note', source='manual')],
@@ -240,11 +240,11 @@ def test_session_upload_reconciles_across_unreliable_live_match_uuid(client, dev
 
 def test_session_upload_drops_undone_live_only_events(client, device_key, membership):
     team = 'EVT-UNDO'
-    headers = device_key('k-evt10', 'dev-evt10')
-    membership('dev-evt10', team)
+    headers = device_key('k-evt10', 'a4c4e613-f346-547d-bc37-0750cfa7aadb')
+    membership('a4c4e613-f346-547d-bc37-0750cfa7aadb', team)
 
     # Three live events: two in this match's window, one from much earlier (another match).
-    client.post('/devices/dev-evt10/live', headers=headers, json=_live_body(
+    client.post('/devices/a4c4e613-f346-547d-bc37-0750cfa7aadb/live', headers=headers, json=_live_body(
         team, match_uuid='live-launch-2', new_events=[
             _event('e-keep', 'goalMine', _recent(5)),
             _event('e-undone', 'flag', _recent(4)),
@@ -252,7 +252,7 @@ def test_session_upload_drops_undone_live_only_events(client, device_key, member
         ]))
 
     # The player undid e-undone; the authoritative upload omits it.
-    upload = client.post('/devices/dev-evt10/sessions', headers=headers, json={'sessions': [{
+    upload = client.post('/devices/a4c4e613-f346-547d-bc37-0750cfa7aadb/sessions', headers=headers, json={'sessions': [{
         'uuid': 'm-undo', 'recorded_at': _recent(6), 'duration_s': 600.0, 'team_code': team,
         'track': {'coordinates': [[1, 2]]},
         'events': [_event('e-keep', 'goalMine', _recent(5))],

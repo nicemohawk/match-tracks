@@ -34,7 +34,7 @@ def _register_effective_device_id_route(app):
 # --- join / rejoin --------------------------------------------------------
 
 def test_join_team_creates_membership_and_auto_creates_team_stub(client, device_key):
-    device_uuid = 'memtest-join-device'
+    device_uuid = '3905b5c1-a5e1-50b1-9f3f-77722c58257d'
     headers = device_key('memtest-join-key', device_uuid)
     team_code = 'memtest-join-team'
 
@@ -52,7 +52,7 @@ def test_join_team_creates_membership_and_auto_creates_team_stub(client, device_
 
 
 def test_rejoin_team_returns_200_joined_false(client, device_key):
-    device_uuid = 'memtest-rejoin-device'
+    device_uuid = '491463ab-4624-52e5-9cb5-97afa9153ebc'
     headers = device_key('memtest-rejoin-key', device_uuid)
     team_code = 'memtest-rejoin-team'
 
@@ -67,7 +67,7 @@ def test_rejoin_team_returns_200_joined_false(client, device_key):
 
 
 def test_join_team_missing_team_code_returns_400(client, device_key):
-    device_uuid = 'memtest-missing-team-code-device'
+    device_uuid = '2744dca6-445e-5405-9337-6942a0378e4e'
     headers = device_key('memtest-missing-team-code-key', device_uuid)
 
     response = client.post(f'/devices/{device_uuid}/teams', json={}, headers=headers)
@@ -77,7 +77,7 @@ def test_join_team_missing_team_code_returns_400(client, device_key):
 # --- list ------------------------------------------------------------------
 
 def test_list_teams_returns_team_name_and_joined_at_sorted(client, device_key):
-    device_uuid = 'memtest-list-device'
+    device_uuid = '43cf9b66-bae9-5b18-bc41-f652a80048e3'
     headers = device_key('memtest-list-key', device_uuid)
 
     Team(code='memtest-list-team-a', name='Team Alpha').save()
@@ -112,7 +112,7 @@ def test_list_teams_returns_team_name_and_joined_at_sorted(client, device_key):
 # --- delete ------------------------------------------------------------------
 
 def test_delete_membership_removes_and_is_idempotent(client, device_key):
-    device_uuid = 'memtest-delete-device'
+    device_uuid = 'e96b2027-f8c9-511e-8e41-29b9351f301c'
     headers = device_key('memtest-delete-key', device_uuid)
     team_code = 'memtest-delete-team'
 
@@ -132,7 +132,7 @@ def test_delete_membership_removes_and_is_idempotent(client, device_key):
 
 def test_actor_rule_forbids_other_device_for_post_get_delete(client, device_key):
     device_a_headers = device_key('memtest-actor-a-key', 'memtest-actor-a')
-    device_b_uuid = 'memtest-actor-b'
+    device_b_uuid = 'ac927c7d-822b-599c-906f-b9892ecc433e'
 
     post_response = client.post(f'/devices/{device_b_uuid}/teams',
                                  json={'team_code': 'memtest-actor-team'}, headers=device_a_headers)
@@ -150,7 +150,7 @@ def test_actor_rule_forbids_other_device_for_post_get_delete(client, device_key)
 
 
 def test_actor_rule_admin_may_act_for_any_device(client, admin_headers):
-    device_uuid = 'memtest-actor-admin-target'
+    device_uuid = 'b9872de8-b815-56ef-87f2-81ddff67fcb4'
     response = client.post(f'/devices/{device_uuid}/teams',
                             json={'team_code': 'memtest-actor-admin-team'}, headers=admin_headers)
     assert response.status_code == 201
@@ -160,9 +160,9 @@ def test_effective_device_id_admin_with_x_device_id_header_acts_as_that_device(
         app, client, admin_headers):
     path = _register_effective_device_id_route(app)
 
-    response = client.get(path, headers={**admin_headers, 'X-Device-ID': 'MEMTEST-HEADER-DEVICE'})
+    response = client.get(path, headers={**admin_headers, 'X-Device-ID': 'E5F582ED-023B-5C57-8E1B-977AD2973720'})
     assert response.status_code == 200
-    assert response.get_json()['effective_device_id'] == 'memtest-header-device'
+    assert response.get_json()['effective_device_id'] == 'e5f582ed-023b-5c57-8e1b-977ad2973720'
 
 
 def test_effective_device_id_admin_without_header_is_none(app, client, admin_headers):
@@ -176,16 +176,16 @@ def test_effective_device_id_device_key_header_mismatch_returns_none(app, client
     path = _register_effective_device_id_route(app)
     headers = device_key('memtest-mismatch-key', 'memtest-real-device')
 
-    response = client.get(path, headers={**headers, 'X-Device-ID': 'memtest-other-device'})
+    response = client.get(path, headers={**headers, 'X-Device-ID': '46872e78-9c89-5d2b-8658-a32f21ab3946'})
     assert response.get_json()['effective_device_id'] is None
 
 
 def test_effective_device_id_device_key_header_agrees(app, client, device_key):
     path = _register_effective_device_id_route(app)
-    headers = device_key('memtest-agree-key', 'memtest-agree-device')
+    headers = device_key('memtest-agree-key', 'edb004f7-82fc-51cf-9819-85326955bf0a')
 
-    response = client.get(path, headers={**headers, 'X-Device-ID': 'memtest-agree-device'})
-    assert response.get_json()['effective_device_id'] == 'memtest-agree-device'
+    response = client.get(path, headers={**headers, 'X-Device-ID': 'edb004f7-82fc-51cf-9819-85326955bf0a'})
+    assert response.get_json()['effective_device_id'] == 'edb004f7-82fc-51cf-9819-85326955bf0a'
 
 
 # --- is_member ---------------------------------------------------------------

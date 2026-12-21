@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks import memberships
+from match_tracks import memberships, payload_limits
 from match_tracks.auth import auth
 from match_tracks.models import DeviceTeamMembership, LiveStatus, Player, Team
 from match_tracks.privacy import consent_blocked, player_display_name
@@ -73,6 +73,11 @@ def post_live_status(device_id):
     member_denial = memberships.require_member(team_code)
     if member_denial:
         return member_denial
+
+    limit_denial = (payload_limits.check_strings(json_data, ('team_code', 'match_uuid'))
+                    or payload_limits.check_events(json_data.get('new_events')))
+    if limit_denial:
+        return limit_denial
 
     normalized_device_id = str(device_id).lower()
     match_uuid = json_data.get('match_uuid')
