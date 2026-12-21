@@ -13,7 +13,7 @@ def _delete(client, device_id):
     return response
 
 
-def test_owned_team_becomes_unowned_and_captaincy_passes_on(client, membership):
+def test_owned_team_passes_with_captaincy_to_the_next_member(client, membership):
     owner = new_uuid()
     code = create_team(client, {'X-Device-ID': owner})
     other = new_uuid()
@@ -21,7 +21,7 @@ def test_owned_team_becomes_unowned_and_captaincy_passes_on(client, membership):
 
     _delete(client, owner)
 
-    assert Team.objects(code=code).first().owner_device_id is None
+    assert Team.objects(code=code).first().owner_device_id == other  # as when an owner leaves
     other_row = DeviceTeamMembership.objects(device_id=other, team_code=code).first()
     assert other_row.role == 'captain'
 

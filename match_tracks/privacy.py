@@ -204,10 +204,8 @@ def delete_device_data(device_id):
     IdempotencyRecord.objects(scope='device:%s' % normalized_device_id).delete()
     # Leave the community field (merged geometry) but drop the original-uploader link.
     CommunityField.objects(device_id=normalized_device_id).update(set__device_id=None)
-    # Teams it owned become unowned until their captain claims them (on a
-    # legacy team, an original member); captaincy passes on via
-    # reassign_captain below.
-    Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
+    # Teams it owned pass to their new captain below, as when an owner leaves
+    # (hand_ownership_to_captain after reassign_captain).
     Team.objects(legacy_member_device_ids=normalized_device_id).update(
         pull__legacy_member_device_ids=normalized_device_id)
 
@@ -258,6 +256,9 @@ def delete_device_data(device_id):
                 nxt.entries = kept_entries
                 nxt.save()
         memberships.reassign_captain(team_code)
+        memberships.hand_ownership_to_captain(team_code, normalized_device_id)
+    # Teams it owned without being a member (or left memberless) become unowned.
+    Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
 
     Player.objects(device_id=normalized_device_id).delete()
     # The device's Plus rows are deleted; its Team rows are detached from their

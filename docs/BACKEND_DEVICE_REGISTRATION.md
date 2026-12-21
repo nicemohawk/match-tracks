@@ -237,7 +237,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   migration gives every current default-team member a membership and clears
   the default team of devices that had already left, which now get
   `403 not_a_member` on that team and must join again.
-- **Owner powers end when the owner leaves or is removed.** `PATCH /teams/<code>`
+- **Owner powers end when the owner leaves, is removed or erases its device**
+  (`DELETE /devices/<id>`; erasure hands ownership over the same way). `PATCH /teams/<code>`
   (rename, archive, consent) and `DELETE /teams/<code>` answer
   `403 {"reason": "not_team_owner"}` to a team's creator once it is no longer a
   member; attaching a Team subscription

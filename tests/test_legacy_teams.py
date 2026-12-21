@@ -159,20 +159,37 @@ def test_deleting_a_device_drops_it_from_original_members(client):
     assert Team.objects(code='BEARS').first().legacy_member_device_ids == [other_id]
 
 
-def test_captain_may_claim_a_post_teams_team_whose_owner_erased_their_device(client):
+def test_captain_may_claim_an_unowned_post_teams_team(client):
     # Review S25-1: the original-member rule is for legacy teams only.
     owner_id, owner = _headers()
     code = create_team(client, owner, join_policy='open')
     mate_id, mate = _headers()
     assert _join(client, mate_id, mate, code).status_code == 201
     assert client.delete(f'/devices/{owner_id}', headers=owner).status_code == 202
-    assert Team.objects(code=code).first().owner_device_id is None
     assert DeviceTeamMembership.objects(device_id=mate_id, team_code=code).first().role == 'captain'
+    # Erasure hands ownership to the captain (S25-1x-1); an unowned team (e.g. one
+    # whose last member left before the captain joined) is still claimable by it.
+    Team.objects(code=code).update_one(unset__owner_device_id=True)
 
     response = client.post(f'/teams/{code}/claim', headers=mate)
     assert response.status_code == 200
     assert response.get_json() == {'claimed': True, 'is_owner': True}
     assert client.patch(f'/teams/{code}', json={'name': 'Renamed'}, headers=mate).status_code == 200
+
+
+def test_erasing_the_owner_hands_a_legacy_team_to_the_later_joined_captain(client):
+    # Review S25-1x-1: erasure hands ownership over the same way leaving does.
+    original_id, original = _headers()
+    _legacy_team('PIPERS', original_id)
+    run_v3_migration()
+    assert client.post('/teams/PIPERS/claim', headers=original).status_code == 200
+    later_id, later = _headers()
+    DeviceTeamMembership(device_id=later_id, team_code='PIPERS').save()  # approved later
+
+    assert client.delete(f'/devices/{original_id}', headers=original).status_code == 202
+    assert DeviceTeamMembership.objects(device_id=later_id, team_code='PIPERS').first().role == 'captain'
+    assert Team.objects(code='PIPERS').first().owner_device_id == later_id
+    assert client.patch('/teams/PIPERS', json={'name': 'Renamed'}, headers=later).status_code == 200
 
 
 def _stale_leaver_after_migration(code):
