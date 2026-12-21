@@ -289,6 +289,18 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `deleted_team_events` counts the deleted events that carried a team (shown on a
   team timeline), so the app can state it in the delete confirmation. The field is
   additive; clients that read only `deletion_id` are unaffected.
+- **Erasure unlinks subscriptions instead of deleting them.** Apple keeps sending
+  notifications for a subscription after the device that paid for it is erased, and
+  every signed transaction still carries the device id as `appAccountToken`. Deleting
+  the row let the next notification recreate it with the erased id as its token. Now
+  erasure keeps the row with only Apple's state (product, status, expiry, transaction
+  ids), sets its payer and team to null and marks it erased; a row whose token is the
+  erased id loses the token and is marked too. An erased row never stores a token
+  again, from a notification or a receipt. Notifications still update its status. A
+  later receipt is still checked against the transaction's own token, so only the
+  erased device id (reinstalled) can restore it, and doing so links it again as the
+  user asked. Rows from before v4 (no `originalTransactionId`) are deleted as before.
+  `GET /devices/<id>/entitlements` and the export no longer list the rows, as before.
 - **Content reports are capped per device.** `POST /devices/<id>/reports` accepts
   20 reports per device in any rolling 24 hours; the 21st gets
   `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a

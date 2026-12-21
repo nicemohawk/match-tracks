@@ -261,17 +261,24 @@ def delete_device_data(device_id):
     Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
 
     Player.objects(device_id=normalized_device_id).delete()
-    # The device's Plus rows are deleted; its Team rows are detached from their
-    # team and deleted too, so that team loses Team features until a captain
-    # attaches another subscription (the App Store subscription itself is
-    # Apple's to cancel). Later Apple notifications simply recreate an
-    # unlinked row.
+    # The device's subscriptions are unlinked, not deleted: a Team row leaves
+    # its team, which loses Team features until a captain attaches another
+    # subscription (the App Store subscription itself is Apple's to cancel).
+    # Apple keeps notifying about the subscription; keeping the unlinked row
+    # marked erased stops those notifications (and receipts) from writing the
+    # erased id back as its appAccountToken (S28-2). Pre-v4 rows have no
+    # originalTransactionId for Apple to notify about, so they are deleted.
     for entitlement in Entitlement.objects(device_id=normalized_device_id):
         if entitlement.team_code:
             log_audit(entitlement.team_code, 'team_subscription_detached',
                       subject_device_id=normalized_device_id,
                       detail='device deleted')
-    Entitlement.objects(device_id=normalized_device_id).delete()
+    erased_at = datetime.utcnow()
+    Entitlement.objects(device_id=normalized_device_id, original_transaction_id=None).delete()
+    Entitlement.objects(device_id=normalized_device_id).update(
+        set__device_id=None, set__team_code=None, set__device_erased_at=erased_at)
+    Entitlement.objects(app_account_token=normalized_device_id).update(
+        set__app_account_token=None, set__device_erased_at=erased_at)
     Device.objects(vendor_identifier=normalized_device_id).delete()
 
     # AuditLog rows that carry this device id (actor/subject) are kept on purpose:

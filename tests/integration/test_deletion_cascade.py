@@ -68,9 +68,11 @@ def seed_device_everywhere(client, device_headers_for):
 
     # Subscriptions: one Plus, one Team attached to the team.
     soon = datetime.utcnow() + timedelta(days=30)
-    Entitlement(original_transaction_id=f'plus-{device_id}', product_id=PLUS_YEARLY,
-                kind='plus', device_id=device_id, status='active', expires_at=soon).save()
-    Entitlement(original_transaction_id=f'team-{device_id}', product_id=TEAM_YEARLY,
+    # Erasure keeps the rows unlinked (S28-2), so their ids must not name the device.
+    Entitlement(original_transaction_id=f'plus-{new_uuid()}', product_id=PLUS_YEARLY,
+                kind='plus', device_id=device_id, status='active', expires_at=soon,
+                app_account_token=device_id).save()
+    Entitlement(original_transaction_id=f'team-{new_uuid()}', product_id=TEAM_YEARLY,
                 kind='team', device_id=device_id, team_code=code, status='active',
                 expires_at=soon).save()
     IdempotencyRecord(scope=f'device:{device_id}', key='k', team_code=code).save()

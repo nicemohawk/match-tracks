@@ -320,6 +320,9 @@ class Entitlement(db.Document):
     # How the payer last moved: 'transfer' (proof of the old device's secret,
     # so the token's device may not claim it back) or 'operator'.
     payer_moved_by = db.StringField(null=True)
+    # Set when the payer, or the device its token named, erased its data: the
+    # row keeps only Apple's subscription state and never stores a token again.
+    device_erased_at = db.DateTimeField(null=True)
     team_code = db.StringField(null=True)  # kind team only; immutable team code
     status = db.StringField(default='active')  # active|grace|billing_retry|expired|refunded|revoked
     expires_at = db.DateTimeField(null=True)

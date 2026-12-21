@@ -841,7 +841,7 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.updated_at = now
         _save_if_newer(entitlement, transaction['signed_at'])  # reloads the row
 
-    if token and not entitlement.app_account_token:
+    if token and not entitlement.app_account_token and entitlement.device_erased_at is None:
         entitlement.app_account_token = token
     if entitlement.device_id != device_id:
         # Only reached when the binding rules allowed it: the original
@@ -1284,7 +1284,8 @@ def receive_appstore_notification():
             outcome = EARLIER_TRANSACTION_OUTCOMES.get(notification_type,
                                                        'earlier_transaction_ignored')
         else:
-            if token and not entitlement.app_account_token and entitlement.device_id is None:
+            if (token and not entitlement.app_account_token and entitlement.device_id is None
+                    and entitlement.device_erased_at is None):
                 entitlement.app_account_token = token
             _apply_notification(entitlement, notification_type, subtype,
                                 transaction, renewal_info, now)
