@@ -40,9 +40,10 @@ your machine.
   and `TRUSTED_PROXY_COUNT=1` is right. DNS shows no CDN in front of it:
   `dig +short match-tracks.service.nicemohawk.com` gives a single A record, the
   Linode host. If either shows another hop, stop and fix the count first.
-- `dokku plugin:list | grep -i mongo` and `dokku config:get match-tracks MONGO_URL`:
-  whether the mongo plugin manages the database decides which backup and
-  restore commands below you use.
+- `dokku plugin:list | grep -i mongo` and
+  `dokku config:get match-tracks MONGO_URL | sed -E 's#//[^@]*@#//***@#'` (the
+  `sed` hides the password): whether the mongo plugin manages the database
+  decides which backup and restore commands below you use.
 
 The window, in order:
 
@@ -126,7 +127,10 @@ restore; App Store purchases come back when the app re-posts receipts.
    "left" under PR #14, whose leave kept that link), so it widens nothing. For
    a stricter cut, add `--skip-first-run-backfill`: those players get no
    membership, their default team is cleared, and they must join again through
-   captain approval.
+   captain approval. A team whose members were all default-team players then
+   has no captain to approve anyone: the run lists these under
+   `legacy_teams_without_members`, and each needs an operator (or the default
+   backfill) before anyone can rejoin it.
    It gives default-team players membership rows, elects a captain where none
    exists, and moves every legacy team (no `join_policy`: its code predates
    server-minted codes and may be guessable) to `approval`, recording its

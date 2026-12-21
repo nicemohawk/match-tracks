@@ -251,6 +251,17 @@ def test_skip_first_run_backfill_flag_leaves_default_team_players_out(client, ca
     assert Team.objects(code='LARKS').first().legacy_member_device_ids == [original_id]
 
 
+def test_skip_flag_lists_legacy_teams_left_without_members(capsys):
+    # Review S25-2x-1: a legacy team whose only members were default-team
+    # players has no captain after the strict cut; the run must name it.
+    Team(code='WRENS').save()
+    Player(device_id=new_uuid(), team_code='WRENS').save()
+
+    migrate_v3_main(['--skip-first-run-backfill'])
+
+    assert "legacy_teams_without_members: ['WRENS']" in capsys.readouterr().out
+
+
 def test_default_team_alone_no_longer_grants_membership(client):
     # Review S23-1: after migrate_v3 every real member has a row, so a stale
     # Player.team_code is not access.

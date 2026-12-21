@@ -130,6 +130,19 @@ def clear_stale_default_teams():
     return cleared
 
 
+def legacy_teams_without_members():
+    """Codes of legacy teams left with no active member and no original member.
+
+    Nobody can rejoin such a team without an operator: joins wait for a captain
+    who doesn't exist. With the default backfill this is only a team no device
+    was ever on; with ``--skip-first-run-backfill`` it also catches teams whose
+    members were all default-team players.
+    """
+    return sorted(
+        team.code for team in Team.objects(join_policy='approval', legacy_member_device_ids=[])
+        if not DeviceTeamMembership.objects(team_code=team.code, removed_at=None).count())
+
+
 def run_v3_migration(skip_first_run_backfill=False):
     """Run every backfill step; returns a summary dict. Idempotent.
 
@@ -151,6 +164,7 @@ def run_v3_migration(skip_first_run_backfill=False):
         'captains_elected': teams_fixed,
         'legacy_teams_moved_to_approval': legacy_teams_moved,
         'stale_default_teams_cleared': stale_default_teams_cleared,
+        'legacy_teams_without_members': legacy_teams_without_members(),
     }
 
 
