@@ -64,6 +64,26 @@ def test_challenge_bound_to_requesting_device(bare_client, device_key):
     assert stolen.status_code == 409
 
 
+def test_issue_racing_a_concurrent_issuance_is_409_and_keeps_the_first_row(
+        bare_client, device_key, monkeypatch):
+    """S02 race: a row created between the existence check and the save must not
+    be silently replaced."""
+    from match_tracks import memberships
+    headers = device_key('k-race', DEVICE)
+    real_verification = memberships._verified_attestation
+
+    def verification_that_loses_the_race(identifier_device_id, body):
+        outcome = real_verification(identifier_device_id, body)
+        DeviceSecret(device_id=DEVICE, secret_hash='winner-hash').save()
+        return outcome
+
+    monkeypatch.setattr(memberships, '_verified_attestation', verification_that_loses_the_race)
+    response = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers, json={})
+    assert response.status_code == 409
+    assert response.get_json()['reason'] == 'secret_already_issued'
+    assert DeviceSecret.objects(device_id=DEVICE).first().secret_hash == 'winner-hash'
+
+
 def test_issue_requires_attestation_when_bypass_off(app, bare_client, device_key):
     app.config['ATTEST_ALLOW_UNVERIFIED'] = False
     headers = device_key('k-req', DEVICE)

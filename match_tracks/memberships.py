@@ -504,8 +504,11 @@ def issue_device_secret(identifier):
 
     secret = secrets.token_urlsafe(32)
     try:
+        # force_insert: a plain save() on an explicit primary key would silently
+        # replace a row created by a racing issuance.
         DeviceSecret(device_id=device_id, secret_hash=hash_device_secret(secret),
-                     attest_key_id=key_id, attest_public_key=public_key_pem).save()
+                     attest_key_id=key_id,
+                     attest_public_key=public_key_pem).save(force_insert=True)
     except NotUniqueError:
         return jsonify({'reason': 'secret_already_issued'}), 409
     return jsonify({'secret': secret}), 201
