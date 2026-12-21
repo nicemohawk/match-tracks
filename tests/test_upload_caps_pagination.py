@@ -173,6 +173,50 @@ def test_matches_list_limit_is_clamped_to_one_through_the_maximum(
     assert body['limit'] == page_size and body['total'] == 101
 
 
+@pytest.mark.parametrize('kind', ['sessions', 'fields'])
+@pytest.mark.parametrize('limit, page_size', [
+    ('0', 1), ('-5', 1), ('1', 1), ('3', 3), ('4', 3), ('abc', 3), ('', 3)])
+def test_legacy_list_limit_is_clamped_to_one_through_the_page_size(
+        app, monkeypatch, client, admin_headers, kind, limit, page_size):
+    monkeypatch.setitem(app.config, 'LEGACY_LIST_PAGE_SIZE', 3)
+    device_uuid = register_device(client, admin_headers)
+    _store_legacy_rows(kind, device_uuid, 5)
+    body = _get(client, device_uuid, kind, limit=limit).get_json()
+    assert len(body[kind]) == page_size
+    assert body['next_cursor']
+
+
+@pytest.mark.parametrize('kind', ['sessions', 'fields'])
+def test_a_cursor_from_another_devices_list_never_shows_that_devices_rows(
+        client, admin_headers, kind):
+    device_a = register_device(client, admin_headers)
+    device_b = register_device(client, admin_headers)
+    _store_legacy_rows(kind, device_a, 4)
+    _store_legacy_rows(kind, device_b, 4)
+    a_uuids = {entry['uuid'] for entry in _all_pages(client, device_a, kind)[0]}
+    b_uuids = {entry['uuid'] for entry in _all_pages(client, device_b, kind)[0]}
+
+    a_cursor = _get(client, device_a, kind, limit=1).get_json()['next_cursor']
+    response = _get(client, device_b, kind, cursor=a_cursor, limit=10)
+    assert response.status_code == 200
+    listed = {entry['uuid'] for entry in response.get_json()[kind]}
+    assert listed <= b_uuids and not listed & a_uuids
+    # Device B reads its own list from A's position onward, never A's rows.
+    entries, _ = _all_pages(client, device_b, kind, cursor=a_cursor, limit=1)
+    assert {entry['uuid'] for entry in entries} <= b_uuids
+
+
+def _store_legacy_rows(kind, device_uuid, count):
+    """``count`` matches (sessions) or trained fields (fields) for the device."""
+    for index in range(count):
+        created = datetime(2026, 7, 1, index)
+        if kind == 'sessions':
+            Match(uuid=new_uuid(), device_id=device_uuid, recorded_at=created).save()
+        else:
+            CommunityField(uuid=new_uuid(), device_id=device_uuid, source='trained',
+                           created_at=created).save()
+
+
 def test_fields_get_pages_through_every_uploaded_field_exactly_once(client, admin_headers):
     device_uuid = register_device(client, admin_headers)
     for index in range(5):
