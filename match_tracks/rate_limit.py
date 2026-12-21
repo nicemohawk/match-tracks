@@ -23,6 +23,9 @@ DEFAULT_APPSTORE_LIMIT_PER_MINUTE = 600
 # Unauthenticated device bootstrap (challenge, secret issuance), per client IP.
 DEFAULT_BOOTSTRAP_LIMIT_PER_MINUTE = 20
 
+# Failed authentication (bad device secret, bad operator key), per client IP.
+DEFAULT_AUTH_FAILURE_LIMIT_PER_MINUTE = 30
+
 # A bucket idle this long (and refilled to capacity) is indistinguishable from a
 # fresh one, so it can be dropped without changing limiting behavior.
 BUCKET_IDLE_SECONDS = 600
@@ -120,11 +123,57 @@ def _limit_for_scope(scope):
     if scope == 'bootstrap':
         return current_app.config.get(
             'RATE_LIMIT_BOOTSTRAP_PER_MINUTE', DEFAULT_BOOTSTRAP_LIMIT_PER_MINUTE)
+    if scope == 'auth_failure':
+        return current_app.config.get(
+            'RATE_LIMIT_AUTH_FAILURES_PER_MINUTE', DEFAULT_AUTH_FAILURE_LIMIT_PER_MINUTE)
     if scope == 'appstore':
         return current_app.config.get(
             'RATE_LIMIT_APPSTORE_PER_MINUTE', DEFAULT_APPSTORE_LIMIT_PER_MINUTE)
     return current_app.config.get(
         'RATE_LIMIT_READ_PER_MINUTE', DEFAULT_READ_LIMIT_PER_MINUTE)
+
+
+def _auth_failure_key():
+    return ('auth_failure', 'ip:%s' % request.remote_addr)
+
+
+def auth_failures_exhausted():
+    """True when this client IP has used up its failed-authentication budget.
+
+    Read-only (consumes nothing), so a successful authentication never costs a
+    token. Callers answer 429 before touching credentials or the database.
+    Per IP by design: the claimed device id is attacker-supplied, so keying on
+    it would let anyone lock a victim out. Trade-off: a legitimate client behind
+    the same IP is refused too while the bucket is empty, until it refills.
+    """
+    if not current_app.config.get('RATE_LIMIT_ENABLED', True):
+        return False
+    refill_rate_per_second = _limit_for_scope('auth_failure') / 60.0
+    with _lock:
+        bucket = _buckets.get(_auth_failure_key())
+        if bucket is None:
+            return False
+        bucket._refill(refill_rate_per_second)
+        return bucket.tokens < 1
+
+
+def record_auth_failure():
+    """Spend one token of this IP's failed-authentication budget."""
+    if not current_app.config.get('RATE_LIMIT_ENABLED', True):
+        return
+    per_minute_limit = _limit_for_scope('auth_failure')
+    key = _auth_failure_key()
+    with _lock:
+        bucket = _buckets.get(key)
+        if bucket is None:
+            bucket = _TokenBucket(per_minute_limit)
+            _buckets[key] = bucket
+        bucket.consume(per_minute_limit / 60.0)
+        _evict_buckets(current_app.config.get('RATE_LIMIT_MAX_BUCKETS', DEFAULT_MAX_BUCKETS))
+
+
+def auth_failure_response():
+    return jsonify({'message': 'rate limit exceeded'}), 429
 
 
 def rate_limited(scope, unauthenticated=False):

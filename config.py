@@ -91,6 +91,11 @@ class Config(object):
     if os.environ.get('APP_STORE_URL'):
         APP_STORE_URL = os.environ['APP_STORE_URL']
 
+    # Failed authentication (bad device secret / operator key), per client IP; once
+    # spent, that IP gets 429 on authenticated routes until the bucket refills.
+    RATE_LIMIT_AUTH_FAILURES_PER_MINUTE = int(
+        os.environ.get('RATE_LIMIT_AUTH_FAILURES_PER_MINUTE', 30))
+
     # Optional error reporting (see match_tracks/observability.py); unset => off.
     SENTRY_DSN = os.environ.get('SENTRY_DSN')
 
