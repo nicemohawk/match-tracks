@@ -177,6 +177,39 @@ def test_legacy_row_can_be_attached_by_its_legacy_reference(client):
     assert team_features_active(code)
 
 
+def test_receipt_absorbs_the_payers_legacy_row_and_carries_its_team(client):
+    device_id, code_x = captain_of_new_team(client)
+    legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                         expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    other_product = Entitlement(device_id=device_id, product_id=TEAM_MONTHLY,
+                                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    assert submit_receipt(client, device_id).status_code == 200
+    assert Entitlement.objects(pk=legacy.pk).first() is None
+    assert Entitlement.objects(pk=other_product.pk).first() is not None  # different product
+    assert entitlement_for().team_code == code_x
+    assert Entitlement.objects(team_code=code_x).count() == 1  # one subscription, one team
+
+    # The coach cannot now use the same subscription for a second team.
+    code_y = create_team(client, headers=headers_for(device_id))
+    assert put_team(client, device_id, 'otid-1', code_y).status_code == 200
+    assert Entitlement.objects(team_code=code_x).count() == 0
+    assert team_features_active(code_y) and not team_features_active(code_x)
+
+
+def test_receipt_keeps_its_own_team_when_absorbing_a_legacy_row(client):
+    device_id, code_x = captain_of_new_team(client)
+    code_y = create_team(client, headers=headers_for(device_id))
+    Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    Entitlement(original_transaction_id='otid-1', product_id=TEAM_YEARLY, kind='team',
+                status='active', team_code=code_y, device_id=device_id,
+                app_account_token=device_id,
+                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    assert submit_receipt(client, device_id).status_code == 200
+    assert entitlement_for().team_code == code_y
+    assert Entitlement.objects(device_id=device_id).count() == 1
+
+
 def team_features_active(code):
     with flask_app.app_context():
         return team_features(code)[0]

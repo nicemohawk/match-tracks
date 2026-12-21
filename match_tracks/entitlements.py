@@ -653,6 +653,23 @@ def _receipt_binding_denial(existing, token, device_id):
     return 'subscription_claimed', 403
 
 
+def _absorb_legacy_rows(entitlement, now):
+    """Fold the payer's pre-v4 rows (no originalTransactionId) for the same
+    product into ``entitlement`` (not saved): carry over a team attachment the
+    new row lacks, then delete them, so one Apple subscription can never cover
+    two teams (T11-04)."""
+    legacy_rows = Entitlement.objects(device_id=entitlement.device_id,
+                                      product_id=entitlement.product_id,
+                                      original_transaction_id=None)
+    for legacy_row in legacy_rows:
+        if legacy_row.team_code and not entitlement.team_code:
+            entitlement.team_code = legacy_row.team_code
+            log_audit(legacy_row.team_code, 'team_subscription_attached',
+                      detail=(f'original_transaction_id={entitlement.original_transaction_id} '
+                              f'absorbed={entitlement_reference(legacy_row)}'))
+        legacy_row.delete()
+
+
 def _apply_receipt(transaction, device_id, now):
     """Apply a verified receipt from ``device_id``; returns ``(entitlement,
     None)`` or ``(None, (reason, status))`` with nothing stored on a denial."""
@@ -700,6 +717,7 @@ def _apply_receipt(transaction, device_id, now):
         _detach_if_payer_cannot_manage(entitlement, now)
     entitlement.kind = kind
     entitlement.product_id = transaction['product_id']
+    _absorb_legacy_rows(entitlement, now)
     entitlement.updated_at = now
     entitlement.save()
 
