@@ -236,6 +236,8 @@ def remove_member(code, member_id):
     if row.removed_at is None:
         row.removed_at = datetime.utcnow()
         row.save()
+        # Drop a matching legacy default team so it can't re-admit the device.
+        Player.objects(device_id=row.device_id, team_code=canonical).update(team_code=None)
         memberships.log_audit(canonical, 'remove', subject_member_id=member_id)
         memberships.reassign_captain(canonical)  # in case the captain removed self
     return '', 204

@@ -207,3 +207,27 @@ def test_player_cannot_make_themselves_coach_but_can_step_down(client):
     assert client.put(url, json={'role': 'coach'}, headers=captain).status_code == 204
     assert client.put(url, json={'role': 'player'}, headers=player).status_code == 204
     assert DeviceTeamMembership.objects(device_id=player_id).first().role == 'player'
+
+
+def test_removed_member_with_legacy_player_team_stays_out(client, device_key):
+    """Peer audit item 3: a legacy Player.team_code must not re-admit a removed member."""
+    from match_tracks.memberships import is_member
+    from match_tracks.models import DeviceTeamMembership, Player
+
+    captain_id, member_id = new_uuid(), new_uuid()
+    captain = device_key('legacy-captain-key', captain_id)
+    member = device_key('legacy-member-key', member_id)
+    code = create_team(client, captain, join_policy='open')
+    assert client.post(f'/devices/{member_id}/teams', json={'team_code': code},
+                       headers=member).status_code in (200, 201)
+    Player(device_id=member_id, team_code=code).save()
+    member_row = DeviceTeamMembership.objects(device_id=member_id, team_code=code).first()
+
+    assert client.delete(f'/teams/{code}/members/{member_row.member_id}',
+                         headers=captain).status_code == 204
+    assert Player.objects(device_id=member_id).first().team_code is None
+
+    # Even if an old Player row still names the team, the removed row wins.
+    Player.objects(device_id=member_id).update(team_code=code)
+    assert is_member(member_id, code) is False
+    assert client.get(f'/teams/{code}', headers=member).status_code == 403
