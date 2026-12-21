@@ -210,6 +210,15 @@ the image at those paths. For the rollout window instead, set
 - `RATE_LIMIT_APPSTORE_PER_MINUTE` (default 600 per IP) for the notifications endpoint.
 - **Migration:** `scripts/migrate_entitlements_v4.py` runs **before** deploy (see
   "Pre-deploy data steps"); legacy rows read as active until it backfills them.
+- **Grandfathered teams (before deploy):** run
+  `scripts/grant_legacy_team_complimentary.py` against prod Mongo before the
+  subscription build serves traffic. Every team that exists then keeps Team
+  features through `LEGACY_TEAM_COMPLIMENTARY_EXPIRES` (ISO date, last covered
+  day UTC, default `2027-12-31`); a paid Team subscription takes precedence.
+  The date is read on every request: `dokku config:set <app>
+  LEGACY_TEAM_COMPLIMENTARY_EXPIRES=2028-06-30` extends or shortens it,
+  `=none` removes it, nothing to re-run. Re-running the script is safe but also
+  covers teams created since the first run.
 - New teams require captain approval by default; existing teams stay open.
 
 ## 2. Dependencies

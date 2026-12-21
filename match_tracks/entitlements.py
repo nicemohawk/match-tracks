@@ -23,7 +23,7 @@ import base64
 import json
 import hmac
 import os
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -64,6 +64,8 @@ STATUS_REFUNDED = 'refunded'
 STATUS_REVOKED = 'revoked'
 
 LEGACY_REFERENCE_PREFIX = 'legacy-'
+# Grandfathered teams (T11-06): the row's ``source`` and ``product_id``.
+LEGACY_COMPLIMENTARY_SOURCE = 'legacy_complimentary'
 DEFAULT_ALLOWED_ENVIRONMENTS = ('Production', 'Sandbox')
 
 # Apple's marker extensions on StoreKit/App Store signing certificates.
@@ -194,7 +196,8 @@ def transaction_from_payload(payload):
 
     Returns ``{'product_id', 'original_transaction_id', 'transaction_id',
     'expires_at' (datetime), 'environment', 'signed_at' (datetime|None),
-    'revoked' (bool), 'app_account_token' (lowercase str|None)}``; raises InvalidReceipt when essentials are missing.
+    'revoked' (bool), 'app_account_token' (lowercase str|None), 'family_shared'
+    (bool)}``; raises InvalidReceipt when essentials are missing.
     """
     try:
         product_id = payload['productId']
@@ -215,6 +218,7 @@ def transaction_from_payload(payload):
         'environment': payload.get('environment'),
         'signed_at': _datetime_from_milliseconds(payload.get('signedDate')),
         'revoked': payload.get('revocationDate') is not None,
+        'family_shared': payload.get('inAppOwnershipType') == 'FAMILY_SHARED',
     }
 
 
@@ -463,18 +467,44 @@ def has_active_team_entitlement(device_id):
 
 # --- team features gate -------------------------------------------------------
 
+def legacy_complimentary_until():
+    """When grandfathered teams' complimentary Team features end, or None when off.
+
+    Read from ``LEGACY_TEAM_COMPLIMENTARY_EXPIRES`` (ISO date: the last covered
+    day, UTC) on every check, so ops can shorten, extend or remove it with a
+    config change alone. ``none`` switches it off; an unparseable value is
+    logged and also switches it off (fails closed).
+    """
+    configured = str(current_app.config.get('LEGACY_TEAM_COMPLIMENTARY_EXPIRES') or 'none').strip()
+    if configured.lower() == 'none':
+        return None
+    try:
+        last_day = date.fromisoformat(configured)
+    except ValueError:
+        current_app.logger.error('LEGACY_TEAM_COMPLIMENTARY_EXPIRES %r is not an ISO date; '
+                                 'complimentary Team features are off', configured)
+        return None
+    return datetime.combine(last_day + timedelta(days=1), datetime.min.time())
+
+
 def team_features(team_code, now=None):
     """``(active, until)`` for a team's Team features.
 
     Active while any attached team subscription is active; ``until`` is the
     latest moment such a subscription covers (None when unknown/not active).
+    Otherwise a grandfathered team is active until the complimentary period
+    ends: a real subscription always takes precedence.
     """
     now = now or datetime.utcnow()
     until = None
     active = False
+    complimentary = False
     if not team_code:
         return False, None
     for entitlement in Entitlement.objects(team_code=team_code):
+        if entitlement.source == LEGACY_COMPLIMENTARY_SOURCE:
+            complimentary = True
+            continue
         if _kind_of(entitlement) != 'team' or not is_active(entitlement, now):
             continue
         active = True
@@ -482,6 +512,10 @@ def team_features(team_code, now=None):
                          else entitlement.expires_at)
         if covered_until is not None and (until is None or covered_until > until):
             until = covered_until
+    if not active and complimentary:
+        complimentary_until = legacy_complimentary_until()
+        if complimentary_until is not None and complimentary_until > now:
+            return True, complimentary_until
     return active, until
 
 
@@ -650,6 +684,26 @@ def _is_stale(entitlement, signed_at):
             and signed_at <= entitlement.last_signed_at)
 
 
+def _save_if_newer(entitlement, signed_at):
+    """Write ``entitlement``'s unsaved changes unless a payload signed at or after
+    ``signed_at`` was applied since the row was read, then reload it.
+
+    The staleness test and the write are one atomic update, so an older
+    receipt racing a newer notification can never restore a refunded or
+    expired row (T11-08). Returns whether the changes were written.
+    """
+    sets, unsets = entitlement._delta()
+    query = {'_id': entitlement.pk}
+    if signed_at is not None:
+        query['$or'] = [{'last_signed_at': None}, {'last_signed_at': {'$lt': signed_at}}]
+    update = {operator: fields for operator, fields in (('$set', sets), ('$unset', unsets))
+              if fields}
+    written = (not update or Entitlement._get_collection().update_one(
+        query, update).matched_count == 1)
+    entitlement.reload()
+    return written
+
+
 def _receipt_binding_denial(existing, token, device_id):
     """None when device ``device_id`` may submit this transaction, else
     ``(reason, status)``. ``existing`` is the row (or None), ``token`` the
@@ -723,6 +777,10 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.environment = transaction['environment'] or entitlement.environment
         if transaction['signed_at'] is not None:
             entitlement.last_signed_at = transaction['signed_at']
+        entitlement.kind = kind
+        entitlement.product_id = transaction['product_id']
+        entitlement.updated_at = now
+        _save_if_newer(entitlement, transaction['signed_at'])
 
     if token and not entitlement.app_account_token:
         entitlement.app_account_token = token
@@ -734,8 +792,6 @@ def _apply_receipt(transaction, device_id, now):
         # moved away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
-    entitlement.kind = kind
-    entitlement.product_id = transaction['product_id']
     _absorb_legacy_rows(entitlement, now)
     entitlement.updated_at = now
     entitlement.save()
@@ -775,6 +831,12 @@ def submit_receipt(identifier):
 
     if verified.get('environment') not in allowed_environments():
         return jsonify({'reason': 'environment_not_allowed'}), 400
+
+    # Family Sharing is off for 1.0 (T11-12): a family member's transaction grants nothing.
+    if verified.get('family_shared'):
+        current_app.logger.info('receipt for originalTransactionId %s is FAMILY_SHARED; not granted',
+                                verified['original_transaction_id'])
+        return jsonify({'reason': 'family_shared_not_supported'}), 403
 
     device_id = str(identifier).lower()
     _, denial = _apply_receipt({
@@ -962,7 +1024,8 @@ def operator_reassign_payer(original_transaction_id):
 # --- App Store Server Notifications V2 --------------------------------------------
 
 # Notification types that change an entitlement. Every other type (TEST,
-# DID_CHANGE_RENEWAL_PREF, OFFER_REDEEMED, PRICE_INCREASE, ...) is only recorded.
+# SUMMARY, DID_CHANGE_RENEWAL_PREF, OFFER_REDEEMED, PRICE_INCREASE, ...) is
+# logged, recorded and acknowledged with 200 so Apple does not retry it.
 HANDLED_NOTIFICATION_TYPES = frozenset({
     'SUBSCRIBED', 'DID_RENEW', 'EXPIRED', 'GRACE_PERIOD_EXPIRED', 'DID_FAIL_TO_RENEW',
     'REFUND', 'REVOKE', 'REFUND_REVERSED', 'RENEWAL_EXTENDED', 'DID_CHANGE_RENEWAL_STATUS',
@@ -1021,6 +1084,21 @@ def _apply_notification(entitlement, notification_type, subtype, transaction,
         entitlement.auto_renew = bool(renewal_info['autoRenewStatus'])
 
 
+def _refunds_an_earlier_transaction(entitlement, transaction):
+    """True when a REFUND names a transaction other than the one the row now
+    grants from AND that transaction ended before the stored expiry: Apple
+    refunded a past period, so the current period keeps access (T11-11).
+
+    When in doubt (no stored transaction id or expiry, or the refunded
+    transaction runs as long as the current one) the refund applies.
+    """
+    refunded_transaction_id = transaction['transaction_id']
+    return (refunded_transaction_id is not None and entitlement.transaction_id is not None
+            and refunded_transaction_id != entitlement.transaction_id
+            and entitlement.expires_at is not None
+            and transaction['expires_at'] < entitlement.expires_at)
+
+
 def _record_notification(notification_uuid, notification_type, subtype,
                          original_transaction_id, signed_at, environment):
     from mongoengine import NotUniqueError
@@ -1068,7 +1146,10 @@ def receive_appstore_notification():
         subtype = payload.get('subtype')
         signed_at = _datetime_from_milliseconds(payload.get('signedDate'))
         data = payload.get('data') or {}
-        if data.get('bundleId') != expected_bundle_id():
+        # Summary notifications (RENEWAL_EXTENSION/SUMMARY) carry ``summary``,
+        # not ``data``; either way this app's bundleId is required.
+        bundle_id = (data or payload.get('summary') or {}).get('bundleId')
+        if bundle_id != expected_bundle_id():
             return jsonify({'reason': 'wrong_bundle'}), 400
 
         transaction = None
@@ -1096,6 +1177,12 @@ def receive_appstore_notification():
         token = transaction.get('app_account_token')
         outcome = _notification_environment_outcome(
             notification_uuid, environment, original_transaction_id)
+        if outcome == 'recorded' and transaction.get('family_shared'):
+            current_app.logger.info(
+                'appstore notification %s: FAMILY_SHARED transaction for '
+                'originalTransactionId %s; not applied', notification_uuid,
+                original_transaction_id)
+            outcome = 'family_shared_not_supported'
     if (outcome == 'recorded' and notification_type in HANDLED_NOTIFICATION_TYPES
             and transaction is not None and kind is not None):
         entitlement = _entitlement_for(transaction['product_id'], kind,
@@ -1109,6 +1196,14 @@ def receive_appstore_notification():
             outcome = 'token_conflict'
         elif _is_stale(entitlement, signed_at):
             outcome = 'stale'
+        elif notification_type == 'REFUND' and _refunds_an_earlier_transaction(
+                entitlement, transaction):
+            current_app.logger.warning(
+                'appstore notification %s: REFUND of earlier transaction %s for '
+                'originalTransactionId %s; access from transaction %s kept',
+                notification_uuid, transaction['transaction_id'], original_transaction_id,
+                entitlement.transaction_id)
+            outcome = 'earlier_transaction_refunded'
         else:
             if token and not entitlement.app_account_token and entitlement.device_id is None:
                 entitlement.app_account_token = token
@@ -1121,9 +1216,12 @@ def receive_appstore_notification():
             if signed_at is not None:
                 entitlement.last_signed_at = signed_at
             entitlement.updated_at = now
-            entitlement.save()
-            outcome = 'applied'
+            outcome = 'applied' if _save_if_newer(entitlement, signed_at) else 'stale'
 
+    if notification_type not in HANDLED_NOTIFICATION_TYPES:
+        current_app.logger.info(
+            'appstore notification %s: %s/%s is not handled; acknowledged unchanged',
+            notification_uuid, notification_type, subtype)
     _record_notification(notification_uuid, notification_type, subtype,
                          original_transaction_id, signed_at, environment)
     return jsonify({'status': outcome}), 200

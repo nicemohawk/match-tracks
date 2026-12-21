@@ -42,10 +42,11 @@ def _jws(payload):
 
 
 def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed=None,
-                    revoked=False, bundle=BUNDLE, token=None):
+                    revoked=False, bundle=BUNDLE, token=None, transaction=None,
+                    ownership=None):
     payload = {
         'productId': product, 'originalTransactionId': original,
-        'transactionId': f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
+        'transactionId': transaction or f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
         'expiresDate': _milliseconds(expires or NOW + timedelta(days=30)),
         'signedDate': _milliseconds(signed or NOW),
     }
@@ -53,17 +54,21 @@ def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed
         payload['revocationDate'] = _milliseconds(NOW)
     if token:
         payload['appAccountToken'] = token
+    if ownership:
+        payload['inAppOwnershipType'] = ownership
     return _jws(payload)
 
 
 def notification_payload(notification_type, subtype=None, original='otid-1', product=TEAM_YEARLY,
                          expires=None, signed=None, uuid=None, bundle=BUNDLE, grace_until=None,
-                         auto_renew=None, with_transaction=True):
+                         auto_renew=None, with_transaction=True, transaction=None,
+                         ownership=None):
     signed = signed or NOW
     data = {'bundleId': bundle, 'environment': 'Sandbox'}
     if with_transaction:
         data['signedTransactionInfo'] = transaction_jws(
-            original, product, expires, signed, revoked=notification_type in ('REFUND', 'REVOKE'))
+            original, product, expires, signed, revoked=notification_type in ('REFUND', 'REVOKE'),
+            transaction=transaction, ownership=ownership)
     renewal = {}
     if grace_until:
         renewal['gracePeriodExpiresDate'] = _milliseconds(grace_until)
@@ -547,6 +552,43 @@ def test_older_signed_date_is_ignored(client):
     assert AppStoreNotification.objects.count() == 2  # still recorded
 
 
+def test_receipt_racing_a_newer_refund_cannot_restore_the_row(client, monkeypatch):
+    """T11-08: the receipt read the row before a newer REFUND landed; its write
+    must not overwrite the refund."""
+    from match_tracks import entitlements
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10),
+                   expires=NOW - timedelta(hours=1))  # stored as expired
+    read_row = entitlements._entitlement_for
+
+    def read_then_refund_lands(*arguments, **options):
+        row = read_row(*arguments, **options)
+        Entitlement.objects(pk=row.pk).update_one(
+            set__status='refunded', set__last_signed_at=NOW + timedelta(minutes=1))
+        return row
+
+    monkeypatch.setattr(entitlements, '_entitlement_for', read_then_refund_lands)
+    assert submit_receipt(client, captain, signed=NOW).status_code == 200
+    row = entitlement_for()
+    assert row.status == 'refunded' and not team_features_active(code)
+    assert abs((row.last_signed_at - (NOW + timedelta(minutes=1))).total_seconds()) < 1
+
+    # The same guard covers a notification that read the row before the refund.
+    response = notify(client, 'DID_RENEW', signed=NOW + timedelta(seconds=30))
+    assert response.get_json() == {'status': 'stale'}
+    assert entitlement_for().status == 'refunded'
+
+
+def test_stale_receipt_does_not_overwrite_product_or_kind(client):
+    """T11-09: an older cached transaction must not undo a newer product change."""
+    captain, _ = captain_of_new_team(client)
+    notify(client, 'DID_RENEW', product=TEAM_YEARLY, signed=NOW)
+    submit_receipt(client, captain, product=TEAM_MONTHLY, signed=NOW - timedelta(days=1))
+    row = entitlement_for()
+    assert row.product_id == TEAM_YEARLY and row.kind == 'team'
+    assert row.device_id == captain  # the link itself still happens
+
+
 def _status_after(client, notification_type, subtype=None, **options):
     notify(client, 'SUBSCRIBED', signed=NOW - timedelta(minutes=10))
     response = notify(client, notification_type, subtype=subtype, signed=NOW, **options)
@@ -629,6 +671,24 @@ def test_refund_removes_access_and_reversal_restores_it(client):
     assert entitlement_for().status == 'expired'
 
 
+def test_refund_of_an_earlier_period_keeps_the_current_period(client):
+    """T11-11: Apple refunded a past renewal, not the transaction granting access."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    response = notify(client, 'REFUND', signed=NOW, transaction='otid-1-earlier',
+                      expires=NOW - timedelta(days=20))
+    assert response.get_json() == {'status': 'earlier_transaction_refunded'}
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-tx'
+    assert team_features_active(code)
+    assert AppStoreNotification.objects(notification_type='REFUND').count() == 1
+
+    # A refund naming another transaction that runs at least as long still revokes.
+    notify(client, 'REFUND', signed=NOW + timedelta(seconds=1), transaction='otid-1-other',
+           expires=NOW + timedelta(days=30))
+    assert entitlement_for().status == 'refunded' and not team_features_active(code)
+
+
 def test_renewal_status_and_extension(client):
     notify(client, 'SUBSCRIBED', signed=NOW - timedelta(minutes=10))
     notify(client, 'DID_CHANGE_RENEWAL_STATUS', subtype='AUTO_RENEW_DISABLED', signed=NOW)
@@ -650,6 +710,59 @@ def test_record_only_notifications_change_nothing(client, notification_type):
     assert response.status_code == 200
     assert Entitlement.objects.count() == 0
     assert AppStoreNotification.objects(notification_uuid=uuid).first().notification_type == notification_type
+
+
+def test_summary_notification_is_acknowledged_and_changes_nothing(client, caplog):
+    """T11-13: RENEWAL_EXTENSION/SUMMARY carries ``summary``, not ``data``."""
+    notify(client, 'SUBSCRIBED', signed=NOW - timedelta(minutes=10))
+    before = entitlement_for().to_mongo().to_dict()
+    uuid = new_uuid()
+    payload = {'notificationType': 'RENEWAL_EXTENSION', 'subtype': 'SUMMARY',
+               'notificationUUID': uuid, 'signedDate': _milliseconds(NOW),
+               'summary': {'bundleId': BUNDLE, 'environment': 'Sandbox',
+                           'requestIdentifier': new_uuid(), 'succeededCount': 1}}
+    with caplog.at_level('INFO'):
+        response = client.post('/appstore/notifications', json={'signedPayload': _jws(payload)})
+    assert response.status_code == 200
+    assert entitlement_for().to_mongo().to_dict() == before
+    assert AppStoreNotification.objects(notification_uuid=uuid).count() == 1
+    assert 'RENEWAL_EXTENSION/SUMMARY is not handled' in caplog.text
+
+    payload.update(notificationUUID=new_uuid(), summary={'bundleId': 'com.other.app'})
+    assert client.post('/appstore/notifications',
+                       json={'signedPayload': _jws(payload)}).status_code == 400
+
+
+def test_upgrade_preference_change_is_acknowledged_and_logged(client, caplog):
+    """T11-10 (decision: acknowledge, do not apply): the row is left unchanged."""
+    notify(client, 'SUBSCRIBED', product=TEAM_MONTHLY, signed=NOW - timedelta(minutes=10))
+    before = entitlement_for().to_mongo().to_dict()
+    with caplog.at_level('INFO'):
+        response = notify(client, 'DID_CHANGE_RENEWAL_PREF', subtype='UPGRADE',
+                          product=TEAM_YEARLY, expires=NOW + timedelta(days=365))
+    assert response.status_code == 200
+    assert entitlement_for().to_mongo().to_dict() == before
+    assert 'DID_CHANGE_RENEWAL_PREF/UPGRADE is not handled' in caplog.text
+
+
+def test_family_shared_transactions_grant_nothing(client):
+    """T11-12: Family Sharing is off for 1.0."""
+    captain, code = captain_of_new_team(client)
+    response = submit_receipt(client, captain, ownership='FAMILY_SHARED')
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'family_shared_not_supported'}
+    assert Entitlement.objects.count() == 0 and not team_features_active(code)
+
+    uuid = new_uuid()
+    response = notify(client, 'SUBSCRIBED', ownership='FAMILY_SHARED', uuid=uuid)
+    assert response.status_code == 200
+    assert response.get_json() == {'status': 'family_shared_not_supported'}
+    assert Entitlement.objects.count() == 0
+    assert AppStoreNotification.objects(notification_uuid=uuid).count() == 1
+
+    # The purchaser's own transaction still grants.
+    assert submit_receipt(client, captain, ownership='PURCHASED').status_code == 200
+    assert team_features_active(code)
 
 
 def test_test_notification_without_data_is_rejected(client):

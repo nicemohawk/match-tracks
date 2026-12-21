@@ -90,7 +90,10 @@ where it would be an operator (admin) key.
   team attachment is untouched), `403 subscription_claimed` (legacy token-less
   purchase already claimed by another device; first submitter wins),
   `409 account_token_conflict` (token differs from the one first recorded for
-  that `originalTransactionId`). Notifications never change the payer.
+  that `originalTransactionId`), `403 family_shared_not_supported` (the
+  transaction's `inAppOwnershipType` is `FAMILY_SHARED`; Family Sharing is off
+  for 1.0, nothing is stored, and the app should keep showing the paywall).
+  Notifications never change the payer, and family-shared ones are ignored.
 - **New device id** (Keychain lost, new phone): the new device calls
   `POST /devices/<new>/entitlements/<original_transaction_id>/transfer`
   `{from_device_id, from_device_secret}` (the old device's secret). Errors:
@@ -113,6 +116,12 @@ where it would be an operator (admin) key.
   `DELETE` on the same path detaches it.
 - Every member of a covered team gets Team features. `GET /teams/<code>` returns
   `team_features` (bool) and `team_features_until`.
+  Teams that existed at launch have complimentary Team features (no
+  subscription row is listed for them): `team_features` is true and
+  `team_features_until` is the end of the complimentary period (default
+  `2028-01-01T00:00:00Z`) unless a paid Team subscription is attached, whose
+  dates then apply. The paywall should key off `team_features`, not the
+  subscriptions list.
 - **Team-gated routes** answer `402 {"reason":"team_subscription_required","paywall":"team"}`
   (after auth and membership checks): `GET /teams/<code>/live`,
   `POST /devices/<id>/live` with a `team_code`, `GET /teams/<code>/formation`,
@@ -125,6 +134,8 @@ where it would be an operator (admin) key.
   Writing an annotation stays `402`.
 - Renewals, grace periods, refunds and revocations arrive server-to-server
   (App Store Server Notifications V2); the app just re-reads entitlements.
+  A refund of an earlier period (a different `transactionId` that ended before
+  the current expiry) is logged and leaves the current period active.
 
 ## Joining teams (captain approval)
 Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
