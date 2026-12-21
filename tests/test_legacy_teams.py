@@ -47,14 +47,17 @@ def test_migration_moves_legacy_teams_to_approval_and_records_members(client):
     original_id, original = _headers()
     default_team_id = new_uuid()
     _legacy_team('ROVERS', original_id)
-    default_team_player(default_team_id, 'ROVERS')  # V1 default team
+    default_team_player(original_id, 'ROVERS')
+    _legacy_team('RANGERS')  # only ever tagged by uploads: no rows
+    default_team_player(default_team_id, 'RANGERS')
     new_team_code = create_team(client, original, join_policy='open')
 
     run_v3_migration()
 
     legacy = Team.objects(code='ROVERS').first()
     assert legacy.join_policy == 'approval'
-    assert sorted(legacy.legacy_member_device_ids) == sorted([original_id, default_team_id])
+    assert legacy.legacy_member_device_ids == [original_id]
+    assert Team.objects(code='RANGERS').first().legacy_member_device_ids == [default_team_id]
     new_team = Team.objects(code=new_team_code).first()
     assert new_team.join_policy == 'open'
     assert new_team.legacy_member_device_ids is None
@@ -62,8 +65,7 @@ def test_migration_moves_legacy_teams_to_approval_and_records_members(client):
     # Idempotent: a second run changes nothing, and a later member is not added.
     DeviceTeamMembership(device_id=new_uuid(), team_code='ROVERS').save()
     assert run_v3_migration()['legacy_teams_moved_to_approval'] == 0
-    assert sorted(Team.objects(code='ROVERS').first().legacy_member_device_ids) == sorted(
-        [original_id, default_team_id])
+    assert Team.objects(code='ROVERS').first().legacy_member_device_ids == [original_id]
 
 
 def test_migration_records_a_memberless_legacy_team_with_no_members(client):
@@ -210,7 +212,7 @@ def test_erasing_the_owner_hands_a_legacy_team_to_the_later_joined_captain(clien
 def _stale_leaver_after_migration(code):
     """A device that left a migrated team the pre-#54 way: row gone, Player.team_code kept."""
     stayer_id, leaver_id = new_uuid(), new_uuid()
-    _legacy_team(code, stayer_id)
+    _legacy_team(code, stayer_id, leaver_id)
     default_team_player(leaver_id, code)
     run_v3_migration()
     DeviceTeamMembership.objects(device_id=leaver_id, team_code=code).delete()

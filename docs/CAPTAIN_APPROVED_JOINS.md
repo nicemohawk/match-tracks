@@ -11,9 +11,11 @@ request queue (`JoinRequest`) rather than adding a second one.
 - **Legacy teams move to `approval`.** A team with no `join_policy` predates
   server-minted codes, so its code may be guessable. `match_tracks/migrate_v3.py`
   sets it to `approval` and records its active members then in
-  `Team.legacy_member_device_ids` (the "original members"); by default its
-  active members include default-team players who uploaded a match tagged to
-  the team, and only those. Until it runs, no
+  `Team.legacy_member_device_ids` (the "original members"). Those are its
+  `device_teams` rows; only on a team with no rows at all (only ever tagged by
+  uploads) are its default-team players (`Player.team_code`) added. On a team
+  joined through the API a default team without a row is a device that left,
+  and it is cleared. Until it runs, no
   field / null reads as `open`. (Product owner, 2026-12-21, audit finding D.)
 - `requires_consent = true` always behaves as `approval`, whatever `join_policy` says.
 - The captain switches policy with `PUT /teams/<code>/join-policy`
