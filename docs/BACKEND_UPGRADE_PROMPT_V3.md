@@ -64,6 +64,7 @@ Role matrix:
 | share the invite | ✓ | ✓ | ✓ |
 | take/drop the coach role for oneself | ✓ | ✓ | ✓ |
 | set formation, who's in | ✗ | ✓ | ✓ |
+| annotate an event (`coach_label`, §11; `403 not_allowed` otherwise) | ✗ | ✓ | ✓ |
 | rename, remove a player, give/take coach, new code, hand over | ✗ | ✗ | ✓ |
 
 If the captain leaves or deletes their data without handing over, the

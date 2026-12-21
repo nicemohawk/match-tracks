@@ -244,6 +244,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `rejected_events` (always present, usually `[]`), and on the live POST as
   `200 {"rejected_events": [...]}` instead of `204`. The rest are stored as
   before. Annotations and operator moderation still act on any team event.
+- **Only a coach or the captain may annotate.**
+  `POST /matches/<uuid>/events/<id>/annotation` now answers
+  `403 {"reason": "not_allowed"}` to a plain member (after the membership check,
+  before the Team-subscription `402`). Previously any member could set
+  `coach_label` on any team event. The route only sets `coach_label`; the
+  player's own `note` still comes only from their upload or live post.
 - Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
   An outline no rectangle can be fitted to is not stored and is listed in
   `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`. A field whose `uuid`

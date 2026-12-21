@@ -477,8 +477,11 @@ def _seed_match(code, device_id):
 
 
 def test_every_member_of_attached_team_passes_gates_and_other_teams_get_402(client):
+    from match_tracks.models import DeviceTeamMembership
     captain, code = captain_of_new_team(client)
     teammate = join(client, new_uuid(), code)
+    # A coach, so the annotation write (coach or captain only) reaches the paywall.
+    DeviceTeamMembership.objects(device_id=teammate, team_code=code).update(set__role='coach')
     other_captain, other_code = captain_of_new_team(client)
     match_uuid, event_id = _seed_match(code, captain)
     other_match, other_event = _seed_match(other_code, other_captain)
