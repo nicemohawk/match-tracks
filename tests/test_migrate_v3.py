@@ -6,7 +6,9 @@ import pytest
 
 from match_tracks.memberships import ensure_team_roles
 from match_tracks.migrate_v3 import main as migrate_v3_main
-from match_tracks.migrate_v3 import run_v3_migration, short_hash, team_label
+from match_tracks.migrate_v3 import (BACKFILL_JOINED_AT_WITHOUT_MATCH, _no_index_builds,
+                                     apply_v3_migration, plan_v3_migration, run_v3_migration,
+                                     short_hash, team_label)
 from match_tracks.models import DeviceTeamMembership, Match, Player, Team
 from tests.helpers import new_uuid
 from tests.test_legacy_teams import (default_team_player, dry_run_hash, migrate_with_cli,
@@ -237,6 +239,61 @@ def test_a_data_change_after_the_dry_run_changes_the_hash_and_refuses(client, ca
     assert 'nothing was written' in capsys.readouterr().err
     assert _snapshot() == before
     assert dry_run_hash(capsys)[0] != plan
+
+
+def test_a_candidate_without_a_dated_match_gets_a_reproducible_plan(client, capsys):
+    # Review S31-2x-1: joined_at was utcnow() at plan time, so the hash changed
+    # on every run and --confirm-plan always refused.
+    no_match, undated_match = new_uuid(), new_uuid()
+    Team(code='LONE', name='Lone').save()
+    Player(device_id=no_match, team_code='LONE').save()
+    Player(device_id=undated_match, team_code='LONE').save()
+    Match._get_collection().insert_one(  # raw: neither recorded_at nor created_at stored
+        {'_id': new_uuid(), 'device_id': undated_match, 'team_code': 'LONE'})
+    DeviceTeamMembership._get_collection().insert_one(  # an old row with no joined_at
+        {'device_id': new_uuid(), 'team_code': 'OTHER', 'role': 'player'})
+
+    first_plan, output = dry_run_hash(capsys)
+    second_plan, _ = dry_run_hash(capsys)
+
+    assert first_plan == second_plan
+    assert output.count('2026-12-21T00:00:00 (no tagged match with a stored time') == 2
+    migrate_v3_main(['--confirm-plan', first_plan])
+    assert 'applied' in capsys.readouterr().out
+    for device_id in (no_match, undated_match):
+        assert _row(device_id, 'LONE').joined_at == BACKFILL_JOINED_AT_WITHOUT_MATCH
+
+
+def test_a_departed_owners_team_goes_to_the_earliest_active_captain(client):
+    # Review S31-2x-2: not to whichever captain Mongo returns first.
+    later, earlier, departed = new_uuid(), new_uuid(), new_uuid()
+    Team(code='KITES2', name='Kites', owner_device_id=departed).save()
+    for device_id, joined_at in ((later, datetime(2026, 3, 1)), (earlier, datetime(2026, 1, 1))):
+        DeviceTeamMembership(device_id=device_id, team_code='KITES2', role='captain',
+                             joined_at=joined_at).save()
+
+    run_v3_migration()
+
+    assert Team.objects(code='KITES2').first().owner_device_id == earlier
+
+
+def test_member_ids_are_stamped_on_exactly_the_planned_rows(client, capsys):
+    # Review S31-2x-3: the hash names the rows, and apply stamps those alone.
+    planned = DeviceTeamMembership(device_id=new_uuid(), team_code='TEAL', joined_at=datetime(2026, 1, 1))
+    planned.save()
+    plan, _ = dry_run_hash(capsys)
+    with _no_index_builds():
+        planned_only = plan_v3_migration()
+    late = DeviceTeamMembership(device_id=new_uuid(), team_code='TEAL', joined_at=datetime(2026, 2, 1))
+    late.save()
+
+    with pytest.raises(SystemExit):  # a new unstamped row changes the plan
+        migrate_v3_main(['--confirm-plan', plan])
+    capsys.readouterr()
+    apply_v3_migration(planned_only)
+
+    assert DeviceTeamMembership.objects(id=planned.id).first().member_id
+    assert DeviceTeamMembership.objects(id=late.id).first().member_id is None
 
 
 def test_different_flags_change_the_plan_hash(client, capsys):

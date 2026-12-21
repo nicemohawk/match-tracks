@@ -3,7 +3,8 @@
 Required before the V3 build serves, and safe to re-run. It (a) creates
 ``device_teams`` rows for legacy default-team players (``Player.team_code``
 with no row), except devices and teams the operator excludes, (b) stamps
-``member_id``/``role``/``current_code`` across the whole dataset and gives the
+``member_id`` and ``current_code`` where missing, elects a captain where no
+captain is active (a row without ``role`` reads as ``player``) and gives the
 captain each team whose owner has no active membership, (c) moves legacy teams
 to captain approval, and (d) clears default teams left with no membership row,
 so membership is the ``device_teams`` row alone.
@@ -55,6 +56,7 @@ from collections import defaultdict, namedtuple
 from contextlib import contextmanager
 from datetime import datetime
 
+from bson import ObjectId
 from mongoengine import NotUniqueError
 
 from match_tracks.models import DeviceTeamMembership, Match, Player, Team
@@ -62,6 +64,11 @@ from match_tracks.models import DeviceTeamMembership, Match, Player, Team
 # An active membership row, existing or planned. first_match_uuid is set only
 # on planned (backfilled) rows and breaks joined_at ties in the election.
 Member = namedtuple('Member', 'device_id joined_at role first_match_uuid')
+
+# joined_at for a backfilled device with no tagged match carrying a stored
+# time: a fixed date (this migration's), so the plan hash is reproducible and
+# such a device ranks after every member with a real date in elections.
+BACKFILL_JOINED_AT_WITHOUT_MATCH = datetime(2026, 12, 21)
 
 # Rows whose joined_at all fall within this many seconds look like one run of
 # scripts/migrate_v2.py (dry-run evidence only).
@@ -108,11 +115,30 @@ def team_label(team_code, team_name):
 
 
 def _first_tagged_match(device_id, team_code):
-    """The device's first match tagged to the team (earliest recorded_at, then uuid)."""
+    """The device's first match tagged to the team (earliest recorded_at, then uuid).
+
+    A raw document (``_id``, and ``recorded_at``/``created_at`` only if
+    stored): loading a Match would fill a missing ``created_at`` with
+    ``utcnow()``, which would change the plan hash on every run.
+    """
     matches = Match.objects(device_id=device_id, team_code=team_code).only(
-        'uuid', 'recorded_at', 'created_at')
+        'uuid', 'recorded_at', 'created_at').as_pymongo()
     return (matches.filter(recorded_at__ne=None).order_by('recorded_at', 'uuid').first()
             or matches.order_by('uuid').first())
+
+
+def _planned_joined_at(first_match):
+    """A backfilled row's joined_at: deterministic, so the plan hash is reproducible.
+
+    The first tagged match's stored recorded_at, else its stored created_at,
+    else ``BACKFILL_JOINED_AT_WITHOUT_MATCH`` (``Player`` stores no creation
+    time; its ``updated_at`` changes on every upload).
+    """
+    if first_match:
+        stored = first_match.get('recorded_at') or first_match.get('created_at')
+        if stored:
+            return stored
+    return BACKFILL_JOINED_AT_WITHOUT_MATCH
 
 
 def _last_tagged_match_at(device_id, team_code):
@@ -161,7 +187,6 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
     moves to approval, or None); ``stale_default_devices`` (whose
     ``Player.team_code`` is cleared).
     """
-    now = datetime.utcnow()
     excluded_devices, excluded_teams = set(excluded_devices), set(excluded_teams)
     teams = {team.code: team for team in Team.objects.only(
         'code', 'name', 'owner_device_id', 'join_policy', 'legacy_member_device_ids',
@@ -172,12 +197,19 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
     existing_pairs = set()
     joined_ats = defaultdict(list)
     active = defaultdict(list)
+    rows_to_stamp = []
+    # Raw documents: loading the model would fill a missing joined_at with
+    # utcnow(), making elections (and the plan hash) vary between runs.
     for row in DeviceTeamMembership.objects.only(
-            'device_id', 'team_code', 'joined_at', 'role', 'removed_at'):
-        existing_pairs.add((row.device_id, row.team_code))
-        joined_ats[row.team_code].append(row.joined_at)
-        if row.removed_at is None:
-            active[row.team_code].append(Member(row.device_id, row.joined_at, row.role, None))
+            'device_id', 'team_code', 'joined_at', 'role', 'removed_at',
+            'member_id').as_pymongo():
+        device_id, team_code, joined_at = row['device_id'], row['team_code'], row.get('joined_at')
+        existing_pairs.add((device_id, team_code))
+        joined_ats[team_code].append(joined_at)
+        if not row.get('member_id'):
+            rows_to_stamp.append(str(row['_id']))
+        if row.get('removed_at') is None:
+            active[team_code].append(Member(device_id, joined_at, row.get('role', 'player'), None))
 
     # (a) Every default team without a row is a candidate; joined_at is the
     # device's first tagged match, so the lazy election agrees with this one.
@@ -208,7 +240,7 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
         candidates[team_code].append({
             'device_id': player.device_id,
             'match_count': Match.objects(device_id=player.device_id, team_code=team_code).count(),
-            'first_match_at': first_match.recorded_at if first_match else None,
+            'first_match_at': first_match.get('recorded_at') if first_match else None,
             'last_match_at': _last_tagged_match_at(player.device_id, team_code),
             'other_device_rows': sum(1 for device_id, code in existing_pairs
                                      if code == team_code and device_id != player.device_id),
@@ -217,9 +249,8 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
         if decision != 'backfill':
             stale_default_devices[team_code].append(player.device_id)  # (d)
             continue
-        joined_at = (first_match and (first_match.recorded_at or first_match.created_at)) or now
-        new_rows[team_code].append(Member(player.device_id, joined_at, 'player',
-                                          first_match.uuid if first_match else None))
+        new_rows[team_code].append(Member(player.device_id, _planned_joined_at(first_match),
+                                          'player', first_match['_id'] if first_match else None))
     unknown_devices = excluded_devices - candidate_hashes
     if unknown_devices:
         raise UnknownLabelError(
@@ -231,7 +262,12 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
         owner = team.owner_device_id if team is not None else None
         members = active[team_code] + new_rows[team_code]
         member_device_ids = {member.device_id for member in members}
-        captains = [member.device_id for member in active[team_code] if member.role == 'captain']
+        # Several active captains are possible in old data; the earliest is
+        # the one ownership passes to, independent of Mongo's natural order.
+        captains = [member.device_id for member in sorted(
+            active[team_code], key=lambda member: (member.joined_at or datetime.min,
+                                                   member.device_id))
+            if member.role == 'captain']
         # (b) Elect only where no captain is active; an owner with a row is
         # elected over everyone, so a backfilled row never outranks either.
         elected = None
@@ -273,7 +309,7 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
                   'excluded_teams': sorted(excluded_teams)},
         'current_code_backfills': sorted(
             team_code for team_code, team in teams.items() if team.current_code is None),
-        'member_ids_to_stamp': DeviceTeamMembership.objects(member_id=None).count(),
+        'member_ids_to_stamp': sorted(rows_to_stamp),
         'teams': team_plans,
         'legacy_teams_without_members': legacy_teams_without_members,
     }
@@ -301,14 +337,14 @@ def plan_hash(plan):
     return _keyed_digest(json.dumps(writes, sort_keys=True, separators=(',', ':')).encode())
 
 
-def _stamp_member_ids():
-    for row in DeviceTeamMembership.objects(member_id=None):
-        row.member_id = str(uuid_module.uuid4())
+def _stamp_member_ids(row_ids):
+    """Give exactly the planned rows (by ``_id``) a random member_id."""
+    for row_id in row_ids:
+        rows = DeviceTeamMembership.objects(id=ObjectId(row_id), member_id=None)
         try:
-            row.save()
-        except NotUniqueError:
-            row.member_id = str(uuid_module.uuid4())
-            row.save()
+            rows.update_one(set__member_id=str(uuid_module.uuid4()))
+        except NotUniqueError:  # astronomically unlikely uuid clash
+            rows.update_one(set__member_id=str(uuid_module.uuid4()))
 
 
 def apply_v3_migration(plan):
@@ -323,7 +359,7 @@ def apply_v3_migration(plan):
                                      member_id=str(uuid_module.uuid4())).save()
             except NotUniqueError:
                 pass
-    _stamp_member_ids()
+    _stamp_member_ids(plan['member_ids_to_stamp'])
     for team_code, team_plan in plan['teams'].items():
         if team_plan['captain']:
             DeviceTeamMembership.objects(device_id=team_plan['captain'], team_code=team_code,
@@ -373,7 +409,7 @@ def _summary(plan):
         'current_code_backfilled': len(plan['current_code_backfills']),
         'memberships_created_from_players': sum(created_per_team.values()),
         'memberships_created_per_team': created_per_team,
-        'member_ids_stamped': plan['member_ids_to_stamp'],
+        'member_ids_stamped': len(plan['member_ids_to_stamp']),
         'captains_elected': sum(1 for team_plan in team_plans.values() if team_plan['captain']),
         'owners_handed_to_captain': sum(
             1 for team_plan in team_plans.values() if team_plan['owner_change']),
@@ -412,7 +448,8 @@ def _describe(team_plan):
                f"rows from {candidate['other_device_rows']} other device(s) on this team; "
                f"{candidate['decision']}")
     for member in team_plan['new_rows']:
-        source = 'first tagged match' if member.first_match_uuid else 'no tagged match: now'
+        source = ('first tagged match' if member.joined_at != BACKFILL_JOINED_AT_WITHOUT_MATCH
+                  else 'no tagged match with a stored time: fixed date')
         yield (f'create membership: device {short_hash(member.device_id)}, '
                f'joined_at {member.joined_at:%Y-%m-%dT%H:%M:%S} ({source})')
     if team_plan['captain']:
