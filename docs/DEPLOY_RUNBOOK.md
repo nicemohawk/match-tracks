@@ -4,7 +4,7 @@ Covers the stacked local branches up to `feature/claude_cli_ugc-export-observabi
 The backend **fails closed**: under `ENV=prod` it refuses to boot unless
 `API_TOKENS`, `MONGO_URL`, `ATTEST_APP_ID`, `ATTEST_APPLE_ROOT_CERTS_PATH`,
 `ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, `APPLE_APP_ID_PREFIX` and `APP_STORE_URL`
-are set (and both cert paths exist), and the built-in `hi-bob` admin default is
+are set (and both cert paths load at least one certificate) and `TRUSTED_PROXY_COUNT` is at least 1, and the built-in `hi-bob` admin default is
 gone. Do the steps below **before** deploying, or the app will crash-loop on
 boot. Nothing here has been applied to prod — these are for Ben.
 
@@ -34,6 +34,13 @@ indexes on first use and would fail on existing duplicates.
    db.device_secrets.aggregate([{$match:{attest_key_id:{$type:"string"}}},{$group:{_id:"$attest_key_id",n:{$sum:1}}},{$match:{n:{$gt:1}}}])
    ```
    If it lists a key, revoke or delete the stale device rows first.
+   New rows store the key id canonically (standard-alphabet, padded base64 of
+   the decoded bytes), so URL-safe or unpadded spellings of one key collide.
+   iOS already sends that form, so existing rows need no rewrite; this should
+   print nothing (any hit was written by the dev unverified path):
+   ```
+   db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
+   ```
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
@@ -81,8 +88,8 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 | Key | Set to | If unset |
 |---|---|---|
 | `ATTEST_APP_ID` | `<10-char Apple Team ID>.com.nicemohawk.MatchTracker` | **Boot refused** under `ENV=prod` |
-| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory); must exist | **Boot refused** |
-| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must exist | **Boot refused** |
+| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory); must load at least one certificate (directories: `.pem`/`.crt`/`.cer` files only) | **Boot refused** |
+| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must load at least one certificate (directories: `.pem`/`.crt`/`.cer` files only) | **Boot refused** |
 | `APPLE_APP_ID_PREFIX` | The 10-char Apple Team ID, used in the `apple-app-site-association` document | **Boot refused** (otherwise the AASA would ship the `TEAMID` placeholder and Universal Links would not work) |
 | `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
 | `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |
@@ -127,7 +134,7 @@ installs have secrets, then unset both.
 ### 1b. Abuse limits (defaults are fine; set the proxy count)
 | Key | Default | Prod |
 |---|---|---|
-| `TRUSTED_PROXY_COUNT` | `0` | **`1`** (behind dokku's nginx) — otherwise every client shares nginx's IP and the rate limiter throttles everyone together |
+| `TRUSTED_PROXY_COUNT` | `0` | **`1`**: exactly the number of proxies in front of gunicorn (dokku's nginx is one). Prod refuses to boot below 1: at 0 every client shares nginx's IP and the rate limiter throttles everyone together. Never set it higher than the real hop count: the extra `X-Forwarded-For` entries are client-written, so a client could choose its own IP to dodge the limiter or drain a victim IP's failed-auth budget |
 | `MAX_CONTENT_LENGTH` | `2097152` (2 MiB) | default (every route except the two uploads) |
 | `MAX_UPLOAD_CONTENT_LENGTH` | `16777216` (16 MiB) | default (session and field uploads only: room for batched offline uploads) |
 | `MAX_TRACK_POINTS` | `50000` | default |
@@ -135,17 +142,19 @@ installs have secrets, then unset both.
 | `MAX_STRING_LENGTH` | `4000` | default |
 | `RATE_LIMIT_MAX_BUCKETS` | `50000` | default |
 | `RATE_LIMIT_BOOTSTRAP_PER_MINUTE` | `20` | default — unauthenticated bootstrap (`GET /devices/challenge`, `POST /devices/<id>/secret`), per client IP |
-| `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `30` | default — failed device-secret / operator-key checks, per client IP (see below) |
+| `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `30` | default — wrong device secrets / operator keys, per client IP (see below) |
 | `TEAM_CODE_LENGTH` | `8` | default |
 
-**Failed-auth bucket.** Each wrong device secret, missing credential or wrong
-operator key spends one token of a per-IP bucket; successful requests spend
-none. When it is empty that IP gets `429` on authenticated routes before any
-credential or database lookup, until it refills (30/min by default). It is per
-IP on purpose (a claimed device id is attacker-supplied), so one noisy client
-also blocks valid devices behind the same IP (e.g. carrier NAT) for as long as
-the bucket stays empty. This makes `TRUSTED_PROXY_COUNT=1` essential: without it
-every client shares nginx's IP and a few bad requests would lock everyone out.
+**Failed-auth bucket.** Only a presented-but-wrong credential spends a token
+of a per-IP bucket: a wrong `X-Device-Secret` for a device that has a secret
+row, or a wrong operator key. Missing credentials (e.g. old builds after the
+hard cut), unknown or erased device ids and revoked devices answer 401/403 as
+before and spend nothing; successful requests spend nothing. Credentials are
+always checked first: once the bucket is empty, wrong credentials from that IP
+get `429` instead of 401/403 until it refills (30/min by default), while valid
+ones keep working, so a noisy client on a shared NAT cannot lock others out.
+It is per IP on purpose (a claimed device id is attacker-supplied). It still
+needs `TRUSTED_PROXY_COUNT` set correctly, or every client shares nginx's IP.
 
 The rate limiter is in-process: with `--workers=4` each worker enforces its own
 budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.

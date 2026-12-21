@@ -39,7 +39,7 @@ def test_challenge_then_issue_happy_path(bare_client, device_key):
                               json={'key_id': 'abc', 'attestation': 'x', 'challenge': challenge})
     assert issued.status_code == 201
     record = DeviceSecret.objects(device_id=DEVICE).first()
-    assert record.attest_key_id == 'abc'
+    assert record.attest_key_id == 'abc='  # canonical (padded) spelling
     assert record.attest_public_key == attest.UNVERIFIED_PLACEHOLDER_PUBLIC_KEY
     assert DeviceChallenge.objects(challenge=challenge).first() is None  # consumed
 
@@ -415,6 +415,45 @@ def test_issue_endpoint_with_real_attestation(app, pinned_app, bare_client, devi
     record = DeviceSecret.objects(device_id=DEVICE).first()
     assert record.attest_key_id == key_id
     assert record.attest_public_key.startswith('-----BEGIN PUBLIC KEY-----')
+
+
+def _url_safe_unpadded(standard_base64):
+    return standard_base64.replace('+', '-').replace('/', '_').rstrip('=')
+
+
+def test_issue_endpoint_stores_the_canonical_key_id(app, pinned_app, bare_client, device_key):
+    """S16D-1: a URL-safe, unpadded spelling is stored as standard padded base64."""
+    headers = device_key('k-canonical', DEVICE)
+    challenge = bare_client.get('/devices/challenge', headers=headers).get_json()['challenge']
+    key_id, attestation, root_pem, _ = _build_attestation(challenge)
+    pinned_app(root_pem)
+    response = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
+                                json={'key_id': f' {_url_safe_unpadded(key_id)} ',
+                                      'attestation': attestation, 'challenge': challenge})
+    assert response.status_code == 201
+    assert DeviceSecret.objects(device_id=DEVICE).first().attest_key_id == key_id
+
+
+def test_canonical_key_id_leaves_the_ios_spelling_unchanged():
+    ios_key_id = base64.b64encode(bytes(range(250, 256)) + b'\xfb' * 26).decode()
+    assert ios_key_id.endswith('=') and ('+' in ios_key_id or '/' in ios_key_id)
+    assert attest.canonical_key_id(ios_key_id) == ios_key_id
+    assert attest.canonical_key_id(_url_safe_unpadded(ios_key_id)) == ios_key_id
+
+
+def test_a_respelled_key_id_cannot_back_a_second_device(bare_client, device_key):
+    """S16D-1: the unique index sees one spelling per key."""
+    key_id = base64.b64encode(b'\xfb\xff' * 16).decode()
+    other_device = '33333333-3333-4333-8333-333333333333'
+    for device_id, spelling, expected_status in ((DEVICE, key_id, 201),
+                                                 (other_device, _url_safe_unpadded(key_id), 409)):
+        headers = device_key(f'k-{device_id}', device_id)
+        challenge = bare_client.get('/devices/challenge', headers=headers).get_json()['challenge']
+        response = bare_client.post(f'/devices/{device_id}/secret', headers=headers,
+                                    json={'key_id': spelling, 'attestation': 'x',
+                                          'challenge': challenge})
+        assert response.status_code == expected_status
+    assert response.get_json()['reason'] == 'attest_key_already_registered'
 
 
 def test_issue_endpoint_rejects_bad_attestation(app, pinned_app, bare_client, device_key):

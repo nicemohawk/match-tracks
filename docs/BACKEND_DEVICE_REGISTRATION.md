@@ -17,7 +17,7 @@ else `400 invalid_device_id`.
 ## Registration (fresh install, no credentials needed)
 1. Generate an App Attest key: `DCAppAttestService.generateKey()` → `keyId`.
 2. `GET /devices/challenge` with `X-Device-ID` → `{challenge, expires_at}` (5 min, single use, bound to that device id).
-   At most 5 unexpired challenges per device id: the 6th gets
+   At most 5 unexpired challenges per device id from one client IP: the 6th gets
    `429 {"message": "rate limit exceeded", "reason": "too_many_outstanding_challenges"}`
    with `Retry-After` (an existing challenge is never evicted).
 3. `clientDataHash = SHA256(challenge string as UTF-8 bytes)`; `attestKey(keyId, clientDataHash)` → attestation.
@@ -200,5 +200,5 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   20 reports per device in any rolling 24 hours; the 21st gets
   `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a
   `Retry-After` header (seconds until the oldest report in the window ages out).
-  The cap holds under concurrent submissions; a burst near it may refuse one
-  more report than strictly needed, which the app retries after `Retry-After`.
+  The cap holds under concurrent submissions: when racing reports cross it, only
+  those ranked past the 20th (by time, then report id) are refused.
