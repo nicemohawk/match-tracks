@@ -14,7 +14,7 @@ from flask import Blueprint, jsonify, request
 
 from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required
-from match_tracks.models import DeviceTeamMembership, LiveStatus, Player, Team
+from match_tracks.models import LiveStatus, Player, Team
 from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
 
@@ -160,12 +160,7 @@ def get_team_live(code):
 
     team = Team.objects(code=canonical).first()
     memberships.ensure_team_roles(canonical)
-    member_ids = {
-        row.device_id: row.member_id
-        for row in DeviceTeamMembership.objects(team_code=canonical, removed_at=None)}
-    removed_devices = {
-        row.device_id
-        for row in DeviceTeamMembership.objects(team_code=canonical, removed_at__ne=None)}
+    active_members = memberships.active_members_by_device(canonical)
 
     now = datetime.utcnow()
     stale_cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
@@ -173,9 +168,9 @@ def get_team_live(code):
     omit_coordinates = bool(team is not None and team.requires_consent)
 
     players = []
-    for live_status in LiveStatus.objects(team_code=canonical):
-        if live_status.device_id in removed_devices:
-            continue  # a removed member's live data leaves the team view
+    # A removed or departed member's live data leaves the team view.
+    for live_status in LiveStatus.objects(team_code=canonical,
+                                          device_id__in=list(active_members)):
         player = Player.objects(device_id=live_status.device_id).first()
         if consent_blocked(player, team):
             continue
@@ -183,7 +178,7 @@ def get_team_live(code):
         updated_at = live_status.updated_at
         # No device id, heart rate, route or effort ever leaves here (V3 §7).
         players.append({
-            'member_id': member_ids.get(live_status.device_id),
+            'member_id': active_members[live_status.device_id].member_id,
             'player_name': player_display_name(player) or 'No name',
             'updated_at': _format_timestamp(updated_at),
             'x': None if omit_coordinates else live_status.x,

@@ -755,7 +755,6 @@ def get_device_match(identifier, match_uuid):
 @rate_limited('read')
 def get_team_stats(code):
     from match_tracks import memberships
-    from match_tracks.models import DeviceTeamMembership
 
     canonical = memberships.canonical_team_code(code) or code
     team = Team.objects(code=canonical).first()
@@ -768,29 +767,20 @@ def get_team_stats(code):
         return member_denial
 
     # V3 §0/§1/§3: expose only an opaque per-team member_id and role — never a
-    # device id — and leave removed members' matches out of the team's totals.
+    # device id — and leave removed or departed members' matches out of the totals.
     memberships.ensure_team_roles(canonical)
-    member_id_by_device = {}
-    role_by_device = {}
-    for row in DeviceTeamMembership.objects(team_code=canonical, removed_at=None):
-        member_id_by_device[row.device_id] = row.member_id
-        role_by_device[row.device_id] = row.role
-    removed_devices = {
-        row.device_id
-        for row in DeviceTeamMembership.objects(team_code=canonical, removed_at__ne=None)}
+    active_members = memberships.active_members_by_device(canonical)
 
     since = _parse_timestamp(request.args.get('since'))
     if request.args.get('since') and since is None:
         return jsonify({'reason': 'invalid_since'}), 400
 
-    matches = Match.objects(team_code=canonical)
+    matches = Match.objects(team_code=canonical, device_id__in=list(active_members))
     if since is not None:
         matches = matches.filter(recorded_at__gte=since)
 
     aggregates_by_device = {}
     for match in matches:
-        if match.device_id in removed_devices:
-            continue  # removed member's past matches leave the team's totals
         device_aggregate = aggregates_by_device.setdefault(match.device_id, {
             'matches_played': 0,
             'total_minutes': 0.0,
@@ -823,8 +813,8 @@ def get_team_stats(code):
         if consent_blocked(player, team):
             continue
         # V3 §0: member_id (opaque) replaces device_id; player_name never null.
-        device_aggregate['member_id'] = member_id_by_device.get(device_id)
-        device_aggregate['role'] = role_by_device.get(device_id)
+        device_aggregate['member_id'] = active_members[device_id].member_id
+        device_aggregate['role'] = active_members[device_id].role
         device_aggregate['player_name'] = player_display_name(player) or 'No name'
         players.append(device_aggregate)
 

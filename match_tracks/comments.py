@@ -61,9 +61,16 @@ def _comment_access_denial(match):
     player's private per-match chat.
     """
     if match.team_code:
-        # Auth -> membership -> the team's Team subscription (notes on moments).
-        return (memberships.require_member(match.team_code)
-                or entitlements.require_team_features(match.team_code))
+        # Auth -> membership -> the author's membership -> the team's Team
+        # subscription (notes on moments). A match whose author has left or was
+        # removed leaves the team's views, its comments included, until the
+        # author is restored or rejoins.
+        member_denial = memberships.require_member(match.team_code)
+        if member_denial:
+            return member_denial
+        if not memberships.is_member(match.device_id, match.team_code):
+            return jsonify({'reason': 'not_a_member'}), 403
+        return entitlements.require_team_features(match.team_code)
 
     if effective_device_id() == match.device_id:
         return None

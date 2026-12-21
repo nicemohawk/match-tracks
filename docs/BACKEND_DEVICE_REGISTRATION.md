@@ -278,6 +278,19 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   stored untagged and listed in `untagged_sessions`. Previously such a device
   kept reading and writing the team after leaving. To regain access it must join
   again.
+- **Team views show active members only.** Once a member leaves or is removed,
+  their data leaves every team view at once: `GET /teams/<code>/formation`,
+  `/stats`, `/matches`, `/live` and `/events`, and their `member_id` slots in
+  `GET` lineup (`slots`) and next (`in`); slots naming an off-app person stay.
+  `GET`/`POST /matches/<uuid>/comments` on one of their team matches answer
+  `403 {"reason": "not_a_member"}`, as for a non-member. `GET` lineup answers
+  `updated_by: null` while its last writer is gone.
+  Previously a leaver kept appearing everywhere with `member_id: null`, and a
+  removed member stayed in the formation and events. Leaving or being removed
+  also deletes the device's live snapshot for that team. Their uploads stay
+  theirs and stay tagged with the team, so a restored member (or one who
+  rejoins) reappears with their history; live data returns with their next
+  live update. Timeline events with no author device are no longer listed.
 - **Team access is the membership alone.** A legacy default team (the team a
   device's old uploads named) no longer grants access by itself. The deploy
   migration gives every current default-team member a membership and clears

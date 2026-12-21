@@ -2,12 +2,17 @@
 
 from datetime import datetime, timedelta
 
-from match_tracks.models import Match, MatchComment, Player
+from match_tracks.models import DeviceTeamMembership, Match, MatchComment, Player
 from tests.helpers import grant_team_features
 
 
 def _make_match(uuid, team_code=None):
-    Match(uuid=uuid.lower(), device_id='11111111-1111-4111-8111-111111111111', team_code=team_code,
+    """A match by the standard device; a team match's author is a team member
+    (comments on a departed author's match are refused)."""
+    author_device_id = '11111111-1111-4111-8111-111111111111'
+    if team_code:
+        DeviceTeamMembership(device_id=author_device_id, team_code=team_code).save()
+    Match(uuid=uuid.lower(), device_id=author_device_id, team_code=team_code,
           recorded_at=datetime.utcnow()).save()
 
 

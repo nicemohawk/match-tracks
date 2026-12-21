@@ -22,7 +22,7 @@ from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               hash_device_secret)
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, JoinDecline, JoinRequest,
-                                 Player, Team)
+                                 LiveStatus, Player, Team)
 from match_tracks.rate_limit import rate_limited
 
 memberships_blueprint = Blueprint('memberships', __name__)
@@ -223,6 +223,17 @@ def membership_by_member_id(team_code, member_id):
     if not member_id:
         return None
     return DeviceTeamMembership.objects(team_code=team_code, member_id=member_id).first()
+
+
+def active_members_by_device(team_code):
+    """``device_id -> active membership row`` for a team; build once per request.
+
+    Team views show only these devices: a removed member's or a leaver's data
+    leaves them. Their matches keep the team tag, so the data returns if the
+    member is restored or rejoins.
+    """
+    return {row.device_id: row for row in DeviceTeamMembership.objects(
+        team_code=team_code, removed_at=None)}
 
 
 def role_of(device_id, team_code):
@@ -470,6 +481,7 @@ def leave_team(identifier, code):
     # Drop a matching legacy default team too, or is_member would still admit the device.
     Player.objects(device_id=device_id, team_code=team_code).update(team_code=None)
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
+    LiveStatus.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
     hand_ownership_to_captain(team_code, device_id)
     return '', 204

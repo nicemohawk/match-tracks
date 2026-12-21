@@ -11,7 +11,7 @@ import random
 from datetime import datetime, timedelta
 
 from match_tracks.formation import FORMATION_TEMPLATES
-from match_tracks.models import Match, Player
+from match_tracks.models import DeviceTeamMembership, Match, Player
 
 TEAM_CODE = 'formation-fixture'
 JITTER_SEED = 7
@@ -23,7 +23,10 @@ READER_DEVICE = '1a195da7-5041-5363-ab30-d260a386d1a1'
 
 
 def _make_match(device_id, mean_x, mean_y, recorded_at, uuid_suffix):
-    """Persist a Match row carrying mean pitch coordinates in its stats."""
+    """Persist a Match row carrying mean pitch coordinates in its stats, by a
+    member of the team (the formation counts active members only)."""
+    if DeviceTeamMembership.objects(device_id=device_id, team_code=TEAM_CODE).first() is None:
+        DeviceTeamMembership(device_id=device_id, team_code=TEAM_CODE).save()
     Match(
         uuid=f'{device_id}-{uuid_suffix}',
         device_id=device_id,
