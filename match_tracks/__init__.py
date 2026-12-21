@@ -27,6 +27,9 @@ try:
 except FileNotFoundError as err:
     print("No instance config file found")
 
+if env == "prod" and not app.config.get('API_TOKENS'):
+    raise RuntimeError("ENV=prod requires API_TOKENS (JSON object of key -> label); refusing to start")
+
 db_module.init_app(app)
 
 from . import routes
