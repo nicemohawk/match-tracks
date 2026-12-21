@@ -220,6 +220,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   the authenticated device answer `403 not_your_device`.
 - Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's
   removal: a removed device that leaves and rejoins still gets `403 removed`.
+  Leaving also ends access that came from the device's legacy default team (the
+  team its tagged uploads named): every team route then answers
+  `403 {"reason": "not_a_member"}`, and later uploads tagged with that team are
+  stored untagged and listed in `untagged_sessions`. Previously such a device
+  kept reading and writing the team after leaving. To regain access it must join
+  again.
 - `PUT /teams/<code>/members/<member_id>/role`: only the captain grants `coach`;
   members may only step themselves down to `player`.
 - Captain: `GET /teams/<code>/requests`, then

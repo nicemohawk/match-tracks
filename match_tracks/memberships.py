@@ -436,6 +436,8 @@ def leave_team(identifier, code):
     # survive a leave-and-rejoin, so the removed row stays and keeps blocking joins.
     DeviceTeamMembership.objects(
         device_id=device_id, team_code=team_code, removed_at=None).delete()
+    # Drop a matching legacy default team too, or is_member would still admit the device.
+    Player.objects(device_id=device_id, team_code=team_code).update(team_code=None)
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
     return '', 204
