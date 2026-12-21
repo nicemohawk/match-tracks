@@ -142,6 +142,9 @@ def post_comment(match_uuid):
         # anyone who learned the id.
         if existing.match_uuid != str(match_uuid).lower():
             return jsonify({'reason': 'id_conflict'}), 409
+        if existing.hidden_at is not None:
+            # A moderated comment's body is never served again, not even to a replay.
+            return jsonify({'reason': 'hidden'}), 410
         return jsonify({'comment': _comment_json(existing)}), 200
 
     body = json_data.get('body')

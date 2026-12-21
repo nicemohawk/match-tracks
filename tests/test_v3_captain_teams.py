@@ -168,10 +168,10 @@ def test_removed_member_blocked_until_restored(client, device_key):
     assert read.get_json() == {'reason': 'removed'}
     assert client.get(f'/teams/{code}/stats', headers=victim).status_code == 403
 
-    # Uploads tagging the team are refused with not_a_member.
+    # Uploads tagging the team are stored untagged.
     upload = _upload(client, victim, 'd4e1bedc-fd2b-5ca2-8019-9a502013718a', code)
-    assert upload.status_code == 400
-    assert upload.get_json() == {'reason': 'not_a_member'}
+    assert upload.status_code == 200
+    assert len(upload.get_json()['untagged_sessions']) == 1
 
     # Rejoining the same code is refused with reason "removed".
     rejoin = _join(client, victim, 'd4e1bedc-fd2b-5ca2-8019-9a502013718a', code)
@@ -313,8 +313,8 @@ def test_initials_only_enforced_everywhere(client, device_key):
     assert lineup['updated_by'] == 'B. L.'
 
 
-def test_requires_consent_holds_joins_pending_and_hides_members(client, device_headers, device_key):
-    code = create_team(client, device_headers, requires_consent=True)
+def test_requires_consent_holds_joins_pending_and_hides_members(client, device_key):
+    code = create_team(client, requires_consent=True)
 
     cap = _secret_headers(client, device_key, 'v3-cc-key', '42b4ca09-8315-5c46-8333-b09d4976a176')
     kid = _secret_headers(client, device_key, 'v3-kid-key', '0ebf78cf-179d-5661-9544-0408cfe4eb2f')
@@ -410,10 +410,12 @@ def test_coach_can_write_lineup_player_cannot(client, device_key):
     _join(client, coach, '6788e35d-9848-529d-92b2-02308e149940', code)
     _join(client, player, '8d85ede8-f3e4-5313-9904-370c37079ea5', code)
 
-    # Coach role is self-assignable (V3 §1 matrix).
+    # Only the captain grants coach (members may only step themselves down).
     coach_mid = _member_id('6788e35d-9848-529d-92b2-02308e149940', code)
     assert client.put(f'/teams/{code}/members/{coach_mid}/role',
-                      json={'role': 'coach'}, headers=coach).status_code == 204
+                      json={'role': 'coach'}, headers=coach).status_code == 403
+    assert client.put(f'/teams/{code}/members/{coach_mid}/role',
+                      json={'role': 'coach'}, headers=cap).status_code == 204
 
     assert client.put(f'/teams/{code}/lineup', headers=coach,
                       json={'slots': [{'name': 'Pat', 'x': 0.5, 'y': 0.5}]}).status_code == 204
@@ -518,7 +520,7 @@ def test_next_round_trip_and_expiry(client, device_key):
 def test_team_matches_group_by_two_hour_window(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-mm-cap-key', 'e5feb78a-a9c7-56d7-b3b9-34497f77054c')
     other = _secret_headers(client, device_key, 'v3-mm-o-key', 'be5d45d8-1c23-589f-9b08-3fe23b11485d')
-    code = 'v3-matches-team'
+    code = create_team(client)
     _join(client, cap, 'e5feb78a-a9c7-56d7-b3b9-34497f77054c', code)
     _join(client, other, 'be5d45d8-1c23-589f-9b08-3fe23b11485d', code)
 
@@ -549,7 +551,7 @@ def test_team_matches_group_by_two_hour_window(client, device_key):
 
 def test_team_matches_null_not_zero_for_unknown_stats(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-mn-key', 'd9ba817a-e7e3-5b01-a58d-8c0fd595c1e4')
-    code = 'v3-matchnull-team'
+    code = create_team(client)
     _join(client, cap, 'd9ba817a-e7e3-5b01-a58d-8c0fd595c1e4', code)
     # Upload with no stats and no events → unknown fields are null, not 0.
     _upload(client, cap, 'd9ba817a-e7e3-5b01-a58d-8c0fd595c1e4', code, player_name='Cap')

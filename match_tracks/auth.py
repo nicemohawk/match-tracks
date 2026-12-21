@@ -119,18 +119,14 @@ def effective_device_id():
     """The device acting in the current request, or None.
 
     App routes: the device authenticated by ``device_auth_required``. Operator
-    routes: whatever ``X-Device-ID`` names (for audit attribution), else None.
+    routes: always None. An operator is not a device, and ``X-Device-ID`` on an
+    operator request is an unauthenticated claim that must never feed
+    authorization or audit attribution.
     """
     principal = current_principal()
-    if not principal:
+    if not principal or principal.get('admin'):
         return None
-    if not principal.get('admin'):
-        return principal.get('device_id')
-
-    header_device_id = request.headers.get('X-Device-ID')
-    if header_device_id and is_valid_device_id(header_device_id):
-        return header_device_id.lower()
-    return None
+    return principal.get('device_id')
 
 
 def hash_device_secret(secret):
@@ -172,7 +168,7 @@ def _authenticate_device():
         return {'device_id': device_id, 'admin': False}
 
     # Migration window: a legacy shared key (or a per-device key) in place of a
-    # secret. Never admin, and never valid for a revoked device.
+    # secret. Never admin, and never valid for a device that has a secret.
     if dual_accept_enabled():
         api_key = _presented_api_key()
         if api_key:
@@ -187,10 +183,10 @@ def _authenticate_device():
                 _warn_dev_mode_once()
                 legacy_device_id = device_id
             if legacy_device_id:
-                from match_tracks.models import DeviceSecret
-                record = DeviceSecret.objects(device_id=legacy_device_id).first()
-                if record is not None and record.revoked_at is not None:
-                    return jsonify({'reason': 'device_secret_revoked'}), 403
+                # The legacy key only covers devices that never registered a
+                # secret (revoked or not), so registering protects the device.
+                if DeviceSecret.objects(device_id=legacy_device_id).first() is not None:
+                    return jsonify({'reason': 'device_secret_required'}), 401
                 return {'device_id': legacy_device_id, 'admin': False, 'legacy': True}
 
     return jsonify({'reason': 'device_auth_required'}), 401

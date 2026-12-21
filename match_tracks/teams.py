@@ -236,6 +236,8 @@ def remove_member(code, member_id):
     if row.removed_at is None:
         row.removed_at = datetime.utcnow()
         row.save()
+        # Drop a matching legacy default team so it can't re-admit the device.
+        Player.objects(device_id=row.device_id, team_code=canonical).update(team_code=None)
         memberships.log_audit(canonical, 'remove', subject_member_id=member_id)
         memberships.reassign_captain(canonical)  # in case the captain removed self
     return '', 204
@@ -313,11 +315,12 @@ def set_member_role(code, member_id):
     if row is None or row.removed_at is not None:
         return jsonify({'reason': 'unknown_member'}), 404
 
-    # Captain may set anyone; anyone may set their own role.
+    # Only the captain grants coach (it unlocks formation/lineup writes); any
+    # member may step themselves down to player.
     acting = effective_device_id()
     acting_is_captain = memberships.role_of(acting, canonical) == 'captain'
     acting_self = acting is not None and acting == row.device_id
-    if not (acting_is_captain or acting_self):
+    if not (acting_is_captain or (acting_self and new_role == 'player')):
         return jsonify({'reason': 'not_allowed'}), 403
 
     if row.role == 'captain':
@@ -715,7 +718,10 @@ def decide_join_request(code, member_id):
     if req is None:
         return jsonify({'reason': 'unknown_request'}), 404
 
-    accept = bool((request.get_json(silent=True) or {}).get('accept'))
+    body = request.get_json(silent=True)
+    accept = body.get('accept') if isinstance(body, dict) else None
+    if not isinstance(accept, bool):
+        return jsonify({'reason': 'accept_required'}), 400
     if accept:
         from mongoengine import NotUniqueError
         if memberships.active_membership(req.device_id, canonical) is None:

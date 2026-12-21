@@ -183,36 +183,6 @@ def test_seeded_fields_gate_on_confidence_until_confirmed(client, admin_headers,
 
 
 # (§6) Session ingest validates team membership; solo devices auto-join.
-def test_session_ingest_validates_team_membership(client, admin_headers, device_key, membership):
-    latitude, longitude = _venue(5)
-
-    solo_device = register_device(client, admin_headers)
-    solo_headers = device_key('v2-solo-device', solo_device)
-    solo_payload = make_extended_session_payload(
-        new_uuid(), '2026-07-13T08:00:00Z',
-        make_match_track(latitude, longitude, num_points=10),
-        team_code='v2-solo-team')
-    # No memberships anywhere → auto-join on first tagged upload.
-    assert client.post(f'/devices/{solo_device}/sessions/',
-                       json={'sessions': [solo_payload]},
-                       headers=solo_headers).status_code == 200
-    teams = client.get(f'/devices/{solo_device}/teams', headers=solo_headers).get_json()
-    assert [team['team_code'] for team in teams['teams']] == ['v2-solo-team']
-
-    member_device = register_device(client, admin_headers)
-    member_headers = device_key('v2-member-device', member_device)
-    membership(member_device, 'v2-home-team')
-    foreign_payload = make_extended_session_payload(
-        new_uuid(), '2026-07-13T09:00:00Z',
-        make_match_track(latitude, longitude, num_points=10),
-        team_code='v2-other-team')
-    response = client.post(f'/devices/{member_device}/sessions/',
-                           json={'sessions': [foreign_payload]},
-                           headers=member_headers)
-    assert response.status_code == 400
-    assert response.get_json() == {'reason': 'not_a_member'}
-
-
 # (§5) Team stats honor initials_only and consent gating.
 def test_team_stats_respect_initials_and_consent(client, admin_headers, device_key, membership):
     from match_tracks.models import Player
@@ -371,54 +341,6 @@ def test_formation_excludes_unconsented_minors_and_leaks_no_device_ids(client, d
     for slot in body['slots']:
         # No Player.name set → null, never a device-id fragment.
         assert slot['player_name'] is None
-
-
-def test_batch_auto_join_is_all_or_nothing(client, admin_headers, device_key):
-    from match_tracks.models import DeviceTeamMembership
-
-    latitude, longitude = _venue(8)
-
-    # A membership-less device tagging two new teams in one batch joins both.
-    fresh_device = register_device(client, admin_headers)
-    fresh_headers = device_key('v2-fix-batch-fresh', fresh_device)
-    batch = [
-        make_extended_session_payload(new_uuid(), '2026-07-13T09:00:00Z',
-                                      make_match_track(latitude, longitude, num_points=10),
-                                      team_code='v2-batch-team-a'),
-        make_extended_session_payload(new_uuid(), '2026-07-13T10:00:00Z',
-                                      make_match_track(latitude, longitude, num_points=10),
-                                      team_code='v2-batch-team-b'),
-    ]
-    assert client.post(f'/devices/{fresh_device}/sessions/',
-                       json={'sessions': batch},
-                       headers=fresh_headers).status_code == 200
-    joined = {membership.team_code for membership
-              in DeviceTeamMembership.objects(device_id=fresh_device)}
-    assert joined == {'v2-batch-team-a', 'v2-batch-team-b'}
-
-    # A device WITH a membership tagging a foreign team gets 400 and no new rows.
-    member_device = register_device(client, admin_headers)
-    member_headers = device_key('v2-fix-batch-member', member_device)
-    first = make_extended_session_payload(new_uuid(), '2026-07-13T09:00:00Z',
-                                          make_match_track(latitude, longitude, num_points=10),
-                                          team_code='v2-batch-home')
-    assert client.post(f'/devices/{member_device}/sessions/',
-                       json={'sessions': [first]},
-                       headers=member_headers).status_code == 200
-    mixed_batch = [
-        make_extended_session_payload(new_uuid(), '2026-07-13T11:00:00Z',
-                                      make_match_track(latitude, longitude, num_points=10),
-                                      team_code='v2-batch-home'),
-        make_extended_session_payload(new_uuid(), '2026-07-13T12:00:00Z',
-                                      make_match_track(latitude, longitude, num_points=10),
-                                      team_code='v2-batch-foreign'),
-    ]
-    response = client.post(f'/devices/{member_device}/sessions/',
-                           json={'sessions': mixed_batch},
-                           headers=member_headers)
-    assert response.status_code == 400
-    assert DeviceTeamMembership.objects(device_id=member_device,
-                                        team_code='v2-batch-foreign').count() == 0
 
 
 # --- Codex second-viewpoint review regressions --------------------------------

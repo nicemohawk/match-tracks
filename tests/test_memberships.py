@@ -169,13 +169,12 @@ def test_actor_rule_admin_key_cannot_act_for_any_device(client, bare_client, adm
     assert response.status_code == 401
 
 
-def test_effective_device_id_admin_with_x_device_id_header_acts_as_that_device(
-        app, client, admin_headers):
+def test_effective_device_id_admin_ignores_x_device_id_header(app, client, admin_headers):
     path = _register_effective_device_id_route(app)
 
     response = client.get(path, headers={**admin_headers, 'X-Device-ID': 'E5F582ED-023B-5C57-8E1B-977AD2973720'})
     assert response.status_code == 200
-    assert response.get_json()['effective_device_id'] == 'e5f582ed-023b-5c57-8e1b-977ad2973720'
+    assert response.get_json()['effective_device_id'] is None
 
 
 def test_effective_device_id_admin_without_header_is_none(app, client, admin_headers):

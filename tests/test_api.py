@@ -28,9 +28,10 @@ def _venue(index):
 
 
 # (3) Extended session round-trips via GET matches (list + detail).
-def test_extended_session_round_trips_through_matches_endpoints(client, admin_headers, device_key):
+def test_extended_session_round_trips_through_matches_endpoints(client, admin_headers, device_key, membership):
     device_uuid = register_device(client, admin_headers)
     device_headers = device_key('device-key-extended-round-trip', device_uuid)
+    membership(device_uuid, 'home')
     field_latitude, field_longitude = _venue(1)
 
     field_uuid = new_uuid()
@@ -165,11 +166,13 @@ def test_duplicate_field_observations_merge_and_alias_resolves_to_canonical(clie
 
 
 # (6) Team stats: exact per-player aggregates across matches with mixed events.
-def test_team_stats_reports_exact_per_player_aggregates(client, admin_headers, device_key):
+def test_team_stats_reports_exact_per_player_aggregates(client, admin_headers, device_key, membership):
     device_alice_uuid = register_device(client, admin_headers, name='Alice Watch')
     alice_headers = device_key('device-key-alice', device_alice_uuid)
     device_bob_uuid = register_device(client, admin_headers, name='Bob Watch')
     bob_headers = device_key('device-key-bob', device_bob_uuid)
+    membership(device_alice_uuid, 'red')
+    membership(device_bob_uuid, 'red')
 
     latitude, longitude = _venue(4)
     small_track = make_match_track(latitude, longitude, num_points=10)
@@ -245,11 +248,13 @@ def test_team_stats_reports_exact_per_player_aggregates(client, admin_headers, d
 
 
 # (7) Team stats scoping: same-team device key allowed, other-team denied, admin allowed.
-def test_team_stats_endpoint_scopes_access_by_team_membership(client, admin_headers, device_key):
+def test_team_stats_endpoint_scopes_access_by_team_membership(client, admin_headers, device_key, membership):
     device_red_uuid = register_device(client, admin_headers, name='Red Player Device')
     red_headers = device_key('device-key-red-team', device_red_uuid)
     device_blue_uuid = register_device(client, admin_headers, name='Blue Player Device')
     blue_headers = device_key('device-key-blue-team', device_blue_uuid)
+    membership(device_red_uuid, 'red')
+    membership(device_blue_uuid, 'blue')
 
     latitude, longitude = _venue(5)
     small_track = make_match_track(latitude, longitude, num_points=10)

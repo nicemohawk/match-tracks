@@ -239,8 +239,9 @@ def make_match_stats(total_distance_m=0.0, time_on_pitch_s=0.0, sprint_count=0,
 def create_team(client, headers=None, name=None, join_policy='open', **body):
     """Create a team via POST /teams and return its server-generated code.
 
-    Defaults to an unowned team: it is created by a throwaway device whose
-    ownership is then cleared. Pass device headers to make that device the owner.
+    Defaults to an unowned, memberless team: it is created by a throwaway device
+    whose ownership and captain membership are then cleared. Pass device headers
+    to make that device the owner (and, as with the real API, its captain).
     Teams are ``open`` by default here (the server default is ``approval``); pass
     ``join_policy='approval'`` for approval-flow tests.
     """
@@ -250,8 +251,9 @@ def create_team(client, headers=None, name=None, join_policy='open', **body):
     assert response.status_code == 201, response.get_data(as_text=True)
     code = response.get_json()['team']['code']
     if unowned:
-        from match_tracks.models import Team
+        from match_tracks.models import DeviceTeamMembership, Team
         Team.objects(code=code).update_one(unset__owner_device_id=True)
+        DeviceTeamMembership.objects(team_code=code).delete()
     return code
 
 

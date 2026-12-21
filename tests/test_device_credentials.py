@@ -64,6 +64,26 @@ def test_challenge_bound_to_requesting_device(bare_client, device_key):
     assert stolen.status_code == 409
 
 
+def test_issue_racing_a_concurrent_issuance_is_409_and_keeps_the_first_row(
+        bare_client, device_key, monkeypatch):
+    """S02 race: a row created between the existence check and the save must not
+    be silently replaced."""
+    from match_tracks import memberships
+    headers = device_key('k-race', DEVICE)
+    real_verification = memberships._verified_attestation
+
+    def verification_that_loses_the_race(identifier_device_id, body):
+        outcome = real_verification(identifier_device_id, body)
+        DeviceSecret(device_id=DEVICE, secret_hash='winner-hash').save()
+        return outcome
+
+    monkeypatch.setattr(memberships, '_verified_attestation', verification_that_loses_the_race)
+    response = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers, json={})
+    assert response.status_code == 409
+    assert response.get_json()['reason'] == 'secret_already_issued'
+    assert DeviceSecret.objects(device_id=DEVICE).first().secret_hash == 'winner-hash'
+
+
 def test_issue_requires_attestation_when_bypass_off(app, bare_client, device_key):
     app.config['ATTEST_ALLOW_UNVERIFIED'] = False
     headers = device_key('k-req', DEVICE)
@@ -169,13 +189,39 @@ def test_rotate_invalidates_old_secret(bare_client, device_key):
     assert fresh.status_code == 200
 
 
-def test_rotate_requires_current_secret_or_attestation(bare_client, device_key):
+def test_rotate_requires_current_secret(bare_client, device_key):
     headers = device_key('k-rot2', DEVICE)
     bare_client.post(f'/devices/{DEVICE}/secret', headers=headers, json={})
     assert bare_client.post(f'/devices/{DEVICE}/secret/rotate', headers=headers).status_code == 401
     wrong = bare_client.post(f'/devices/{DEVICE}/secret/rotate',
                              headers={**headers, 'X-Device-Secret': 'nope'})
     assert wrong.status_code == 403
+
+
+def test_rotate_by_fresh_attestation_is_refused(bare_client, device_key):
+    """S09-01: a lost secret is not recoverable by re-attesting (anyone with the
+    app can attest for a claimed device id)."""
+    headers = device_key('k-rot3', DEVICE)
+    original = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
+                                json={}).get_json()['secret']
+    challenge = bare_client.get('/devices/challenge', headers=headers).get_json()['challenge']
+    response = bare_client.post(f'/devices/{DEVICE}/secret/rotate', headers=headers,
+                                json={'key_id': 'k', 'attestation': 'x', 'challenge': challenge})
+    assert response.status_code == 401
+    record = DeviceSecret.objects(device_id=DEVICE).first()
+    assert record.rotated_at is None
+    from match_tracks.auth import hash_device_secret
+    assert record.secret_hash == hash_device_secret(original)
+
+
+def test_rotate_another_devices_path_with_own_secret_is_403(bare_client, device_key):
+    headers = device_key('k-rot4', DEVICE)
+    secret = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
+                              json={}).get_json()['secret']
+    victim = '33333333-3333-4333-8333-333333333333'
+    response = bare_client.post(f'/devices/{victim}/secret/rotate',
+                                headers={**headers, 'X-Device-Secret': secret})
+    assert response.status_code == 403
 
 
 def test_revoke_then_403(bare_client, device_key, admin_headers):

@@ -60,7 +60,7 @@ class Config(object):
 
     # --- Request-abuse limits ---
     # Flask answers 413 for any request body larger than this (bytes).
-    MAX_CONTENT_LENGTH = int(os.environ.get('MAX_CONTENT_LENGTH', 2 * 1024 * 1024))
+    MAX_CONTENT_LENGTH = int(os.environ.get('MAX_CONTENT_LENGTH', 16 * 1024 * 1024))
     # How many reverse proxies sit in front of the app and append to
     # X-Forwarded-*. 0 trusts nothing (remote_addr is the socket peer). Set to 1
     # behind dokku's nginx so the rate limiter keys on the real client IP.
@@ -71,6 +71,15 @@ class Config(object):
     MAX_STRING_LENGTH = int(os.environ.get('MAX_STRING_LENGTH', 4000))  # any free-text field
     # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
+
+    # Apple environments whose purchases grant entitlements. Production AND Sandbox
+    # by default because App Review buys in Sandbox against the production server;
+    # set to "Production" once review is done. Comma-separated or JSON list.
+    ENTITLEMENT_ALLOWED_ENVIRONMENTS = _list_env('ENTITLEMENT_ALLOWED_ENVIRONMENTS') or {
+        'Production', 'Sandbox'}
+
+    # Unauthenticated device bootstrap (challenge, secret issuance): requests/minute per client IP.
+    RATE_LIMIT_BOOTSTRAP_PER_MINUTE = int(os.environ.get('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', 20))
 
     # Optional error reporting (see match_tracks/observability.py); unset => off.
     SENTRY_DSN = os.environ.get('SENTRY_DSN')

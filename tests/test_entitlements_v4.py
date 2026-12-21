@@ -107,16 +107,14 @@ def entitlement_for(original='otid-1'):
 def captain_of_new_team(client):
     """(device_id, canonical team code): the owner creates and joins its own team."""
     device_id = new_uuid()
-    code = create_team(client, headers=headers_for(device_id))
-    assert client.post(f'/devices/{device_id}/teams', json={'team_code': code},
-                       headers=headers_for(device_id)).status_code == 201
+    code = create_team(client, headers=headers_for(device_id))  # creator is captain
     return device_id, code
 
 
 def join(client, device_id, code):
     response = client.post(f'/devices/{device_id}/teams', json={'team_code': code},
                            headers=headers_for(device_id))
-    assert response.status_code == 201
+    assert response.status_code in (200, 201)  # 200: already a member (e.g. creator)
     return device_id
 
 
@@ -175,6 +173,39 @@ def test_legacy_row_can_be_attached_by_its_legacy_reference(client):
     response = put_team(client, device_id, f'legacy-{legacy.pk}', code)
     assert response.status_code == 200
     assert team_features_active(code)
+
+
+def test_receipt_absorbs_the_payers_legacy_row_and_carries_its_team(client):
+    device_id, code_x = captain_of_new_team(client)
+    legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                         expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    other_product = Entitlement(device_id=device_id, product_id=TEAM_MONTHLY,
+                                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    assert submit_receipt(client, device_id).status_code == 200
+    assert Entitlement.objects(pk=legacy.pk).first() is None
+    assert Entitlement.objects(pk=other_product.pk).first() is not None  # different product
+    assert entitlement_for().team_code == code_x
+    assert Entitlement.objects(team_code=code_x).count() == 1  # one subscription, one team
+
+    # The coach cannot now use the same subscription for a second team.
+    code_y = create_team(client, headers=headers_for(device_id))
+    assert put_team(client, device_id, 'otid-1', code_y).status_code == 200
+    assert Entitlement.objects(team_code=code_x).count() == 0
+    assert team_features_active(code_y) and not team_features_active(code_x)
+
+
+def test_receipt_keeps_its_own_team_when_absorbing_a_legacy_row(client):
+    device_id, code_x = captain_of_new_team(client)
+    code_y = create_team(client, headers=headers_for(device_id))
+    Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    Entitlement(original_transaction_id='otid-1', product_id=TEAM_YEARLY, kind='team',
+                status='active', team_code=code_y, device_id=device_id,
+                app_account_token=device_id,
+                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    assert submit_receipt(client, device_id).status_code == 200
+    assert entitlement_for().team_code == code_y
+    assert Entitlement.objects(device_id=device_id).count() == 1
 
 
 def team_features_active(code):
@@ -643,26 +674,36 @@ def test_bad_signature_is_rejected_and_good_one_accepted(client, app, tmp_path):
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
     from cryptography.x509.oid import NameOID
 
-    def make_certificate(subject_name, signing_key, public_key, issuer_name, is_ca):
-        return (x509.CertificateBuilder()
+    def make_certificate(subject_name, signing_key, public_key, issuer_name, is_ca,
+                         marker_oid=None):
+        builder = (x509.CertificateBuilder()
                 .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject_name)]))
                 .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_name)]))
                 .public_key(public_key).serial_number(x509.random_serial_number())
                 .not_valid_before(datetime.utcnow() - timedelta(days=1))
                 .not_valid_after(datetime.utcnow() + timedelta(days=30))
-                .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
-                .sign(signing_key, hashes.SHA256()))
+                .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True))
+        if marker_oid:
+            builder = builder.add_extension(
+                x509.UnrecognizedExtension(x509.ObjectIdentifier(marker_oid), b'\x05\x00'),
+                critical=False)
+        return builder.sign(signing_key, hashes.SHA256())
 
     root_key = ec.generate_private_key(ec.SECP256R1())
+    intermediate_key = ec.generate_private_key(ec.SECP256R1())
     leaf_key = ec.generate_private_key(ec.SECP256R1())
     root = make_certificate('Test Root', root_key, root_key.public_key(), 'Test Root', True)
-    leaf = make_certificate('Test Leaf', root_key, leaf_key.public_key(), 'Test Root', False)
+    intermediate = make_certificate('Test Intermediate', root_key, intermediate_key.public_key(),
+                                    'Test Root', True, '1.2.840.113635.100.6.2.1')
+    leaf = make_certificate('Test Leaf', intermediate_key, leaf_key.public_key(),
+                            'Test Intermediate', False, '1.2.840.113635.100.6.11.1')
     roots_path = tmp_path / 'root.pem'
     roots_path.write_bytes(root.public_bytes(serialization.Encoding.PEM))
 
     def sign(payload):
         header = _b64url(json.dumps({'alg': 'ES256', 'x5c': [
             base64.b64encode(leaf.public_bytes(serialization.Encoding.DER)).decode(),
+            base64.b64encode(intermediate.public_bytes(serialization.Encoding.DER)).decode(),
             base64.b64encode(root.public_bytes(serialization.Encoding.DER)).decode()]}).encode())
         body = _b64url(json.dumps(payload).encode())
         r, s = decode_dss_signature(leaf_key.sign(f'{header}.{body}'.encode(),

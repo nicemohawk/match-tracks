@@ -10,7 +10,7 @@ from mongoengine import NotUniqueError
 
 from match_tracks import field_service, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
-from match_tracks.memberships import (actor_denial, advertised_code,
+from match_tracks.memberships import (active_membership, actor_denial, advertised_code,
                                        effective_join_policy,
                                        generate_unique_team_code, log_audit)
 from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
@@ -24,7 +24,6 @@ from match_tracks.rate_limit import rate_limited
 privacy_blueprint = Blueprint('privacy', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
-TOMBSTONE_AUTHOR = '[deleted]'
 
 
 def display_name(full_name, initials_only):
@@ -105,20 +104,40 @@ def create_team():
     if join_policy not in ('approval', 'open'):
         return jsonify({'reason': 'invalid_join_policy'}), 400
 
-    # Actor is the authenticated acting device.
-    team = Team(code=generate_unique_team_code(),
-                name=json_data.get('name'),
-                requires_consent=bool(json_data.get('requires_consent', False)),
-                join_policy=join_policy,
-                owner_device_id=effective_device_id(),
-                archived=False)
-    team.save()
+    # Actor is the authenticated acting device. ``force_insert`` makes a code
+    # collision raise instead of silently replacing the existing team.
+    creator_device_id = effective_device_id()
+    for _attempt in range(TEAM_CREATE_ATTEMPTS):
+        team = Team(code=generate_unique_team_code(),
+                    name=json_data.get('name'),
+                    requires_consent=bool(json_data.get('requires_consent', False)),
+                    join_policy=join_policy,
+                    owner_device_id=creator_device_id,
+                    archived=False)
+        try:
+            team.save(force_insert=True)
+            break
+        except NotUniqueError:
+            continue
+    else:
+        return jsonify({'reason': 'team_code_unavailable'}), 503
+
+    # The creator is the team's first member and captain from the start, so a
+    # stranger holding the shared code can't join first and capture captaincy.
+    creator_membership = None
+    if creator_device_id:
+        creator_membership = DeviceTeamMembership(
+            device_id=creator_device_id, team_code=team.code,
+            member_id=str(uuid_module.uuid4()), role='captain')
+        creator_membership.save()
 
     if idempotency_key is not None:
         try:
             IdempotencyRecord(scope=scope, key=idempotency_key, team_code=team.code).save()
         except NotUniqueError:
             # Lost a create race: discard our team and answer with the winner's.
+            if creator_membership is not None:
+                creator_membership.delete()
             team.delete()
             return _replay_idempotent_team(
                 IdempotencyRecord.objects(scope=scope, key=idempotency_key).first())
@@ -126,6 +145,7 @@ def create_team():
 
 
 MAX_IDEMPOTENCY_KEY_LENGTH = 128
+TEAM_CREATE_ATTEMPTS = 5
 
 
 def _idempotency_scope():
@@ -176,8 +196,16 @@ def delete_device_data(device_id):
             confidence_base, field.observation_count)
         field.save()
 
-    MatchComment.objects(author_device=normalized_device_id).update(
-        set__author_tombstoned=True, set__author_name=TOMBSTONE_AUTHOR)
+    # The device's own comments go with it (no tombstone: that kept the body
+    # and the author id), and so do its reports and idempotency records.
+    MatchComment.objects(author_device=normalized_device_id).delete()
+    ContentReport.objects(reporter_device_id=normalized_device_id).delete()
+    IdempotencyRecord.objects(scope='device:%s' % normalized_device_id).delete()
+    # Leave the community field (merged geometry) but drop the original-uploader link.
+    CommunityField.objects(device_id=normalized_device_id).update(set__device_id=None)
+    # Teams it owned become unowned (admin/operator-only until re-claimed);
+    # captaincy of those teams passes on via reassign_captain below.
+    Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
 
     # V3 §7: clear this device's team footprint — membership, lineup slots,
     # next-match entries, lineup authorship, pending requests and the device
@@ -187,6 +215,10 @@ def delete_device_data(device_id):
         DeviceTeamMembership.objects(device_id=normalized_device_id))
     member_ids = {m.member_id for m in device_memberships if m.member_id}
     affected_teams = {m.team_code for m in device_memberships}
+
+    # Reports about this device's members no longer point at anyone.
+    reported_identifiers = list(member_ids | {normalized_device_id})
+    ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
     DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
     DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
@@ -233,6 +265,8 @@ def delete_device_data(device_id):
     Entitlement.objects(device_id=normalized_device_id).delete()
     Device.objects(vendor_identifier=normalized_device_id).delete()
 
+    # AuditLog rows that carry this device id (actor/subject) are kept on purpose:
+    # they are the operator audit trail and expire on their own after 90 days (TTL).
     # The audit row is outside the cascade above (it only carries the device id).
     log_audit(None, 'device_deleted', subject_device_id=normalized_device_id)
 
@@ -294,20 +328,25 @@ def export_device_data(identifier):
     for membership in DeviceTeamMembership.objects(device_id=device_id).order_by('joined_at'):
         team = Team.objects(code=membership.team_code).first()
         memberships.append({
-            'team_code': advertised_code(team) if team else membership.team_code,
+            # A removed member must not learn the team's current (rotated) join code.
+            'team_code': (None if membership.removed_at is not None
+                          else advertised_code(team) if team else membership.team_code),
             'member_id': membership.member_id,
             'role': membership.role,
             'joined_at': _json_safe(membership.joined_at),
             'removed_at': _json_safe(membership.removed_at),
         })
 
-    blocks = [{'member_id': block.blocked_member_id, 'team_code': block.team_code,
-               'created_at': _json_safe(block.created_at)}
-              for block in DeviceBlock.objects(blocker_device_id=device_id).order_by('created_at')]
-
     def _team_code_for_export(team_code):
         team = Team.objects(code=team_code).first()
         return advertised_code(team) if team else team_code
+
+    blocks = [{'member_id': block.blocked_member_id,
+               # Same rule as the blocks API: no team code once the device left or was removed.
+               'team_code': (_team_code_for_export(block.team_code)
+                             if active_membership(device_id, block.team_code) else None),
+               'created_at': _json_safe(block.created_at)}
+              for block in DeviceBlock.objects(blocker_device_id=device_id).order_by('created_at')]
 
     join_requests = [{'team_code': _team_code_for_export(request_row.team_code),
                       'requested_at': _json_safe(request_row.requested_at)}

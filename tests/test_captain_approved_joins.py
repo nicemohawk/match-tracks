@@ -26,7 +26,6 @@ def _approval_team(client):
     """(code, captain_id, captain_headers) for an approval team with its captain joined."""
     captain_id, captain = _headers()
     code = create_team(client, captain, join_policy='approval')
-    assert _join(client, captain_id, captain, code).status_code == 201
     return code, captain_id, captain
 
 
@@ -76,7 +75,6 @@ def test_create_team_rejects_invalid_join_policy(client):
 def test_open_team_admits_second_device_immediately(client):
     captain_id, captain = _headers()
     code = create_team(client, captain, join_policy='open')
-    assert _join(client, captain_id, captain, code).status_code == 201
     _, _, response = _request_join(client, code)
     assert response.status_code == 201
 
@@ -95,7 +93,6 @@ def test_legacy_team_without_join_policy_is_open(client):
 def test_requires_consent_forces_approval_even_when_open(client):
     captain_id, captain = _headers()
     code = create_team(client, captain, join_policy='open', requires_consent=True)
-    assert _join(client, captain_id, captain, code).status_code == 201
     _, _, response = _request_join(client, code)
     assert response.status_code == 202
     assert client.get(f'/teams/{code}', headers=captain).get_json()['join_policy'] == 'approval'
@@ -106,10 +103,13 @@ def test_requires_consent_forces_approval_even_when_open(client):
 def test_first_joiner_becomes_captain_immediately(client):
     captain_id, captain = _headers()
     code = create_team(client, captain, join_policy='approval')
-    response = _join(client, captain_id, captain, code)
-    assert response.status_code == 201
     membership = DeviceTeamMembership.objects(device_id=captain_id, team_code=code).first()
-    assert membership.role == 'captain'
+    assert membership.role == 'captain'  # made captain by POST /teams itself
+    # Joining its own team later is a no-op.
+    again = _join(client, captain_id, captain, code)
+    assert again.status_code == 200
+    assert again.get_json()['joined'] is False
+    assert DeviceTeamMembership.objects(device_id=captain_id, team_code=code).count() == 1
 
 
 def test_second_joiner_is_pending_with_202(client):

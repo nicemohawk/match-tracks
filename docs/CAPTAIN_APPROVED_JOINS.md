@@ -13,12 +13,22 @@ request queue (`JoinRequest`) rather than adding a second one.
 - `requires_consent = true` always behaves as `approval`, whatever `join_policy` says.
 - The captain switches policy with `PUT /teams/<code>/join-policy`
   `{"join_policy": "approval" | "open"}`. Switching to `open` does **not**
-  auto-admit pending requests; the captain still decides each one.
+  auto-admit pending requests: a device with a pending request keeps getting
+  `202 pending` when it joins again until the captain decides. Devices with no
+  request join an `open` team at once.
 
 ## Join flow
-- The first device to join a team with no active members becomes captain
-  immediately (someone must be able to approve the rest). With server-generated
-  codes, the creator normally creates via `POST /teams` and joins first.
+- **`POST /teams` makes the creating device the team's captain member at
+  once** (membership row, role `captain`; replays of the same `Idempotency-Key`
+  don't add a second row). A stranger who gets the code can't join first and
+  take captaincy. The creator's later `POST /devices/<id>/teams` for its own
+  team is a no-op `200 {"joined": false}`.
+- The first device to join a team with no active members (legacy or abandoned
+  teams) still becomes captain immediately, since someone must be able to
+  approve the rest.
+- **A decline cooldown applies whatever the policy**: a declined device gets
+  `429 join_declined_recently` for 7 days even if the team is, or later
+  becomes, `open`.
 - Joining an `approval` team returns `202 {"pending": true, "team_code": …}` and
   creates or keeps one `JoinRequest`.
 - **A pending device sees no team data.** It has no membership, so every team
@@ -30,6 +40,9 @@ request queue (`JoinRequest`) rather than adding a second one.
 
 ## Captain decision
 - `POST /teams/<code>/requests/<member_id>` `{"accept": true|false}`, captain only.
+  `accept` must be a JSON boolean; anything else (missing, `"false"`, `1`, …) is
+  `400 {"reason": "accept_required"}` and the request stays pending.
+- A device has at most one request per team (unique `(device_id, team_code)`).
 - Accepting creates the membership as `player`. Declining deletes the request
   and records a decline: **that device can't re-request the same team for 7 days**
   (`429 {"reason": "join_declined_recently", "retry_after": …}`).

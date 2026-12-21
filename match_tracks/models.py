@@ -413,7 +413,8 @@ class JoinRequest(db.Document):
     accepts, so a leaked code is not enough to watch children play.
     """
     meta = {'collection': 'join_requests',
-            'indexes': ['team_code', 'device_id',
+            'indexes': ['team_code',
+                        {'fields': ['device_id', 'team_code'], 'unique': True},
                         {'fields': ['member_id'], 'unique': True},
                         # Requests expire after 14 days (reads also filter lazily).
                         {'fields': ['requested_at'],

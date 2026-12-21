@@ -29,6 +29,7 @@ memberships_blueprint = Blueprint('memberships', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 CHALLENGE_LIFETIME = timedelta(minutes=5)
+MAX_OUTSTANDING_CHALLENGES = 5  # per claimed device id
 JOIN_REQUEST_LIFETIME = timedelta(days=14)
 JOIN_DECLINE_COOLDOWN = timedelta(days=7)
 JOIN_POLICIES = ('approval', 'open')
@@ -76,13 +77,14 @@ TEAM_CODE_ALPHABET = ''.join(
 def generate_unique_team_code():
     """Mint a random join code that no team uses as code/current/previous code."""
     length = current_app.config.get('TEAM_CODE_LENGTH', 8)
-    while True:
+    for _attempt in range(1000):  # bounded: a tiny TEAM_CODE_LENGTH must not spin forever
         candidate = ''.join(secrets.choice(TEAM_CODE_ALPHABET) for _ in range(length))
         if (Team.objects(code=candidate).first() is None
                 and Team.objects(current_code=candidate).first() is None
                 and Team.objects(previous_code=candidate).first() is None
                 and canonical_team_code(candidate) is None):
             return candidate
+    raise RuntimeError('could not mint a unique team code; check TEAM_CODE_LENGTH')
 
 
 def resolve_join(presented_code):
@@ -150,6 +152,11 @@ def is_member(device_id, team_code):
     if DeviceTeamMembership.objects(device_id=device_id, team_code=team_code,
                                     removed_at=None).first():
         return True
+    # The legacy V1 default team counts only when the device has no membership
+    # row for this team at all; a soft-removed row always wins, so a removed
+    # member can't get back in through an old Player.team_code.
+    if DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).first():
+        return False
     player = Player.objects(device_id=device_id).first()
     return bool(player and player.team_code == team_code)
 
@@ -285,7 +292,17 @@ def owner_denial(team):
 
 def log_audit(team_code, action, subject_member_id=None, detail=None,
               subject_device_id=None):
-    """Record a role change / removal / operator action for 90 days (V3 §3/§7)."""
+    """Record a role change / removal / operator action for 90 days (V3 §3/§7).
+
+    A device action records the authenticated device as ``actor_device``. An
+    operator action has no device actor; the operator's label goes in ``detail``.
+    """
+    principal = current_principal()
+    if principal and principal.get('admin'):
+        label = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
+        if not any(marker + label in (detail or '')
+                   for marker in ('operator=', 'admin:', 'reviewer=')):
+            detail = ' '.join(part for part in (detail, 'operator=%s' % label) if part)
     AuditLog(team_code=team_code, action=action,
              actor_device=effective_device_id(),
              subject_member_id=subject_member_id, detail=detail,
@@ -329,30 +346,37 @@ def join_team(identifier):
     if existing is not None:
         return jsonify({'joined': False, 'team_code': presented_code}), 200
 
+    # A decline cooldown applies whatever the team's policy: switching a team to
+    # `open` must not let a declined device straight back in.
+    decline = active_decline(device_id, team_code)
+    if decline is not None:
+        retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
+                           - datetime.utcnow()).total_seconds())
+        return jsonify({'reason': 'join_declined_recently',
+                        'retry_after': max(retry_after, 1)}), 429
+
     # An approval team holds new joins as pending requests until the captain
     # accepts — except the very first member, who becomes captain so someone
-    # can accept the rest.
+    # can accept the rest. A device that already has a pending request stays
+    # pending even if the team has since gone `open`: the captain still decides.
     has_active_members = DeviceTeamMembership.objects(
         team_code=team_code, removed_at=None).first() is not None
-    if has_active_members and effective_join_policy(team) == 'approval':
-        decline = active_decline(device_id, team_code)
-        if decline is not None:
-            retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
-                               - datetime.utcnow()).total_seconds())
-            return jsonify({'reason': 'join_declined_recently',
-                            'retry_after': max(retry_after, 1)}), 429
-        # Expired requests count as absent: replace them.
-        JoinRequest.objects(
-            device_id=device_id, team_code=team_code,
-            requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
-        if live_join_requests(device_id=device_id, team_code=team_code).first() is None:
+    # Expired requests count as absent: replace them.
+    JoinRequest.objects(
+        device_id=device_id, team_code=team_code,
+        requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
+    pending_request = live_join_requests(device_id=device_id, team_code=team_code).first()
+    if has_active_members and (effective_join_policy(team) == 'approval'
+                               or pending_request is not None):
+        if pending_request is None:
             try:
                 JoinRequest(member_id=str(uuid_module.uuid4()),
                             team_code=team_code, device_id=device_id).save()
             except NotUniqueError:
-                pass
+                pass  # a concurrent join already filed the (device, team) request
         return jsonify({'pending': True, 'team_code': presented_code}), 202
 
+    JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     role = 'player' if has_active_members else 'captain'
     try:
         DeviceTeamMembership(device_id=device_id, team_code=team_code,
@@ -375,7 +399,10 @@ def leave_team(identifier, code):
 
     device_id = str(identifier).lower()
     team_code = canonical_team_code(code) or code
-    DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).delete()
+    # Leaving drops only an active membership: a captain's soft removal must
+    # survive a leave-and-rejoin, so the removed row stays and keeps blocking joins.
+    DeviceTeamMembership.objects(
+        device_id=device_id, team_code=team_code, removed_at=None).delete()
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
     return '', 204
@@ -471,12 +498,16 @@ def _verified_attestation(identifier_device_id, body):
 
 # ISSUE a fresh App Attest challenge for this device
 @memberships_blueprint.route('/devices/challenge', methods=['GET'])
-@rate_limited('read', unauthenticated=True)
+@rate_limited('bootstrap', unauthenticated=True)
 def issue_device_challenge():
     # Bootstrap route: no credential exists yet, only a (UUID) claimed device id.
     device_id = (request.headers.get('X-Device-ID') or '').lower()
     if not device_id:
         return jsonify({'reason': 'device_id_required'}), 400
+    # Bound the outstanding challenges per claimed id: the 6th evicts the oldest.
+    outstanding = list(DeviceChallenge.objects(device_id=device_id).order_by('created_at'))
+    for stale_challenge in outstanding[:max(0, len(outstanding) - MAX_OUTSTANDING_CHALLENGES + 1)]:
+        stale_challenge.delete()
     challenge = secrets.token_urlsafe(32)
     DeviceChallenge(challenge=challenge, device_id=device_id).save()
     expires_at = datetime.utcnow() + CHALLENGE_LIFETIME
@@ -486,7 +517,7 @@ def issue_device_challenge():
 
 # ISSUE the per-device secret, once (V3 §1) — gated by App Attest
 @memberships_blueprint.route('/devices/<identifier>/secret', methods=['POST'])
-@rate_limited('write', unauthenticated=True)
+@rate_limited('bootstrap', unauthenticated=True)
 def issue_device_secret(identifier):
     # Bootstrap route: no credential exists yet; attestation is the proof.
     denial = bootstrap_device_denial(identifier)
@@ -504,52 +535,34 @@ def issue_device_secret(identifier):
 
     secret = secrets.token_urlsafe(32)
     try:
+        # force_insert: a plain save() on an explicit primary key would silently
+        # replace a row created by a racing issuance.
         DeviceSecret(device_id=device_id, secret_hash=hash_device_secret(secret),
-                     attest_key_id=key_id, attest_public_key=public_key_pem).save()
+                     attest_key_id=key_id,
+                     attest_public_key=public_key_pem).save(force_insert=True)
     except NotUniqueError:
         return jsonify({'reason': 'secret_already_issued'}), 409
     return jsonify({'secret': secret}), 201
 
 
-# ROTATE the per-device secret (current secret, or a fresh attestation)
+# ROTATE the per-device secret (requires the current, valid secret)
 @memberships_blueprint.route('/devices/<identifier>/secret/rotate', methods=['POST'])
-@rate_limited('write', unauthenticated=True)
+@device_auth_required
+@rate_limited('write')
 def rotate_device_secret(identifier):
-    # Authenticated by the current secret, or (no secret) by a fresh attestation.
-    denial = bootstrap_device_denial(identifier)
+    # No recovery by attestation: App Attest proves "a genuine app instance", not
+    # "this device id". A lost secret means a fresh device id, or an operator.
+    denial = actor_denial(identifier)
     if denial:
         return denial
 
-    device_id = str(identifier).lower()
-    record = DeviceSecret.objects(device_id=device_id).first()
-    if record is None:
-        return jsonify({'reason': 'no_secret_issued'}), 404
-    if record.revoked_at is not None:
-        return jsonify({'reason': 'device_secret_revoked'}), 403
-
-    key_id = public_key_pem = None
-    if request.headers.get('X-Device-Secret'):
-        # Verified inline (not via the decorator) so the attestation path stays open.
-        secret_denial = device_auth_required(lambda: None)()
-        if secret_denial:
-            return secret_denial
-        if effective_device_id() != device_id:
-            return jsonify({'reason': 'not_your_device'}), 403
-    else:
-        body = request.get_json(silent=True) or {}
-        if not body.get('attestation'):
-            return jsonify({'reason': 'device_secret_required'}), 401
-        key_id, public_key_pem, attestation_denial = _verified_attestation(device_id, body)
-        if attestation_denial:
-            return attestation_denial
+    record = DeviceSecret.objects(device_id=str(identifier).lower()).first()
+    if record is None:  # e.g. a legacy-key principal on a device with no secret yet
+        return jsonify({'reason': 'device_secret_required'}), 401
 
     new_secret = secrets.token_urlsafe(32)
     record.secret_hash = hash_device_secret(new_secret)
     record.rotated_at = datetime.utcnow()
-    if public_key_pem:
-        record.attest_key_id = key_id
-        record.attest_public_key = public_key_pem
-        record.sign_count = 0
     record.save()
     return jsonify({'secret': new_secret}), 200
 

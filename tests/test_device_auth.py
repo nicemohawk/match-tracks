@@ -155,8 +155,33 @@ def test_legacy_key_denied_for_revoked_device(app, bare_client, legacy_headers, 
     issue_device_secret(DEVICE)
     DeviceSecret.objects(device_id=DEVICE).update_one(set__revoked_at=__import__('datetime').datetime.utcnow())
     response = bare_client.get(f'/devices/{DEVICE}/teams', headers=legacy_headers)
-    assert response.status_code == 403
-    assert response.get_json() == {'reason': 'device_secret_revoked'}
+    assert response.status_code == 401
+    assert response.get_json() == {'reason': 'device_secret_required'}
+
+
+def test_legacy_key_denied_for_a_device_that_has_a_secret(app, bare_client, legacy_headers,
+                                                          issue_device_secret):
+    """S09-02: registering a secret protects the device during the window."""
+    app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
+    issue_device_secret(DEVICE)
+    for path in (f'/devices/{DEVICE}/teams', f'/devices/{DEVICE}/export'):
+        response = bare_client.get(path, headers=legacy_headers)
+        assert response.status_code == 401, path
+        assert response.get_json() == {'reason': 'device_secret_required'}
+    # The device itself still gets in with its secret.
+    own = {'X-Device-ID': DEVICE, 'X-Device-Secret': issue_device_secret(DEVICE)}
+    assert bare_client.get(f'/devices/{DEVICE}/teams', headers=own).status_code == 200
+
+
+def test_per_device_key_denied_for_a_device_that_has_a_secret(app, bare_client, device_key,
+                                                              issue_device_secret):
+    app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
+    device_key('own-device-key', DEVICE)
+    issue_device_secret(DEVICE)
+    response = bare_client.get(f'/devices/{DEVICE}/teams',
+                               headers={'Authorization': 'APIKey own-device-key'})
+    assert response.status_code == 401
+    assert response.get_json() == {'reason': 'device_secret_required'}
 
 
 def test_per_device_key_accepted_only_for_its_own_device(app, bare_client, device_key):
@@ -227,8 +252,9 @@ def test_rotate_with_wrong_secret_is_403(bare_client, device_secret_headers):
     assert response.status_code == 403
 
 
-def test_challenge_is_rate_limited_per_ip(app, bare_client):
-    app.config['RATE_LIMIT_READ_PER_MINUTE'] = 2
+def test_challenge_is_rate_limited_per_ip_in_the_bootstrap_scope(app, bare_client):
+    app.config['RATE_LIMIT_BOOTSTRAP_PER_MINUTE'] = 2
+    app.config['RATE_LIMIT_READ_PER_MINUTE'] = 1  # the read scope must not apply
     environ = {'REMOTE_ADDR': '198.51.100.7'}
     statuses = [bare_client.get('/devices/challenge', headers={'X-Device-ID': device_id},
                                 environ_overrides=environ).status_code
@@ -236,24 +262,51 @@ def test_challenge_is_rate_limited_per_ip(app, bare_client):
     assert statuses == [200, 200, 429]
 
 
-def test_challenge_is_rate_limited_per_device(app, bare_client):
-    app.config['RATE_LIMIT_READ_PER_MINUTE'] = 2
+def test_bootstrap_has_no_per_claimed_device_bucket(app, bare_client):
+    """S09-04: an attacker hammering a victim's id from one IP must not lock the
+    victim out when it asks from its own IP."""
+    app.config['RATE_LIMIT_BOOTSTRAP_PER_MINUTE'] = 2
+    attacker = {'REMOTE_ADDR': '198.51.100.66'}
+    victim = {'REMOTE_ADDR': '198.51.100.7'}
+    attacks = [bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
+                               environ_overrides=attacker).status_code for _ in range(4)]
+    assert attacks == [200, 200, 429, 429]
+    assert bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
+                           environ_overrides=victim).status_code == 200
+    # Issuance for the same claimed id is likewise only limited per IP.
+    app.config['RATE_LIMIT_BOOTSTRAP_PER_MINUTE'] = 1
+    assert bare_client.post(f'/devices/{OTHER_DEVICE}/secret', json={},
+                            environ_overrides={'REMOTE_ADDR': '203.0.113.1'}).status_code != 429
+    assert bare_client.post(f'/devices/{OTHER_DEVICE}/secret', json={},
+                            environ_overrides={'REMOTE_ADDR': '203.0.113.2'}).status_code != 429
+
+
+def test_secret_issue_is_rate_limited_per_ip(app, bare_client):
+    app.config['RATE_LIMIT_BOOTSTRAP_PER_MINUTE'] = 2
+    statuses = [bare_client.post(f'/devices/{device_id}/secret', json={},
+                                 environ_overrides={'REMOTE_ADDR': '203.0.113.9'}).status_code
+                for device_id in (DEVICE, OTHER_DEVICE, '44444444-4444-4444-8444-444444444444')]
+    assert statuses[-1] == 429 and 429 not in statuses[:2]
+
+
+def test_bootstrap_default_limit_is_twenty_per_minute_per_ip(app, bare_client):
+    app.config.pop('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', None)
     statuses = [bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
-                                environ_overrides={'REMOTE_ADDR': f'198.51.100.{index}'}).status_code
-                for index in range(3)]
-    assert statuses == [200, 200, 429]
+                                environ_overrides={'REMOTE_ADDR': '198.51.100.9'}).status_code
+                for _ in range(21)]
+    assert statuses[:20] == [200] * 20 and statuses[20] == 429
 
 
-def test_secret_issue_is_rate_limited_per_ip_and_per_device(app, bare_client):
-    app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 2
-    by_ip = [bare_client.post(f'/devices/{device_id}/secret', json={},
-                              environ_overrides={'REMOTE_ADDR': '203.0.113.9'}).status_code
-             for device_id in (DEVICE, OTHER_DEVICE, '44444444-4444-4444-8444-444444444444')]
-    assert by_ip[-1] == 429
-    by_device = [bare_client.post(f'/devices/{DEVICE}/secret', json={},
-                                  environ_overrides={'REMOTE_ADDR': f'203.0.113.{index}'}).status_code
-                 for index in range(20, 23)]
-    assert by_device[-1] == 429
+def test_outstanding_challenges_are_capped_per_device(bare_client):
+    from match_tracks.models import DeviceChallenge
+    challenges = [bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE})
+                  .get_json()['challenge'] for _ in range(6)]
+    remaining = {row.challenge for row in DeviceChallenge.objects(device_id=DEVICE)}
+    assert len(remaining) == 5
+    assert challenges[0] not in remaining and set(challenges[1:]) == remaining
+    # Another device's challenges are unaffected.
+    bare_client.get('/devices/challenge', headers={'X-Device-ID': OTHER_DEVICE})
+    assert DeviceChallenge.objects(device_id=OTHER_DEVICE).count() == 1
 
 
 def test_authenticated_requests_are_limited_per_device(app, bare_client, device_secret_headers):
