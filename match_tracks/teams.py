@@ -16,8 +16,8 @@ from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
-from match_tracks.models import (DeviceTeamMembership, JoinRequest, Match,
-                                 Player, Team, TeamLineup, TeamNext)
+from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
+                                 Match, Player, Team, TeamLineup, TeamNext)
 from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
 
@@ -107,6 +107,7 @@ def get_team(code):
     body = {
         'code': memberships.advertised_code(team),
         'name': team.name,
+        'join_policy': memberships.effective_join_policy(team),
         'created_at': _format_timestamp(team.created_at),
         'my_member_id': my_membership.member_id if my_membership else None,
         'members': members,
@@ -159,7 +160,35 @@ def put_team(code):
 
     team.name = name
     team.save()
-    return jsonify({'code': memberships.advertised_code(team), 'name': team.name}), 200
+    return jsonify({'code': memberships.advertised_code(team), 'name': team.name,
+                    'join_policy': memberships.effective_join_policy(team)}), 200
+
+
+@teams_blueprint.route('/teams/<code>/join-policy', methods=['PUT'])
+@device_auth_required
+@rate_limited('write')
+def put_join_policy(code):
+    team, canonical = _resolve_team_or_404(code)
+    if team is None:
+        return jsonify({'reason': 'unknown_team'}), 404
+    denial = memberships.require_member(canonical)
+    if denial:
+        return denial
+    captain_denial = memberships.require_captain(canonical)
+    if captain_denial:
+        return captain_denial
+
+    new_policy = (request.get_json(silent=True) or {}).get('join_policy')
+    if new_policy not in memberships.JOIN_POLICIES:
+        return jsonify({'reason': 'invalid_join_policy'}), 400
+
+    # Pending requests are untouched either way: switching to open does not
+    # admit them; the captain still decides each one.
+    team.join_policy = new_policy
+    team.save()
+    memberships.log_audit(canonical, 'join_policy_changed', detail=new_policy)
+    return jsonify({'code': memberships.advertised_code(team),
+                    'join_policy': memberships.effective_join_policy(team)}), 200
 
 
 # --- §2 per-device typed name ----------------------------------------------
@@ -317,6 +346,12 @@ def rotate_code(code):
     team.previous_code = old_advertised
     team.previous_code_access_until = datetime.utcnow() + timedelta(days=30)
     team.save()
+
+    # The old code may have leaked: drop every request made with it.
+    cleared = JoinRequest.objects(team_code=canonical).delete()
+    if cleared:
+        memberships.log_audit(canonical, 'join_requests_cleared_on_rotation',
+                              detail=str(cleared))
     return jsonify({'code': new_code}), 200
 
 
@@ -653,7 +688,8 @@ def list_join_requests(code):
         return captain_denial
 
     requests = []
-    for req in JoinRequest.objects(team_code=canonical).order_by('requested_at'):
+    for req in memberships.live_join_requests(
+            team_code=canonical).order_by('requested_at'):
         player = Player.objects(device_id=req.device_id).first()
         requests.append({
             'member_id': req.member_id,
@@ -674,7 +710,8 @@ def decide_join_request(code, member_id):
     if captain_denial:
         return captain_denial
 
-    req = JoinRequest.objects(team_code=canonical, member_id=member_id).first()
+    req = memberships.live_join_requests(
+        team_code=canonical, member_id=member_id).first()
     if req is None:
         return jsonify({'reason': 'unknown_request'}), 404
 
@@ -688,5 +725,12 @@ def decide_join_request(code, member_id):
             except NotUniqueError:
                 pass
         memberships.ensure_team_roles(canonical)
+        memberships.log_audit(canonical, 'join_request_accepted',
+                              subject_member_id=req.member_id)
+    else:
+        JoinDecline.objects(device_id=req.device_id, team_code=canonical).update_one(
+            set__declined_at=datetime.utcnow(), upsert=True)
+        memberships.log_audit(canonical, 'join_request_declined',
+                              subject_member_id=req.member_id)
     req.delete()
     return '', 204

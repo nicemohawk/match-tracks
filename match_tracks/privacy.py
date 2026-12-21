@@ -11,10 +11,12 @@ from mongoengine import NotUniqueError
 from match_tracks import field_service, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import (actor_denial, advertised_code,
+                                       effective_join_policy,
                                        generate_unique_team_code, log_audit)
 from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
                                  DeviceSchema, DeviceSecret, DeviceTeamMembership,
-                                 Entitlement, IdempotencyRecord, JoinRequest,
+                                 Entitlement, IdempotencyRecord, JoinDecline,
+                                 JoinRequest,
                                  LiveStatus, Match, MatchComment, MatchEvent,
                                  Player, SeedRequest, Team, TeamLineup, TeamNext)
 from match_tracks.rate_limit import rate_limited
@@ -99,10 +101,15 @@ def create_team():
     if limit_denial:
         return limit_denial
 
+    join_policy = json_data.get('join_policy', 'approval')
+    if join_policy not in ('approval', 'open'):
+        return jsonify({'reason': 'invalid_join_policy'}), 400
+
     # Actor is the authenticated acting device.
     team = Team(code=generate_unique_team_code(),
                 name=json_data.get('name'),
                 requires_consent=bool(json_data.get('requires_consent', False)),
+                join_policy=join_policy,
                 owner_device_id=effective_device_id(),
                 archived=False)
     team.save()
@@ -138,6 +145,7 @@ def _team_json(team):
         'code': team.code,
         'name': team.name,
         'requires_consent': bool(team.requires_consent),
+        'join_policy': effective_join_policy(team),
     }
 
 
@@ -185,6 +193,7 @@ def delete_device_data(device_id):
     LiveStatus.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
+    JoinDecline.objects(device_id=normalized_device_id).delete()
     MatchEvent.objects(device_id=normalized_device_id).delete()
     SeedRequest.objects(device_id=normalized_device_id).delete()
     DeviceSecret.objects(device_id=normalized_device_id).delete()
@@ -296,6 +305,17 @@ def export_device_data(identifier):
                'created_at': _json_safe(block.created_at)}
               for block in DeviceBlock.objects(blocker_device_id=device_id).order_by('created_at')]
 
+    def _team_code_for_export(team_code):
+        team = Team.objects(code=team_code).first()
+        return advertised_code(team) if team else team_code
+
+    join_requests = [{'team_code': _team_code_for_export(request_row.team_code),
+                      'requested_at': _json_safe(request_row.requested_at)}
+                     for request_row in JoinRequest.objects(device_id=device_id)]
+    join_declines = [{'team_code': _team_code_for_export(decline.team_code),
+                      'declined_at': _json_safe(decline.declined_at)}
+                     for decline in JoinDecline.objects(device_id=device_id)]
+
     return jsonify({
         'device_id': device_id,
         'exported_at': _json_safe(datetime.utcnow()),
@@ -311,6 +331,8 @@ def export_device_data(identifier):
         'reports': [_document_json(report)
                     for report in ContentReport.objects(reporter_device_id=device_id).order_by('created_at')],
         'blocks': blocks,
+        'join_requests': join_requests,
+        'join_declines': join_declines,
         'entitlements': [_entitlement_export(entitlement)
                          for entitlement in Entitlement.objects(device_id=device_id)],
     })

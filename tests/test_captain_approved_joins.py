@@ -1,0 +1,384 @@
+"""Captain-approved joins (docs/CAPTAIN_APPROVED_JOINS.md).
+
+New teams default to ``approval``; legacy rows with no ``join_policy`` stay
+``open``; ``requires_consent`` always forces approval. A pending device holds no
+membership, so it sees no team data and is invisible to members.
+"""
+
+from datetime import datetime, timedelta
+
+from match_tracks.models import (AuditLog, DeviceTeamMembership, JoinDecline,
+                                 JoinRequest, Team)
+from tests.helpers import create_team, new_uuid
+
+
+def _headers(device_id=None):
+    device_id = device_id or new_uuid()
+    return device_id, {'X-Device-ID': device_id}
+
+
+def _join(client, device_id, headers, team_code):
+    return client.post(f'/devices/{device_id}/teams',
+                       json={'team_code': team_code}, headers=headers)
+
+
+def _approval_team(client):
+    """(code, captain_id, captain_headers) for an approval team with its captain joined."""
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='approval')
+    assert _join(client, captain_id, captain, code).status_code == 201
+    return code, captain_id, captain
+
+
+def _request_join(client, code):
+    """A new device requests to join; returns (device_id, headers, response)."""
+    device_id, headers = _headers()
+    return device_id, headers, _join(client, device_id, headers, code)
+
+
+def _pending_member_id(device_id, code):
+    return JoinRequest.objects(device_id=device_id, team_code=code).first().member_id
+
+
+def _decide(client, code, member_id, headers, accept):
+    return client.post(f'/teams/{code}/requests/{member_id}',
+                       json={'accept': accept}, headers=headers)
+
+
+def _audit_actions(code):
+    return [row.action for row in AuditLog.objects(team_code=code)]
+
+
+# --- policy defaults -------------------------------------------------------
+
+def test_new_team_defaults_to_approval(client):
+    _, headers = _headers()
+    response = client.post('/teams', json={'name': 'Default'}, headers=headers)
+    assert response.status_code == 201
+    assert response.get_json()['team']['join_policy'] == 'approval'
+    assert Team.objects(code=response.get_json()['team']['code']).first().join_policy == 'approval'
+
+
+def test_new_team_can_opt_in_to_open(client):
+    _, headers = _headers()
+    response = client.post('/teams', json={'join_policy': 'open'}, headers=headers)
+    assert response.status_code == 201
+    assert response.get_json()['team']['join_policy'] == 'open'
+
+
+def test_create_team_rejects_invalid_join_policy(client):
+    _, headers = _headers()
+    response = client.post('/teams', json={'join_policy': 'whatever'}, headers=headers)
+    assert response.status_code == 400
+    assert response.get_json() == {'reason': 'invalid_join_policy'}
+
+
+def test_open_team_admits_second_device_immediately(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='open')
+    assert _join(client, captain_id, captain, code).status_code == 201
+    _, _, response = _request_join(client, code)
+    assert response.status_code == 201
+
+
+def test_legacy_team_without_join_policy_is_open(client):
+    Team(code='legacy-open-team').save()
+    assert Team.objects(code='legacy-open-team').first().join_policy is None
+    first_id, first = _headers()
+    assert _join(client, first_id, first, 'legacy-open-team').status_code == 201
+    _, _, response = _request_join(client, 'legacy-open-team')
+    assert response.status_code == 201
+    body = client.get('/teams/legacy-open-team', headers=first).get_json()
+    assert body['join_policy'] == 'open'
+
+
+def test_requires_consent_forces_approval_even_when_open(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='open', requires_consent=True)
+    assert _join(client, captain_id, captain, code).status_code == 201
+    _, _, response = _request_join(client, code)
+    assert response.status_code == 202
+    assert client.get(f'/teams/{code}', headers=captain).get_json()['join_policy'] == 'approval'
+
+
+# --- join flow -------------------------------------------------------------
+
+def test_first_joiner_becomes_captain_immediately(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='approval')
+    response = _join(client, captain_id, captain, code)
+    assert response.status_code == 201
+    membership = DeviceTeamMembership.objects(device_id=captain_id, team_code=code).first()
+    assert membership.role == 'captain'
+
+
+def test_second_joiner_is_pending_with_202(client):
+    code, _, _ = _approval_team(client)
+    device_id, _, response = _request_join(client, code)
+    assert response.status_code == 202
+    assert response.get_json() == {'pending': True, 'team_code': code}
+    assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
+    assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
+
+
+def test_repeated_join_keeps_one_request(client):
+    code, _, _ = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    assert _join(client, device_id, headers, code).status_code == 202
+    assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
+
+
+def test_pending_device_sees_no_team_data(client):
+    code, _, _ = _approval_team(client)
+    _, pending, _ = _request_join(client, code)
+    for path in ('', '/stats', '/live', '/events', '/formation', '/matches',
+                 '/lineup', '/next'):
+        response = client.get(f'/teams/{code}{path}', headers=pending)
+        assert response.status_code == 403, path
+        assert response.get_json() == {'reason': 'not_a_member'}, path
+
+
+def test_pending_device_invisible_to_members(client):
+    code, _, captain = _approval_team(client)
+    pending_id, _, _ = _request_join(client, code)
+    pending_member_id = _pending_member_id(pending_id, code)
+
+    members = client.get(f'/teams/{code}', headers=captain).get_json()['members']
+    assert len(members) == 1
+    assert pending_member_id not in {member['member_id'] for member in members}
+    stats = client.get(f'/teams/{code}/stats', headers=captain).get_json()
+    assert pending_id not in str(stats) and pending_member_id not in str(stats)
+    for path in ('/live', '/events'):
+        body = client.get(f'/teams/{code}{path}', headers=captain)
+        assert body.status_code == 200
+        assert pending_id not in body.get_data(as_text=True)
+        assert pending_member_id not in body.get_data(as_text=True)
+
+
+# --- captain decisions -----------------------------------------------------
+
+def test_captain_lists_and_accepts_request(client):
+    code, _, captain = _approval_team(client)
+    device_id, pending, _ = _request_join(client, code)
+
+    requests_list = client.get(f'/teams/{code}/requests', headers=captain).get_json()['requests']
+    assert len(requests_list) == 1
+    member_id = requests_list[0]['member_id']
+
+    assert _decide(client, code, member_id, captain, True).status_code == 204
+    membership = DeviceTeamMembership.objects(device_id=device_id, team_code=code).first()
+    assert membership.role == 'player' and membership.member_id == member_id
+    assert JoinRequest.objects(team_code=code).count() == 0
+    assert 'join_request_accepted' in _audit_actions(code)
+    assert client.get(f'/teams/{code}', headers=pending).status_code == 200
+
+
+def test_decline_records_cooldown_and_blocks_rerequest(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    member_id = _pending_member_id(device_id, code)
+
+    assert _decide(client, code, member_id, captain, False).status_code == 204
+    assert JoinRequest.objects(team_code=code).count() == 0
+    assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
+    assert JoinDecline.objects(device_id=device_id, team_code=code).count() == 1
+    assert 'join_request_declined' in _audit_actions(code)
+
+    response = _join(client, device_id, headers, code)
+    assert response.status_code == 429
+    body = response.get_json()
+    assert body['reason'] == 'join_declined_recently'
+    assert 0 < body['retry_after'] <= 7 * 24 * 3600
+    assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 0
+
+
+def test_decline_cooldown_expires_after_seven_days(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    _decide(client, code, _pending_member_id(device_id, code), captain, False)
+
+    JoinDecline.objects(device_id=device_id, team_code=code).update(
+        set__declined_at=datetime.utcnow() - timedelta(days=7, seconds=1))
+    response = _join(client, device_id, headers, code)
+    assert response.status_code == 202
+    assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
+
+
+def test_second_decline_updates_single_decline_row(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    _decide(client, code, _pending_member_id(device_id, code), captain, False)
+    JoinDecline.objects(device_id=device_id).update(
+        set__declined_at=datetime.utcnow() - timedelta(days=8))
+    _join(client, device_id, headers, code)
+    _decide(client, code, _pending_member_id(device_id, code), captain, False)
+    assert JoinDecline.objects(device_id=device_id, team_code=code).count() == 1
+    assert _join(client, device_id, headers, code).status_code == 429
+
+
+def test_request_older_than_14_days_is_ignored_and_replaceable(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    old_member_id = _pending_member_id(device_id, code)
+    JoinRequest.objects(member_id=old_member_id).update(
+        set__requested_at=datetime.utcnow() - timedelta(days=14, seconds=1))
+
+    assert client.get(f'/teams/{code}/requests', headers=captain).get_json()['requests'] == []
+    assert _decide(client, code, old_member_id, captain, True).status_code == 404
+    assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
+    devices_teams = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert devices_teams == []
+
+    assert _join(client, device_id, headers, code).status_code == 202
+    new_member_id = _pending_member_id(device_id, code)
+    assert new_member_id != old_member_id
+    assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
+
+
+def test_unknown_request_decision_is_404(client):
+    code, _, captain = _approval_team(client)
+    assert _decide(client, code, 'no-such-request', captain, True).status_code == 404
+
+
+def test_coach_cannot_list_or_decide_requests(client):
+    code, _, captain = _approval_team(client)
+    coach_id, coach = _headers()
+    DeviceTeamMembership(device_id=coach_id, team_code=code, member_id=new_uuid(),
+                         role='coach').save()
+    device_id, _, _ = _request_join(client, code)
+    member_id = _pending_member_id(device_id, code)
+
+    assert client.get(f'/teams/{code}/requests', headers=coach).status_code == 403
+    response = _decide(client, code, member_id, coach, True)
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'not_captain'}
+    assert JoinRequest.objects(team_code=code).count() == 1
+
+
+# --- policy switch ---------------------------------------------------------
+
+def test_captain_switches_policy_with_audit_and_does_not_admit_pending(client):
+    code, _, captain = _approval_team(client)
+    device_id, _, _ = _request_join(client, code)
+
+    response = client.put(f'/teams/{code}/join-policy', json={'join_policy': 'open'},
+                          headers=captain)
+    assert response.status_code == 200
+    assert response.get_json() == {'code': code, 'join_policy': 'open'}
+    assert 'join_policy_changed' in _audit_actions(code)
+    assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
+    assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
+
+    _, _, new_joiner = _request_join(client, code)
+    assert new_joiner.status_code == 201  # open now
+
+
+def test_policy_switch_back_to_approval(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='open')
+    _join(client, captain_id, captain, code)
+    response = client.put(f'/teams/{code}/join-policy', json={'join_policy': 'approval'},
+                          headers=captain)
+    assert response.get_json()['join_policy'] == 'approval'
+    assert _request_join(client, code)[2].status_code == 202
+
+
+def test_policy_switch_rejects_invalid_value_and_non_captains(client):
+    code, _, captain = _approval_team(client)
+    assert client.put(f'/teams/{code}/join-policy', json={'join_policy': 'x'},
+                      headers=captain).status_code == 400
+    assert client.put(f'/teams/{code}/join-policy', json={},
+                      headers=captain).get_json() == {'reason': 'invalid_join_policy'}
+
+    player_id, player = _headers()
+    DeviceTeamMembership(device_id=player_id, team_code=code, member_id=new_uuid(),
+                         role='player').save()
+    denied = client.put(f'/teams/{code}/join-policy', json={'join_policy': 'open'},
+                        headers=player)
+    assert denied.status_code == 403
+    assert denied.get_json() == {'reason': 'not_captain'}
+
+    _, outsider = _headers()
+    denied = client.put(f'/teams/{code}/join-policy', json={'join_policy': 'open'},
+                        headers=outsider)
+    assert denied.status_code == 403
+    assert denied.get_json() == {'reason': 'not_a_member'}
+    assert Team.objects(code=code).first().join_policy == 'approval'
+
+
+# --- rotation --------------------------------------------------------------
+
+def test_rotation_clears_pending_requests_with_audit(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    _request_join(client, code)
+    assert JoinRequest.objects(team_code=code).count() == 2
+
+    assert client.post(f'/teams/{code}/code', headers=captain).status_code == 200
+    assert JoinRequest.objects(team_code=code).count() == 0
+    rows = AuditLog.objects(team_code=code, action='join_requests_cleared_on_rotation')
+    assert rows.count() == 1 and rows.first().detail == '2'
+
+    # The requester can re-request with the new code.
+    new_code = Team.objects(code=code).first().current_code
+    assert _join(client, device_id, headers, new_code).status_code == 202
+
+
+def test_rotation_without_pending_requests_writes_no_clear_audit(client):
+    code, _, captain = _approval_team(client)
+    client.post(f'/teams/{code}/code', headers=captain)
+    assert 'join_requests_cleared_on_rotation' not in _audit_actions(code)
+
+
+# --- device teams list -----------------------------------------------------
+
+def test_device_teams_list_shows_pending_and_active(client):
+    code, captain_id, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+
+    pending_entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert set(pending_entry) == {'team_code', 'status', 'requested_at'}
+    assert pending_entry['status'] == 'pending'
+    assert pending_entry['team_code'] == code
+
+    active_entry, = client.get(f'/devices/{captain_id}/teams', headers=captain).get_json()['teams']
+    assert active_entry['status'] == 'active'
+    assert {'team_code', 'team_name', 'archived', 'joined_at'} <= set(active_entry)
+
+    _decide(client, code, _pending_member_id(device_id, code), captain, True)
+    entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert entry['status'] == 'active'
+
+
+def test_device_teams_list_advertises_current_code_for_pending(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    # Rotation clears the request; a request made on the new code lists that code.
+    client.post(f'/teams/{code}/code', headers=captain)
+    new_code = Team.objects(code=code).first().current_code
+    _join(client, device_id, headers, new_code)
+    entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert entry['team_code'] == new_code
+
+
+# --- cascade ---------------------------------------------------------------
+
+def test_device_deletion_removes_requests_and_declines(client):
+    code, _, captain = _approval_team(client)
+    declined_id, declined_headers, _ = _request_join(client, code)
+    _decide(client, code, _pending_member_id(declined_id, code), captain, False)
+    pending_id, pending_headers, _ = _request_join(client, code)
+
+    assert client.delete(f'/devices/{declined_id}', headers=declined_headers).status_code == 202
+    assert JoinDecline.objects(device_id=declined_id).count() == 0
+    assert client.delete(f'/devices/{pending_id}', headers=pending_headers).status_code == 202
+    assert JoinRequest.objects(device_id=pending_id).count() == 0
+
+
+def test_export_includes_own_pending_requests(client):
+    code, _, _ = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    body = client.get(f'/devices/{device_id}/export', headers=headers).get_json()
+    assert [row['team_code'] for row in body['join_requests']] == [code]
+    assert body['join_declines'] == []
+    assert 'device_id' not in body['join_requests'][0]

@@ -116,6 +116,23 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 - **Content reports:** operators triage with `GET /reports?status=open` and
   `POST /reports/<id>/review` using an `API_TOKENS` key.
 
+### 1d. Subscriptions and App Store Server Notifications
+- **App Store Connect → App Information → App Store Server Notifications:** set
+  the Production and Sandbox URLs to
+  `https://<backend host>/appstore/notifications`, Version 2. This needs TLS
+  on the backend host first.
+- The notification JWS chains to the same Apple root as receipts
+  (`ENTITLEMENT_APPLE_ROOT_CERTS_PATH`). Without it the endpoint answers 503 and
+  Apple retries.
+- `ENTITLEMENTS_ENFORCED` defaults to on. Team features (live, formation,
+  events, comments and notes, per-match coach stats) need an attached Team
+  subscription.
+- `RATE_LIMIT_APPSTORE_PER_MINUTE` (default 600 per IP) for the notifications endpoint.
+- **One-time migration:** run `scripts/migrate_entitlements_v4.py` against prod
+  Mongo once after deploy. It drops the old (device_id, product_id) unique index
+  and backfills `kind`/`status`. Until it runs, legacy rows still read as active.
+- New teams require captain approval by default; existing teams stay open.
+
 ## 2. Re-lock the Pipfile
 This branch adds `cryptography` and `cbor2` to the `Pipfile` but **not** `Pipfile.lock`. The
 dokku Python buildpack runs `pipenv install --deploy`, which fails if the lock is
