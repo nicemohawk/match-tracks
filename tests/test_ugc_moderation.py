@@ -191,6 +191,39 @@ def test_unblock_restores_content(client, team, headers):
     assert again.status_code == 404
 
 
+def test_concurrent_duplicate_block_returns_the_existing_block(client, team, headers,
+                                                                monkeypatch):
+    DeviceBlock.ensure_indexes()
+    original_save = DeviceBlock.save
+
+    def save_after_a_concurrent_duplicate(self, *args, **kwargs):
+        monkeypatch.setattr(DeviceBlock, 'save', original_save)
+        DeviceBlock(blocker_device_id=DEVICE_A, blocked_member_id=MEMBER_B,
+                    blocked_device_id=DEVICE_B, team_code=TEAM).save()
+        return original_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(DeviceBlock, 'save', save_after_a_concurrent_duplicate)
+    response = block(client, headers['a'], MEMBER_B)
+    assert response.status_code == 200
+    assert response.get_json()['member_id'] == MEMBER_B
+    assert DeviceBlock.objects.count() == 1
+
+
+def test_unblock_lifts_a_block_made_via_another_team(client, team, headers, membership):
+    membership(DEVICE_A, 'OTHER-TEAM')
+    membership(DEVICE_B, 'OTHER-TEAM')
+    DeviceTeamMembership.objects(device_id=DEVICE_B, team_code='OTHER-TEAM').update(
+        set__member_id='member-b-other')
+    add_comment('from-b')
+    assert block(client, headers['a'], MEMBER_B).status_code == 201
+    assert block(client, headers['a'], 'member-b-other').status_code == 201
+
+    response = client.delete(f'/devices/{DEVICE_A}/blocks/{MEMBER_B}', headers=headers['a'])
+    assert response.status_code == 204
+    assert DeviceBlock.objects(blocker_device_id=DEVICE_A).count() == 0
+    assert comment_ids(client, headers['a']) == ['from-b']
+
+
 def test_self_block_is_400(client, team, headers):
     assert block(client, headers['a'], MEMBER_A).status_code == 400
 

@@ -6,6 +6,7 @@ return teammates' content call ``blocked_device_ids`` to omit it for the blocker
 """
 
 from flask import Blueprint, jsonify, request
+from mongoengine import NotUniqueError
 
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import actor_denial, active_membership, advertised_code
@@ -73,11 +74,17 @@ def create_block(identifier):
                         blocked_member_id=member_id,
                         blocked_device_id=membership.device_id,
                         team_code=membership.team_code)
-    block.save()
+    try:
+        block.save()
+    except NotUniqueError:  # a concurrent duplicate request won the insert
+        block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
+                                    blocked_member_id=member_id).first()
+        return jsonify(_block_json(block, blocker_device_id)), 200
     return jsonify(_block_json(block, blocker_device_id)), 201
 
 
-# UNBLOCK
+# UNBLOCK: lifts every block of that person's device, since the content filter
+# is by device and the same person may have been blocked via another team.
 @blocks_blueprint.route('/devices/<identifier>/blocks/<member_id>', methods=['DELETE'])
 @device_auth_required
 @rate_limited('write')
@@ -86,11 +93,13 @@ def delete_block(identifier, member_id):
     if denial:
         return denial
 
-    block = DeviceBlock.objects(blocker_device_id=str(identifier).lower(),
+    blocker_device_id = str(identifier).lower()
+    block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                 blocked_member_id=member_id).first()
     if block is None:
         return jsonify({'reason': 'block_not_found'}), 404
-    block.delete()
+    DeviceBlock.objects(blocker_device_id=blocker_device_id,
+                        blocked_device_id=block.blocked_device_id).delete()
     return '', 204
 
 
