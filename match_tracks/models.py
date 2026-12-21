@@ -364,8 +364,13 @@ class DeviceSecret(db.Document):
     secret_hash = db.StringField(required=True)
     created_at = db.DateTimeField(default=datetime.utcnow)
     # App Attest binding (match_tracks/attest.py). PEM of the attested key.
-    attest_key_id = db.StringField(null=True)
+    # Sparse-unique: one attested key can back only one device id.
+    attest_key_id = db.StringField(unique=True, sparse=True)
     attest_public_key = db.StringField(null=True)
+    # From the verified attestation: AAGUID environment, authData extensions.
+    attest_environment = db.StringField(null=True)  # 'production' | 'development'
+    attest_validation_category = db.IntField(null=True)
+    attest_bundle_version = db.StringField(null=True)
     sign_count = db.IntField(default=0)
     rotated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
