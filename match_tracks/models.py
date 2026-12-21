@@ -366,6 +366,28 @@ class JoinRequest(db.Document):
     requested_at = db.DateTimeField(default=datetime.utcnow)
 
 
+class ContentReport(db.Document):
+    """A user report of objectionable content (App Review guideline 1.2).
+
+    ``target_type`` names what is reported (match event, coach annotation, team
+    name, team member, other); ``target_id`` identifies it when applicable. An
+    operator reviews reports via the admin routes.
+    """
+    meta = {'collection': 'content_reports',
+            'indexes': ['status', 'team_code']}
+    report_id = db.StringField(primary_key=True)
+    reporter_device_id = db.StringField(required=True)
+    team_code = db.StringField(null=True)
+    target_type = db.StringField(required=True)
+    target_id = db.StringField(null=True)
+    reason = db.StringField(required=True)
+    note = db.StringField(null=True)
+    status = db.StringField(default='open')
+    created_at = db.DateTimeField(default=datetime.utcnow)
+    reviewed_at = db.DateTimeField(null=True)
+    reviewed_by = db.StringField(null=True)
+
+
 class AuditLog(db.Document):
     """Role changes and member removals (V3 §3/§7): who, whom, action, when.
 
