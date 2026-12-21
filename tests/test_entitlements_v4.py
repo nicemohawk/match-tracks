@@ -643,26 +643,36 @@ def test_bad_signature_is_rejected_and_good_one_accepted(client, app, tmp_path):
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
     from cryptography.x509.oid import NameOID
 
-    def make_certificate(subject_name, signing_key, public_key, issuer_name, is_ca):
-        return (x509.CertificateBuilder()
+    def make_certificate(subject_name, signing_key, public_key, issuer_name, is_ca,
+                         marker_oid=None):
+        builder = (x509.CertificateBuilder()
                 .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject_name)]))
                 .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_name)]))
                 .public_key(public_key).serial_number(x509.random_serial_number())
                 .not_valid_before(datetime.utcnow() - timedelta(days=1))
                 .not_valid_after(datetime.utcnow() + timedelta(days=30))
-                .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
-                .sign(signing_key, hashes.SHA256()))
+                .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True))
+        if marker_oid:
+            builder = builder.add_extension(
+                x509.UnrecognizedExtension(x509.ObjectIdentifier(marker_oid), b'\x05\x00'),
+                critical=False)
+        return builder.sign(signing_key, hashes.SHA256())
 
     root_key = ec.generate_private_key(ec.SECP256R1())
+    intermediate_key = ec.generate_private_key(ec.SECP256R1())
     leaf_key = ec.generate_private_key(ec.SECP256R1())
     root = make_certificate('Test Root', root_key, root_key.public_key(), 'Test Root', True)
-    leaf = make_certificate('Test Leaf', root_key, leaf_key.public_key(), 'Test Root', False)
+    intermediate = make_certificate('Test Intermediate', root_key, intermediate_key.public_key(),
+                                    'Test Root', True, '1.2.840.113635.100.6.2.1')
+    leaf = make_certificate('Test Leaf', intermediate_key, leaf_key.public_key(),
+                            'Test Intermediate', False, '1.2.840.113635.100.6.11.1')
     roots_path = tmp_path / 'root.pem'
     roots_path.write_bytes(root.public_bytes(serialization.Encoding.PEM))
 
     def sign(payload):
         header = _b64url(json.dumps({'alg': 'ES256', 'x5c': [
             base64.b64encode(leaf.public_bytes(serialization.Encoding.DER)).decode(),
+            base64.b64encode(intermediate.public_bytes(serialization.Encoding.DER)).decode(),
             base64.b64encode(root.public_bytes(serialization.Encoding.DER)).decode()]}).encode())
         body = _b64url(json.dumps(payload).encode())
         r, s = decode_dss_signature(leaf_key.sign(f'{header}.{body}'.encode(),

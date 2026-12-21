@@ -64,6 +64,10 @@ STATUS_REVOKED = 'revoked'
 
 LEGACY_REFERENCE_PREFIX = 'legacy-'
 
+# Apple's marker extensions on StoreKit/App Store signing certificates.
+APPLE_STOREKIT_LEAF_OID = '1.2.840.113635.100.6.11.1'
+APPLE_STOREKIT_INTERMEDIATE_OID = '1.2.840.113635.100.6.2.1'
+
 
 def product_kinds():
     """The effective product id -> kind (``plus``|``team``) map."""
@@ -251,6 +255,7 @@ def _verify_jws_signature(header, header_segment, payload_segment,
     except Exception as parse_error:
         raise InvalidReceipt(f'malformed x5c chain: {parse_error}')
 
+    _require_app_store_chain_shape(chain)
     for certificate in chain:
         _require_certificate_currently_valid(certificate)
 
@@ -289,6 +294,42 @@ def _verify_jws_signature(header, header_segment, payload_segment,
         raise
     except Exception as verification_error:
         raise InvalidReceipt(f'signature verification failed: {verification_error}')
+
+
+def _require_app_store_chain_shape(chain):
+    """Raise InvalidReceipt unless `chain` is Apple's StoreKit signing chain.
+
+    Exactly leaf + intermediate (+ the root itself); the leaf carries Apple's
+    "App Store Receipt Signing" marker OID and is not a CA; the intermediate
+    carries the "WWDR intermediate for App Store" marker OID and is a CA. Any
+    other developer certificate that chains to Apple's root (Apple Pay, etc.)
+    lacks these and must not be able to sign receipts.
+    """
+    from cryptography import x509
+
+    if len(chain) not in (2, 3):
+        raise InvalidReceipt('x5c chain must be leaf + intermediate (+ root)')
+    leaf_certificate, intermediate_certificate = chain[0], chain[1]
+
+    def has_extension(certificate, dotted_oid):
+        try:
+            certificate.extensions.get_extension_for_oid(x509.ObjectIdentifier(dotted_oid))
+            return True
+        except x509.ExtensionNotFound:
+            return False
+
+    if not has_extension(leaf_certificate, APPLE_STOREKIT_LEAF_OID):
+        raise InvalidReceipt('leaf certificate lacks the App Store signing marker')
+    if not has_extension(intermediate_certificate, APPLE_STOREKIT_INTERMEDIATE_OID):
+        raise InvalidReceipt('intermediate certificate lacks the App Store marker')
+    try:
+        leaf_is_authority = leaf_certificate.extensions.get_extension_for_class(
+            x509.BasicConstraints).value.ca
+    except x509.ExtensionNotFound:
+        leaf_is_authority = False
+    if leaf_is_authority:
+        raise InvalidReceipt('leaf certificate must not be a CA')
+    _require_certificate_authority(intermediate_certificate)
 
 
 def _require_certificate_currently_valid(certificate):
