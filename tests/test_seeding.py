@@ -103,6 +103,29 @@ def test_seed_request_missing_lat_is_bad_request(client, device_key):
     assert response.get_json()['reason'] == 'lat_lon_required'
 
 
+@pytest.mark.parametrize('radius_m', ['wide', [1000], {'$gt': 1}, -5, float('nan')])
+def test_seed_request_invalid_radius_is_bad_request(client, device_key, radius_m):
+    headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
+    response = client.post('/fields/seed-request', headers=headers,
+                           json={'lat': 40.0, 'lon': -74.0, 'radius_m': radius_m})
+    assert response.status_code == 400
+    assert response.get_json() == {'reason': 'invalid_radius'}
+    assert SeedRequest.objects.count() == 0
+
+
+def test_seed_request_radius_is_capped(app, client, device_key):
+    headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
+    assert app.config['SEED_REQUEST_MAX_RADIUS_M'] == 5000
+    too_wide = client.post('/fields/seed-request', headers=headers,
+                           json={'lat': 40.0, 'lon': -74.0, 'radius_m': 5000.1})
+    assert too_wide.status_code == 400
+    assert too_wide.get_json() == {'reason': 'radius_too_large', 'max_radius_m': 5000}
+    at_cap = client.post('/fields/seed-request', headers=headers,
+                         json={'lat': 40.0, 'lon': -74.0, 'radius_m': 5000})
+    assert at_cap.status_code == 202
+    assert SeedRequest.objects.get().radius_m == 5000.0
+
+
 def test_seed_request_stale_request_older_than_24h_is_accepted(app, client, device_key):
     headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
     first = client.post('/fields/seed-request', json={'lat': 40.0, 'lon': -74.0},

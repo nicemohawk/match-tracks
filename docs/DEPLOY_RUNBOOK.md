@@ -262,6 +262,7 @@ rollout window in prod.
 | `MAX_FIELDS_PER_UPLOAD` | `200` | default — fields in one `POST /devices/<id>/fields/`; more is `400 too_many_fields` |
 | `MAX_MATCHES_PER_DEVICE` | `20000` | default — stored matches per device; new sessions past it are listed in `rejected_sessions` as `device_match_limit` |
 | `LEGACY_LIST_PAGE_SIZE` | `200` | default — default and maximum page of the legacy `GET /devices/<id>/sessions/` and `/fields/` |
+| `SEED_REQUEST_MAX_RADIUS_M` | `5000` | default — largest `radius_m` for `POST /fields/seed-request`; more is `400 radius_too_large` |
 | `RATE_LIMIT_MAX_BUCKETS` | `50000` | default |
 | `RATE_LIMIT_BOOTSTRAP_PER_MINUTE` | `20` | default — unauthenticated bootstrap (`GET /devices/challenge`, `POST /devices/<id>/secret`), per client IP |
 | `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `30` | default — wrong device secrets / operator keys, per client IP (see below) |

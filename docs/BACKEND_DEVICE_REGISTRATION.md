@@ -49,6 +49,12 @@ A list, object or number where a route expects a string is refused with 400:
 (`POST /matches/<uuid>/comments` `id`), `invalid_member_id`
 (`POST /teams/<code>/captain`), `invalid_name` (`PATCH /teams/<code>`).
 
+`POST /fields/seed-request` `radius_m` must be a positive number (a numeric
+string is still accepted) no larger than the server cap (5000 m by default):
+otherwise `400 {"reason": "invalid_radius"}`, or
+`400 {"reason": "radius_too_large", "max_radius_m": 5000}`. Omitted or `0` still
+means the 1500 m default.
+
 ## Rotation and revocation
 - `POST /devices/<id>/secret/rotate` with the current, valid secret →
   `200 {secret}`; the old one stops working immediately. An attestation is not
