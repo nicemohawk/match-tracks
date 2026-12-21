@@ -4,7 +4,8 @@ Every response carries ``X-Request-ID`` (echoing a safe incoming one, else a
 fresh uuid4 hex) and one JSON line is logged per request on the
 ``match_tracks.request`` logger. Headers, bodies, query strings, API keys,
 secrets and client IPs are never logged; the path is logged as its route
-template (``/teams/<code>/stats``), so team join codes stay out of the logs.
+template (``/teams/<code>/stats``), so team join codes stay out of the logs
+and out of Sentry events.
 
 Optional dependency (NOT in the Pipfile): ``sentry-sdk[flask]``. Install it and
 set ``SENTRY_DSN`` to turn error reporting on; without a DSN nothing happens.
@@ -17,7 +18,7 @@ import sys
 import time
 import uuid
 
-from flask import g, request
+from flask import g, has_request_context, request
 
 from match_tracks.auth import effective_device_id
 
@@ -86,6 +87,11 @@ def _scrub_sentry_event(event, hint):
                                    if str(pair[0]).lower() not in SENSITIVE_HEADER_NAMES]
     for sensitive_key in ('cookies', 'data', 'query_string'):
         request_data.pop(sensitive_key, None)
+    # The concrete URL holds join codes and device ids: send the route template
+    # (as the request log does), or nothing outside a matched request.
+    request_data.pop('url', None)
+    if has_request_context() and request.url_rule is not None:
+        request_data['url'] = request.url_rule.rule
     return event
 
 

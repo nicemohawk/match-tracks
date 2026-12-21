@@ -165,4 +165,12 @@ def test_sentry_before_send_strips_sensitive_headers_body_and_query():
                          'url': 'https://example.invalid/x'}}
     cleaned = observability._scrub_sentry_event(event, {})
     assert cleaned['request']['headers'] == {'Accept': 'json'}
-    assert set(cleaned['request']) == {'headers', 'url'}
+    assert set(cleaned['request']) == {'headers'}
+
+
+def test_sentry_before_send_replaces_the_url_with_the_route_template(app):
+    """The concrete URL carries join codes and device ids (S16A-1)."""
+    with app.test_request_context('/teams/ABC234/stats'):
+        event = {'request': {'url': 'https://example.invalid/teams/ABC234/stats'}}
+        cleaned = observability._scrub_sentry_event(event, {})
+    assert cleaned['request']['url'] == '/teams/<code>/stats'
