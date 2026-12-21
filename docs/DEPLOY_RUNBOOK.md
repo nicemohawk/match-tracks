@@ -81,6 +81,7 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 - The Apple keys in 1a (`ATTEST_APP_ID`, both root cert paths, `APPLE_APP_ID_PREFIX`,
   `APP_STORE_URL`) are **required**: the app will not boot without them.
 - Generate `<NEW_STRONG_KEY>` with e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"`.
+  Prod refuses to boot if any `API_TOKENS` key is shorter than 32 characters.
 - `DEVICE_API_KEYS` is optional (defaults to `{}`); app auth uses `X-Device-Secret`.
 - `LEGACY_SHARED_API_KEYS` only for the rollout-window path above.
 

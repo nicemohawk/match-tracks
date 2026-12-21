@@ -1,8 +1,8 @@
 """Failed authentication is rate limited per client IP (the ``auth_failure`` bucket).
 
 Only a presented-but-wrong credential spends the bucket: a wrong device secret
-for an existing secret row, or a wrong operator key. Missing credentials, unknown
-or erased device ids and revoked devices do not. Credentials are checked first,
+for a device id (registered or not, so the answer reveals nothing), or a wrong
+operator key. Missing credentials and revoked devices do not. Credentials are checked first,
 so an empty bucket turns wrong credentials into 429 while valid ones proceed.
 The bucket is per IP, not per claimed identity (a claimed device id is
 attacker-supplied, so keying on it would let anyone lock a victim out).
@@ -50,13 +50,22 @@ def test_valid_device_on_an_exhausted_ip_is_not_refused(
     {},
     {'X-Device-ID': STANDARD_DEVICE_ID},
     {'X-Device-Secret': 'orphan'},
-    {'X-Device-ID': UNKNOWN_DEVICE_ID, 'X-Device-Secret': 'no-row'},
-), ids=('no_credentials', 'device_id_only', 'secret_without_device_id', 'unknown_device'))
+), ids=('no_credentials', 'device_id_only', 'secret_without_device_id'))
 def test_requests_without_a_wrong_credential_do_not_spend_the_bucket(
         tight_limit, bare_client, wrong_secret_headers, headers):
     for _ in range(10):
         assert bare_client.get(DEVICE_ROUTE, headers=headers).status_code in (401, 403)
     assert bare_client.get(DEVICE_ROUTE, headers=wrong_secret_headers).status_code == 403
+
+
+def test_unknown_device_answers_like_a_registered_one(tight_limit, bare_client, wrong_secret_headers):
+    # A secret for an unregistered device id spends the budget too, so once it
+    # is empty both get 429 and the answer can't reveal which ids registered.
+    unknown_headers = {'X-Device-ID': UNKNOWN_DEVICE_ID, 'X-Device-Secret': 'no-row'}
+    statuses = [bare_client.get(DEVICE_ROUTE, headers=unknown_headers).status_code
+                for _ in range(4)]
+    assert statuses == [403, 403, 403, 429]
+    assert bare_client.get(DEVICE_ROUTE, headers=wrong_secret_headers).status_code == 429
 
 
 def test_revoked_device_does_not_spend_the_bucket(

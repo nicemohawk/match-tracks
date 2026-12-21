@@ -9,6 +9,7 @@ app = Flask(__name__,  instance_relative_config=True)
 app.url_map.strict_slashes = False
 
 env = os.environ.get('ENV')
+MINIMUM_OPERATOR_KEY_LENGTH = 32
 
 if env == "prod":
     print("Loading production config")
@@ -36,6 +37,12 @@ if env == "prod":
     if missing_settings:
         raise RuntimeError(
             "ENV=prod requires " + ", ".join(missing_settings) + "; refusing to start")
+    # Operator keys are guessed only at the routes' normal rate limit, so they
+    # must be long random strings (e.g. `openssl rand -hex 32`).
+    if any(len(str(key)) < MINIMUM_OPERATOR_KEY_LENGTH for key in app.config['API_TOKENS']):
+        raise RuntimeError(
+            f"ENV=prod requires every API_TOKENS key to be at least "
+            f"{MINIMUM_OPERATOR_KEY_LENGTH} characters; refusing to start")
 
 if env == "prod":
     missing_apple_settings = [name for name in (

@@ -47,7 +47,7 @@ def prod_environment(tmp_path):
     attest_root.write_bytes(_self_signed_certificate_pem())
     entitlement_root.write_bytes(_self_signed_certificate_pem())
     return {
-        'ENV': 'prod', 'API_TOKENS': '{"k": "ops"}', 'MONGO_URL': 'mongodb://localhost/x',
+        'ENV': 'prod', 'API_TOKENS': '{"%s": "ops"}' % ('k' * 32), 'MONGO_URL': 'mongodb://localhost/x',
         'ATTEST_APP_ID': 'ABCDE12345.com.example.app',
         'ATTEST_APPLE_ROOT_CERTS_PATH': str(attest_root),
         'ENTITLEMENT_APPLE_ROOT_CERTS_PATH': str(entitlement_root),
@@ -71,6 +71,13 @@ def test_prod_config_reads_the_values_from_the_environment(prod_environment):
     assert result.stdout.strip().endswith(
         f'{prod_environment["ENTITLEMENT_APPLE_ROOT_CERTS_PATH"]} ABCDE12345 '
         'https://apps.apple.com/app/matchtracker/id1234567890')
+
+
+def test_prod_refuses_to_boot_with_a_short_operator_key(prod_environment):
+    prod_environment['API_TOKENS'] = '{"%s": "ops"}' % ('k' * 31)
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'RuntimeError' in result.stderr and 'at least 32 characters' in result.stderr
 
 
 @pytest.mark.parametrize('missing', PROD_REQUIRED)
