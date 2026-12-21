@@ -138,7 +138,8 @@ config `RATE_LIMIT_LIVE_PER_MINUTE`), `'comment'` (default 10/min,
   remove device, decrement observation_count (floor 1), recompute confidence, KEEP geometry;
   tombstone comments (author_tombstoned=True, author_name="[deleted]"); delete LiveStatus,
   DeviceTeamMembership rows, Player row, legacy Device document (embedded sessions/fields go
-  with it), Entitlements. Respond 202 `{"deletion_id": <uuid4>}`; log at warning level.
+  with it), Entitlements. Respond 202 `{"deletion_id": <uuid4>, "deleted_team_events": <int>}`
+  (S01-3: count of the device's MatchEvents on team timelines); log at warning level.
   Retention: backups purge within 30 days (documented, not enforced in code). Never rate-limit.
 - Team creation (existing sessions ingest) accepts optional `team_requires_consent` bool? NO —
   requires_consent is set only when a Team row is explicitly created via

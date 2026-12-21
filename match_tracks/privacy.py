@@ -227,6 +227,10 @@ def delete_device_data(device_id):
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
     JoinDecline.objects(device_id=normalized_device_id).delete()
+    # Events on a team timeline are counted so the app can state how many
+    # shared-timeline entries the erasure removed.
+    deleted_team_events = MatchEvent.objects(
+        device_id=normalized_device_id, team_code__nin=[None, '']).delete()
     MatchEvent.objects(device_id=normalized_device_id).delete()
     SeedRequest.objects(device_id=normalized_device_id).delete()
     DeviceSecret.objects(device_id=normalized_device_id).delete()
@@ -276,7 +280,8 @@ def delete_device_data(device_id):
         'device data deletion: device=%s deletion_id=%s (backups purge within 30 days)',
         normalized_device_id, deletion_id)
 
-    return jsonify({'deletion_id': deletion_id}), 202
+    return jsonify({'deletion_id': deletion_id,
+                    'deleted_team_events': deleted_team_events}), 202
 
 
 # --- data export (GDPR/CCPA access) -----------------------------------------
