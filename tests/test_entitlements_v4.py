@@ -1002,11 +1002,60 @@ def test_device_deletion_removes_plus_and_detaches_team_subscription(client):
 
     assert client.delete(f'/devices/{captain}', headers=headers_for(captain)).status_code == 202
     assert Entitlement.objects(device_id=captain).count() == 0
-    assert entitlement_for() is None and entitlement_for('plus-1') is None
+    assert Entitlement.objects(app_account_token=captain).count() == 0
+    for original in ('otid-1', 'plus-1'):  # Apple's state stays, unlinked (S28-2)
+        row = entitlement_for(original)
+        assert row.device_id is None and row.team_code is None
+        assert row.device_erased_at is not None
     assert not team_features_active(code)
     assert client.get(f'/teams/{code}/events', headers=headers_for(teammate)).status_code == 200
     assert client.get(f'/teams/{code}/live', headers=headers_for(teammate)).status_code == 402
     assert AuditLog.objects(action='team_subscription_detached', team_code=code).count() == 1
+
+
+def _notify_with_token(client, notification_type, token, **options):
+    payload = notification_payload(notification_type, **options)
+    payload['data']['signedTransactionInfo'] = transaction_jws(
+        options.get('original', 'otid-1'), expires=options.get('expires'),
+        signed=options.get('signed'), token=token)
+    return client.post('/appstore/notifications', json={'signedPayload': _jws(payload)})
+
+
+@pytest.mark.parametrize('claimed', [True, False], ids=['claimed', 'notification-only'])
+def test_notification_after_erasure_does_not_relink_the_erased_device(client, claimed):
+    device_id = new_uuid()
+    if claimed:
+        submit_receipt(client, device_id, product=PLUS_YEARLY)
+    else:
+        ensure_device_secret(device_id)
+        _notify_with_token(client, 'SUBSCRIBED', device_id)
+    assert entitlement_for().app_account_token == device_id
+
+    assert client.delete(f'/devices/{device_id}', headers=headers_for(device_id)).status_code == 202
+    response = _notify_with_token(client, 'DID_RENEW', device_id,
+                                  expires=NOW + timedelta(days=60),
+                                  signed=NOW + timedelta(minutes=1))
+    assert response.get_json()['status'] == 'applied'
+
+    row = entitlement_for()
+    assert row.device_id is None and row.app_account_token is None
+    assert row.expires_at > NOW + timedelta(days=59)  # Apple's state still applied
+    assert Entitlement.objects(app_account_token=device_id).count() == 0
+
+
+def test_receipt_after_erasure_does_not_store_the_erased_token(client):
+    device_id = new_uuid()
+    submit_receipt(client, device_id, product=PLUS_YEARLY)
+    assert client.delete(f'/devices/{device_id}', headers=headers_for(device_id)).status_code == 202
+    # Another device restoring the purchase is still bound by the token...
+    other = new_uuid()
+    assert submit_receipt(client, other, product=PLUS_YEARLY,
+                          token=device_id).status_code == 403
+    # ...and the token's own device restoring it links it again by choice,
+    # but the erased id is not written back as the binding token.
+    assert submit_receipt(client, device_id, product=PLUS_YEARLY,
+                          signed=NOW + timedelta(minutes=1)).status_code == 200
+    assert entitlement_for().app_account_token is None
 
 
 def test_export_includes_reworked_entitlements(client):

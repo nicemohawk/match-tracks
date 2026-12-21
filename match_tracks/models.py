@@ -170,6 +170,7 @@ class CommunityField(db.Document):
     contributing_device_ids = db.ListField(db.StringField())
     sport_id = db.StringField(null=True)  # V2 §4: None means soccer
     seeded = db.BooleanField(default=False)  # V2 §8: from satellite imagery, unconfirmed
+    seeded_origin = db.BooleanField(default=False)  # from imagery, confirmed or not
     created_at = db.DateTimeField(default=datetime.utcnow)
     merged_into = db.StringField(null=True)  # canonical uuid when this row is an alias stub
 
@@ -320,6 +321,9 @@ class Entitlement(db.Document):
     # How the payer last moved: 'transfer' (proof of the old device's secret,
     # so the token's device may not claim it back) or 'operator'.
     payer_moved_by = db.StringField(null=True)
+    # Set when the payer, or the device its token named, erased its data: the
+    # row keeps only Apple's subscription state and never stores a token again.
+    device_erased_at = db.DateTimeField(null=True)
     team_code = db.StringField(null=True)  # kind team only; immutable team code
     status = db.StringField(default='active')  # active|grace|billing_retry|expired|refunded|revoked
     expires_at = db.DateTimeField(null=True)

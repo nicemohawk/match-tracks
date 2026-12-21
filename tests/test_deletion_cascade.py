@@ -29,7 +29,7 @@ def test_owned_team_passes_with_captaincy_to_the_next_member(client, membership)
 def test_community_field_keeps_geometry_but_loses_the_uploader(client):
     device_id = new_uuid()
     CommunityField(uuid=new_uuid(), device_id=device_id, rect_center_lat=39.0,
-                   rect_center_lon=-82.0, contributing_device_ids=[device_id],
+                   rect_center_lon=-82.0, contributing_device_ids=[device_id, new_uuid()],
                    observation_count=2).save()
     untouched = CommunityField(uuid=new_uuid(), device_id=new_uuid(), rect_center_lat=1.0,
                                rect_center_lon=1.0)
@@ -40,6 +40,62 @@ def test_community_field_keeps_geometry_but_loses_the_uploader(client):
     assert CommunityField.objects.count() == 2
     assert CommunityField.objects(device_id=device_id).count() == 0
     assert CommunityField.objects(uuid=untouched.uuid).first().device_id == untouched.device_id
+
+
+def test_field_only_the_erased_device_observed_is_deleted_with_its_aliases(client):
+    device_id = new_uuid()
+    other_device = new_uuid()
+    private = CommunityField(uuid=new_uuid(), device_id=device_id, rect_center_lat=39.0,
+                             rect_center_lon=-82.0, outline=[[39.0, -82.0]],
+                             contributing_device_ids=[device_id], observation_count=3)
+    private.save()
+    CommunityField(uuid=new_uuid(), device_id=device_id, merged_into=private.uuid).save()
+    legacy = CommunityField(uuid=new_uuid(), device_id=device_id, rect_center_lat=2.0,
+                            rect_center_lon=2.0)  # no contributors recorded
+    legacy.save()
+    # Uploaded by the device but confirmed by another: a shared place, kept.
+    shared = CommunityField(uuid=new_uuid(), device_id=device_id, rect_center_lat=3.0,
+                            rect_center_lon=3.0,
+                            contributing_device_ids=[device_id, other_device])
+    shared.save()
+    shared_alias = CommunityField(uuid=new_uuid(), device_id=device_id,
+                                  merged_into=shared.uuid)
+    shared_alias.save()
+    # Uploaded by another device and observed by this one too: kept.
+    observed = CommunityField(uuid=new_uuid(), device_id=other_device, rect_center_lat=4.0,
+                              rect_center_lon=4.0,
+                              contributing_device_ids=[other_device, device_id])
+    observed.save()
+    seeded = CommunityField(uuid=new_uuid(), seeded=True, rect_center_lat=5.0,
+                            rect_center_lon=5.0, observation_count=0)
+    seeded.save()
+
+    _delete(client, device_id)
+
+    assert {field.uuid for field in CommunityField.objects} == {
+        shared.uuid, shared_alias.uuid, observed.uuid, seeded.uuid}
+    assert CommunityField.objects(device_id=device_id).count() == 0
+    assert CommunityField.objects(contributing_device_ids=device_id).count() == 0
+
+
+def test_seeded_pitch_only_the_erased_device_confirmed_reverts_to_seeded(client):
+    device_id = new_uuid()
+    seeded = CommunityField(uuid=new_uuid(), seeded=False, seeded_origin=True,
+                            rect_center_lat=5.0, rect_center_lon=5.0, source='trained',
+                            outline=[[5.0, 5.0]], observation_count=2, confidence=0.8,
+                            has_trained_observation=True, contributing_device_ids=[device_id])
+    seeded.save()
+    alias = CommunityField(uuid=new_uuid(), device_id=device_id, merged_into=seeded.uuid)
+    alias.save()
+
+    _delete(client, device_id)
+
+    seeded.reload()
+    assert seeded.seeded and seeded.observation_count == 0
+    assert seeded.contributing_device_ids == [] and seeded.outline is None
+    assert not seeded.has_trained_observation and seeded.confidence == 0.25
+    assert seeded.source == 'community' and seeded.rect_center_lat == 5.0
+    assert CommunityField.objects(uuid=alias.uuid).count() == 0
 
 
 def test_authored_comments_are_deleted_but_others_stay(client):

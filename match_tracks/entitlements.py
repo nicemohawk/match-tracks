@@ -73,6 +73,8 @@ DEFAULT_SANDBOX_MAX_DAYS = 7
 # Apple's marker extensions on StoreKit/App Store signing certificates.
 APPLE_STOREKIT_LEAF_OID = '1.2.840.113635.100.6.11.1'
 APPLE_STOREKIT_INTERMEDIATE_OID = '1.2.840.113635.100.6.2.1'
+# Apple's StoreKit certificates are 1-2 KB of DER (under 3 KB of base64).
+MAX_X5C_ENTRY_LENGTH = 8192
 
 
 def product_kinds():
@@ -171,8 +173,8 @@ def decode_verified_jws(jws_string, require_bundle_id=True):
         header_segment, payload_segment, signature_segment = jws_string.split('.')
         header = json.loads(_base64url_decode(header_segment))
         payload = json.loads(_base64url_decode(payload_segment))
-        if not isinstance(payload, dict):
-            raise ValueError('JWS payload is not an object')
+        if not isinstance(header, dict) or not isinstance(payload, dict):
+            raise ValueError('JWS header or payload is not an object')
     except (ValueError, KeyError, TypeError, AttributeError) as parse_error:
         raise InvalidReceipt(str(parse_error))
 
@@ -298,11 +300,16 @@ def _verify_jws_signature(header, header_segment, payload_segment,
     if header.get('alg') != 'ES256':
         raise InvalidReceipt(f"unsupported JWS alg {header.get('alg')!r}")
 
+    # Shape first, so an unauthenticated caller cannot make us decode and parse
+    # an arbitrary number or size of certificates.
+    x5c = header.get('x5c')
+    if not (isinstance(x5c, list) and len(x5c) in (2, 3)
+            and all(isinstance(entry, str) and len(entry) <= MAX_X5C_ENTRY_LENGTH
+                    for entry in x5c)):
+        raise InvalidReceipt('x5c chain must be leaf + intermediate (+ root)')
     try:
         chain = [x509.load_der_x509_certificate(base64_module.b64decode(entry))
-                 for entry in header['x5c']]
-        if not chain:
-            raise InvalidReceipt('empty x5c chain')
+                 for entry in x5c]
     except InvalidReceipt:
         raise
     except Exception as parse_error:
@@ -834,7 +841,7 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.updated_at = now
         _save_if_newer(entitlement, transaction['signed_at'])  # reloads the row
 
-    if token and not entitlement.app_account_token:
+    if token and not entitlement.app_account_token and entitlement.device_erased_at is None:
         entitlement.app_account_token = token
     if entitlement.device_id != device_id:
         # Only reached when the binding rules allowed it: the original
@@ -1277,7 +1284,8 @@ def receive_appstore_notification():
             outcome = EARLIER_TRANSACTION_OUTCOMES.get(notification_type,
                                                        'earlier_transaction_ignored')
         else:
-            if token and not entitlement.app_account_token and entitlement.device_id is None:
+            if (token and not entitlement.app_account_token and entitlement.device_id is None
+                    and entitlement.device_erased_at is None):
                 entitlement.app_account_token = token
             _apply_notification(entitlement, notification_type, subtype,
                                 transaction, renewal_info, now)

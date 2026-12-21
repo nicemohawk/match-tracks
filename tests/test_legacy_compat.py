@@ -13,6 +13,7 @@ Acceptance criteria covered (see task spec):
         unauthenticated POST is rejected with 401.
 """
 
+from match_tracks.models import CommunityField
 from tests.helpers import make_field_outline, make_match_track, make_field_payload, \
     make_session_payload, register_device, new_uuid
 
@@ -283,3 +284,25 @@ def test_unfittable_field_outline_is_rejected_not_reported_added(client, admin_h
     assert body['rejected_fields'] == [{'uuid': field_uuid, 'reason': 'outline_not_fittable'}]
     assert client.get(f'/devices/{device_uuid}/fields/',
                       headers=admin_headers).get_json()['fields'] == []
+
+
+def test_field_uuid_that_is_not_a_uuid_is_rejected(client, admin_headers):
+    """Field uuids name cache files, so only canonical UUIDs are stored (S28-5);
+    an uppercase UUID (the iOS default) is still accepted."""
+    device_uuid = register_device(client, admin_headers)
+    outline = make_field_outline(BASE_LATITUDE + 2.0, BASE_LONGITUDE)
+    uppercase_uuid = new_uuid().upper()
+    payloads = [make_field_payload('../../static/logo', '2026-07-13T18:04:00Z', outline),
+                make_field_payload('/tmp/victim', '2026-07-13T18:04:00Z', outline),
+                make_field_payload(uppercase_uuid, '2026-07-13T18:04:00Z', outline)]
+
+    response = client.post(f'/devices/{device_uuid}/fields/',
+                           json={'fields': payloads}, headers=admin_headers)
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['rejected_fields'] == [
+        {'uuid': '../../static/logo', 'reason': 'invalid_uuid'},
+        {'uuid': '/tmp/victim', 'reason': 'invalid_uuid'}]
+    assert [added['uuid'] for added in body['added_fields']] == [uppercase_uuid.lower()]
+    assert CommunityField.objects(uuid='../../static/logo').count() == 0

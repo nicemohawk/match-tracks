@@ -8,7 +8,11 @@ imagery license.
 """
 
 from datetime import datetime, timedelta
+from uuid import uuid4
 
+import pytest
+
+from match_tracks import seeding
 from match_tracks.models import CommunityField, SeedRequest
 from match_tracks.imagery import NullImageryProvider
 from match_tracks.seeding import run_pending_seed_jobs
@@ -127,6 +131,7 @@ def test_run_pending_seed_jobs_creates_one_field_and_ignores_noise(app):
 
     seeded_field = CommunityField.objects.first()
     assert seeded_field.seeded is True
+    assert seeded_field.seeded_origin is True  # survives confirmation (S28-7)
     assert seeded_field.confidence == 0.25
     assert seeded_field.observation_count == 0
     assert seeded_field.source == 'community'
@@ -163,7 +168,10 @@ def test_run_pending_seed_jobs_null_provider_fails_requests(app):
 
 
 # GET /fields/<uuid>/imagery ----------------------------------------------------
-def _make_canonical_field(uuid='field-1'):
+FIELD_1 = str(uuid4())
+
+
+def _make_canonical_field(uuid=FIELD_1):
     field = CommunityField(
         uuid=uuid,
         rect_center_lat=40.0, rect_center_lon=-74.0,
@@ -177,27 +185,27 @@ def _make_canonical_field(uuid='field-1'):
 def test_imagery_first_request_fetches_and_caches(app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
-    _make_canonical_field('field-1')
+    _make_canonical_field(FIELD_1)
 
-    response = client.get('/fields/field-1/imagery', headers=device_headers)
+    response = client.get(f'/fields/{FIELD_1}/imagery', headers=device_headers)
 
     assert response.status_code == 200
     assert response.data == FAKE_PNG_BYTES
     assert response.headers['Cache-Control'] == 'max-age=2592000'
-    assert (tmp_path / 'field-1.png').exists()
+    assert (tmp_path / f'{FIELD_1}.png').exists()
 
 
 def test_imagery_second_request_served_from_cache_even_if_provider_swapped(
         app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
-    _make_canonical_field('field-1')
+    _make_canonical_field(FIELD_1)
 
-    first = client.get('/fields/field-1/imagery', headers=device_headers)
+    first = client.get(f'/fields/{FIELD_1}/imagery', headers=device_headers)
     assert first.status_code == 200
 
     app.config['IMAGERY_PROVIDER'] = NullImageryProvider()
-    second = client.get('/fields/field-1/imagery', headers=device_headers)
+    second = client.get(f'/fields/{FIELD_1}/imagery', headers=device_headers)
 
     assert second.status_code == 200
     assert second.data == FAKE_PNG_BYTES
@@ -214,12 +222,90 @@ def test_imagery_unknown_field_is_404(app, client, device_headers, tmp_path):
     assert response.get_json()['reason'] == 'unknown_field'
 
 
+@pytest.mark.parametrize('alias', [False, True], ids=['deleted-field', 'dangling-alias'])
+def test_imagery_cached_for_a_missing_field_is_404(app, client, device_headers, tmp_path,
+                                                   alias):
+    app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    if alias:
+        CommunityField(uuid=FIELD_1, merged_into=str(uuid4())).save()
+    (tmp_path / f'{FIELD_1}.png').write_bytes(FAKE_PNG_BYTES)
+
+    response = client.get(f'/fields/{FIELD_1}/imagery', headers=device_headers)
+
+    assert response.status_code == 404
+    assert response.get_json()['reason'] == 'unknown_field'
+
+
+def test_erasure_removes_cached_imagery_of_the_fields_it_deletes(app, client, tmp_path):
+    app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    device_id = str(uuid4())
+    headers = {'X-Device-ID': device_id}
+    private_uuid, alias_uuid, public_uuid = str(uuid4()), str(uuid4()), str(uuid4())
+    private = _make_canonical_field(private_uuid)
+    private.update(set__device_id=device_id, set__contributing_device_ids=[device_id])
+    CommunityField(uuid=alias_uuid, device_id=device_id, merged_into=private_uuid).save()
+    _make_canonical_field(public_uuid)
+    for uuid in (private_uuid, alias_uuid, public_uuid):
+        assert client.get(f'/fields/{uuid}/imagery', headers=headers).status_code == 200
+
+    assert client.delete(f'/devices/{device_id}', headers=headers).status_code == 202
+
+    assert not (tmp_path / f'{private_uuid}.png').exists()
+    assert not (tmp_path / f'{alias_uuid}.png').exists()
+    other = {'X-Device-ID': str(uuid4())}
+    for uuid in (private_uuid, alias_uuid):
+        assert client.get(f'/fields/{uuid}/imagery', headers=other).status_code == 404
+    public = client.get(f'/fields/{public_uuid}/imagery', headers=other)
+    assert public.status_code == 200 and public.data == FAKE_PNG_BYTES
+
+
+def test_erasure_never_removes_files_outside_the_imagery_cache(app, client, tmp_path):
+    """Field uuids stored before upload validation may be any string (S28-5)."""
+    cache_directory = tmp_path / 'cache'
+    cache_directory.mkdir()
+    app.config['IMAGERY_CACHE_DIR'] = str(cache_directory)
+    victim = tmp_path / 'victim.png'
+    victim.write_bytes(b'keep')
+    device_id = str(uuid4())
+    for uuid in (str(tmp_path / 'victim'), '../victim'):
+        _make_canonical_field(uuid).update(set__device_id=device_id,
+                                           set__contributing_device_ids=[device_id])
+
+    assert client.delete(f'/devices/{device_id}',
+                         headers={'X-Device-ID': device_id}).status_code == 202
+
+    assert CommunityField.objects.count() == 0
+    assert victim.read_bytes() == b'keep'
+
+
+@pytest.mark.parametrize('field_uuid', ['../victim', '/tmp/victim', 'not-a-uuid'])
+def test_imagery_cache_path_only_names_files_inside_the_cache(app, tmp_path, field_uuid):
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    with app.app_context():
+        assert seeding.imagery_cache_path(field_uuid) is None
+        assert seeding.imagery_cache_path(FIELD_1.upper()) == str(tmp_path / f'{FIELD_1}.png')
+
+
+def test_imagery_of_a_field_with_a_legacy_uuid_is_served_uncached(
+        app, client, device_headers, tmp_path):
+    app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    _make_canonical_field('legacy-field')
+
+    response = client.get('/fields/legacy-field/imagery', headers=device_headers)
+
+    assert response.status_code == 200 and response.data == FAKE_PNG_BYTES
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_imagery_null_provider_empty_cache_is_404(app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = NullImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
-    _make_canonical_field('field-2')
+    field = _make_canonical_field(str(uuid4()))
 
-    response = client.get('/fields/field-2/imagery', headers=device_headers)
+    response = client.get(f'/fields/{field.uuid}/imagery', headers=device_headers)
 
     assert response.status_code == 404
     assert response.get_json()['reason'] == 'imagery_unavailable'

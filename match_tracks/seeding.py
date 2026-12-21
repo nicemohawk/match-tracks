@@ -19,7 +19,7 @@ from uuid import uuid4
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from match_tracks import field_service, sports_config
-from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id, is_valid_device_id
 from match_tracks.geometry import FittedRect
 from match_tracks.imagery import get_imagery_provider, grid_cell_center
 from match_tracks.models import CommunityField, SeedRequest
@@ -74,19 +74,19 @@ def create_seed_request():
 @device_auth_required
 @rate_limited('read')
 def get_field_imagery(field_uuid):
-    """Return a cached (or freshly captured) satellite snapshot for a field."""
-    cache_directory = current_app.config.get('IMAGERY_CACHE_DIR') or os.path.join(
-        current_app.instance_path, 'imagery')
-    os.makedirs(cache_directory, exist_ok=True)
+    """Return a cached (or freshly captured) satellite snapshot for a field.
 
-    cache_path = os.path.join(cache_directory, f'{field_uuid.lower()}.png')
-    if os.path.exists(cache_path):
-        with open(cache_path, 'rb') as cached_file:
-            return _imagery_response(cached_file.read())
-
+    The field must still exist: a cached image outlives a field that erasure
+    deleted (or an alias whose target is gone) only on disk, never on the wire.
+    """
     field = field_service.resolve_field_uuid(field_uuid)
     if field is None:
         return jsonify({'reason': 'unknown_field'}), 404
+
+    cache_path = imagery_cache_path(field_uuid)  # None: served, never cached
+    if cache_path is not None and os.path.exists(cache_path):
+        with open(cache_path, 'rb') as cached_file:
+            return _imagery_response(cached_file.read())
 
     provider = get_imagery_provider()
     span_m = max(field.rect_length_m or 0, field.rect_width_m or 0) * 1.5
@@ -94,10 +94,38 @@ def get_field_imagery(field_uuid):
     if png_bytes is None:
         return jsonify({'reason': 'imagery_unavailable'}), 404
 
-    with open(cache_path, 'wb') as cache_file:
-        cache_file.write(png_bytes)
+    if cache_path is not None:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        with open(cache_path, 'wb') as cache_file:
+            cache_file.write(png_bytes)
 
     return _imagery_response(png_bytes)
+
+
+def imagery_cache_path(field_uuid):
+    """The cache file for ``field_uuid``, or None when it is not a canonical
+    UUID. Field uuids stored before upload validation may be any string, and
+    one like ``../x`` or ``/x`` must never name a file outside the cache (S28-5)."""
+    if not is_valid_device_id(field_uuid):  # any canonical UUID, any case
+        return None
+    cache_directory = current_app.config.get('IMAGERY_CACHE_DIR') or os.path.join(
+        current_app.instance_path, 'imagery')
+    cache_path = os.path.join(cache_directory, f'{field_uuid.lower()}.png')
+    if os.path.dirname(os.path.realpath(cache_path)) != os.path.realpath(cache_directory):
+        return None
+    return cache_path
+
+
+def delete_cached_imagery(field_uuids):
+    """Remove the cached snapshots of fields that no longer exist."""
+    for field_uuid in field_uuids:
+        cache_path = imagery_cache_path(field_uuid)
+        if cache_path is None:
+            continue
+        try:
+            os.remove(cache_path)
+        except FileNotFoundError:
+            pass
 
 
 def _requester_identity():
@@ -159,6 +187,7 @@ def run_pending_seed_jobs(provider=None):
                 confidence=0.25,
                 observation_count=0,
                 seeded=True,
+                seeded_origin=True,
                 has_trained_observation=False,
                 outline=None,
                 sport_id=rectangle['sport_id'],

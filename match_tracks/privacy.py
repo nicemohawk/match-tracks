@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import field_service, payload_limits
+from match_tracks import field_service, payload_limits, seeding
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import (active_membership, actor_denial, advertised_code,
                                        effective_join_policy,
@@ -183,7 +183,32 @@ def delete_device_data(device_id):
 
     Match.objects(device_id=normalized_device_id).delete()
 
-    # Field observations: decrement counts, keep the merged community geometry.
+    # A field outline no other device observed may be a private place (a back
+    # garden), so it goes, with the alias stubs that point at it (S28-3). One
+    # another device also observed is a shared pitch: it stays, unlinked below.
+    # A pitch found in satellite imagery was never private: it reverts to an
+    # unconfirmed seed, without the device's outline and counts (S28-7).
+    sole_contributor_fields = CommunityField.objects(__raw__={
+        'merged_into': None,
+        '$or': [{'contributing_device_ids': normalized_device_id},
+                {'device_id': normalized_device_id}],
+        'contributing_device_ids': {'$not': {'$elemMatch': {'$ne': normalized_device_id}}},
+    })
+    reverted_seed_uuids = list(sole_contributor_fields.filter(seeded_origin=True).scalar('uuid'))
+    sole_contributor_field_uuids = list(
+        sole_contributor_fields.filter(seeded_origin__ne=True).scalar('uuid'))
+    alias_uuids = list(CommunityField.objects(
+        merged_into__in=sole_contributor_field_uuids).scalar('uuid'))
+    alias_uuids += CommunityField.objects(
+        merged_into__in=reverted_seed_uuids, device_id=normalized_device_id).scalar('uuid')
+    CommunityField.objects(uuid__in=reverted_seed_uuids).update(
+        set__seeded=True, set__contributing_device_ids=[], set__observation_count=0,
+        set__confidence=0.25, set__source='community', set__has_trained_observation=False,
+        set__outline=None, set__device_id=None)
+    CommunityField.objects(uuid__in=sole_contributor_field_uuids + alias_uuids).delete()
+    seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
+
+    # Shared field observations: decrement counts, keep the merged community geometry.
     for field in CommunityField.objects(contributing_device_ids=normalized_device_id):
         field.contributing_device_ids = [
             contributor for contributor in field.contributing_device_ids
@@ -261,17 +286,24 @@ def delete_device_data(device_id):
     Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
 
     Player.objects(device_id=normalized_device_id).delete()
-    # The device's Plus rows are deleted; its Team rows are detached from their
-    # team and deleted too, so that team loses Team features until a captain
-    # attaches another subscription (the App Store subscription itself is
-    # Apple's to cancel). Later Apple notifications simply recreate an
-    # unlinked row.
+    # The device's subscriptions are unlinked, not deleted: a Team row leaves
+    # its team, which loses Team features until a captain attaches another
+    # subscription (the App Store subscription itself is Apple's to cancel).
+    # Apple keeps notifying about the subscription; keeping the unlinked row
+    # marked erased stops those notifications (and receipts) from writing the
+    # erased id back as its appAccountToken (S28-2). Pre-v4 rows have no
+    # originalTransactionId for Apple to notify about, so they are deleted.
     for entitlement in Entitlement.objects(device_id=normalized_device_id):
         if entitlement.team_code:
             log_audit(entitlement.team_code, 'team_subscription_detached',
                       subject_device_id=normalized_device_id,
                       detail='device deleted')
-    Entitlement.objects(device_id=normalized_device_id).delete()
+    erased_at = datetime.utcnow()
+    Entitlement.objects(device_id=normalized_device_id, original_transaction_id=None).delete()
+    Entitlement.objects(device_id=normalized_device_id).update(
+        set__device_id=None, set__team_code=None, set__device_erased_at=erased_at)
+    Entitlement.objects(app_account_token=normalized_device_id).update(
+        set__app_account_token=None, set__device_erased_at=erased_at)
     Device.objects(vendor_identifier=normalized_device_id).delete()
 
     # AuditLog rows that carry this device id (actor/subject) are kept on purpose:

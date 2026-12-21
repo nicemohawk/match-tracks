@@ -110,6 +110,31 @@ def test_non_app_store_chains_are_rejected(strict, tmp_path, options):
         _verify(strict, Pki(tmp_path, **options), PAYLOAD)
 
 
+@pytest.mark.parametrize('x5c', [
+    ['ZmFrZQ=='] * 4,
+    ['A' * 20_000, 'ZmFrZQ=='],
+    ['ZmFrZQ==', {'not': 'a string'}],
+], ids=['too-many-entries', 'oversized-entry', 'non-string-entry'])
+def test_bad_x5c_is_rejected_before_any_certificate_is_parsed(strict, tmp_path,
+                                                              monkeypatch, x5c):
+    pki = Pki(tmp_path)
+    pki.x5c = x5c
+    monkeypatch.setattr(x509, 'load_der_x509_certificate',
+                        lambda *args: pytest.fail('x5c entry parsed before the cap'))
+    with pytest.raises(InvalidReceipt):
+        _verify(strict, pki, PAYLOAD)
+
+
+@pytest.mark.parametrize('header', [['ES256'], 'ES256', 1])
+def test_notification_with_a_non_object_header_is_400(client, strict, tmp_path, header):
+    strict.config['ENTITLEMENT_APPLE_ROOT_CERTS_PATH'] = str(Pki(tmp_path).roots_path)
+    signed_payload = '.'.join([v4._b64url(json.dumps(header).encode()),
+                               v4._b64url(json.dumps({'a': 1}).encode()), 'AAAA'])
+    response = client.post('/appstore/notifications', json={'signedPayload': signed_payload})
+    assert response.status_code == 400
+    assert response.get_json()['reason'] == 'invalid_notification'
+
+
 def test_receipt_endpoint_rejects_a_chain_lacking_the_leaf_oid(client, strict, tmp_path):
     pki = Pki(tmp_path, leaf_oid=None)
     strict.config['ENTITLEMENT_APPLE_ROOT_CERTS_PATH'] = str(pki.roots_path)
