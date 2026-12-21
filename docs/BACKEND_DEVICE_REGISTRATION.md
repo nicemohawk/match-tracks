@@ -50,6 +50,14 @@ A list, object or number where a route expects a string is refused with 400:
 (`POST /matches/<uuid>/comments` `id`), `invalid_member_id`
 (`POST /teams/<code>/captain`), `invalid_name` (`PATCH /teams/<code>`).
 
+A JSON body that is not an object (a list, string, number or boolean) sent to a
+route that reads named fields from its body is refused with
+`400 {"reason": "invalid_json_body"}` (it used to be a 500 on most of them). A
+missing or `null` body is still answered as an empty object, with the route's
+own missing-field 400. In `new_events` on `POST /devices/<id>/live`, an item that
+is not an event object is skipped (the rest are stored), and a `new_events` that
+is not a list is ignored.
+
 `POST /fields/seed-request` `radius_m` must be a positive number (a numeric
 string is still accepted) no larger than the server cap (5000 m by default):
 otherwise `400 {"reason": "invalid_radius"}`, or

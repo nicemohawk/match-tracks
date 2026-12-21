@@ -23,6 +23,7 @@ from mongoengine import NotUniqueError
 
 from match_tracks import blocks, entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required
+from match_tracks.json_body import json_object
 from match_tracks.models import MatchEvent, Player
 from match_tracks.privacy import player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -57,8 +58,9 @@ def _format_timestamp(value):
 
 
 def _event_id(event):
-    """Lowercase event id from a wire event dict (key ``id``), or None."""
-    raw = (event or {}).get('id')
+    """Lowercase event id from a wire event dict (key ``id``), or None (also for
+    an item that is not an object, which callers skip)."""
+    raw = event.get('id') if isinstance(event, dict) else None
     return str(raw).strip().lower() if raw else None
 
 
@@ -106,10 +108,11 @@ def ingest_live_events(team_code, match_uuid, device_id, new_events):
     guard passes.
 
     An id already owned by another device is never touched; the rejections are
-    returned as ``[{id, reason: "uuid_taken"}]``.
+    returned as ``[{id, reason: "uuid_taken"}]``. ``new_events`` that is not a
+    list, and items in it that are not event objects, are skipped.
     """
     rejected = []
-    for event in new_events or []:
+    for event in new_events if isinstance(new_events, list) else []:
         event_id = _event_id(event)
         if not event_id:
             continue
@@ -280,7 +283,7 @@ def annotate_event(match_uuid, event_id):
     if features_denial:
         return features_denial
 
-    body = request.get_json(silent=True) or {}
+    body = json_object()
     label = body.get('label')
     limit_denial = payload_limits.check_string(label, 'label')
     if limit_denial:

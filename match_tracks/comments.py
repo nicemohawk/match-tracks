@@ -12,6 +12,7 @@ from flask import Blueprint, jsonify, request
 
 from match_tracks import blocks, entitlements, memberships
 from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.json_body import json_object
 from match_tracks.models import Match, MatchComment, Player
 from match_tracks.privacy import display_name, player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -137,7 +138,7 @@ def post_comment(match_uuid):
     if access_denial:
         return access_denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     comment_id = json_data.get('id')
     if not comment_id:
         return jsonify({'reason': 'id_required'}), 400

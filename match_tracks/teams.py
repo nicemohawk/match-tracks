@@ -16,6 +16,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.json_body import json_object
 from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
                                  LiveStatus, Match, Player, Team, TeamLineup, TeamNext)
 from match_tracks.privacy import consent_blocked, player_display_name
@@ -150,7 +151,7 @@ def put_team(code):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     name = json_data.get('name')
     if not _valid_team_name(name):
         return jsonify({'reason': 'invalid_name'}), 400
@@ -186,7 +187,7 @@ def put_join_policy(code):
     if captain_denial:
         return captain_denial
 
-    new_policy = (request.get_json(silent=True) or {}).get('join_policy')
+    new_policy = json_object().get('join_policy')
     if new_policy not in memberships.JOIN_POLICIES:
         return jsonify({'reason': 'invalid_join_policy'}), 400
 
@@ -210,7 +211,7 @@ def put_device_player(identifier):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     player_name = json_data.get('player_name')
     if not isinstance(player_name, str) or not player_name.strip():
         return jsonify({'reason': 'player_name_required'}), 400
@@ -289,7 +290,7 @@ def hand_over_captain(code):
     if captain_denial:
         return captain_denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     if not isinstance(json_data.get('member_id'), (str, type(None))):
         return jsonify({'reason': 'invalid_member_id'}), 400
     new_captain = memberships.membership_by_member_id(canonical, json_data.get('member_id'))
@@ -318,7 +319,7 @@ def set_member_role(code, member_id):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     new_role = json_data.get('role')
     if new_role not in ('coach', 'player'):
         # 'captain' is set only via the handover endpoint (V3 §3).
@@ -472,7 +473,7 @@ def put_lineup(code):
     if role_denial:
         return role_denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     try:
         slots = _clean_slots(json_data.get('slots', []))
     except ValueError:
@@ -551,7 +552,7 @@ def put_next(code):
     if role_denial:
         return role_denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     try:
         entries = _clean_next_entries(json_data.get('in', []))
     except ValueError:

@@ -17,12 +17,13 @@ from collections import deque
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from flask import Blueprint, Response, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify
 
 from match_tracks import field_service, sports_config
 from match_tracks.auth import device_auth_required, effective_device_id, is_valid_device_id
 from match_tracks.geometry import FittedRect
 from match_tracks.imagery import get_imagery_provider, grid_cell_center
+from match_tracks.json_body import json_object
 from match_tracks.models import CommunityField, SeedRequest
 from match_tracks.rate_limit import rate_limited
 
@@ -43,7 +44,7 @@ def create_seed_request():
     Body: ``{"lat", "lon", "radius_m"?}``. Limited to one request per 24
     hours per requesting device.
     """
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     try:
         latitude = float(json_data['lat'])
         longitude = float(json_data['lon'])
