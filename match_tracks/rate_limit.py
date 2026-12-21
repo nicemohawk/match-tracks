@@ -140,11 +140,10 @@ def _auth_failure_key():
 def auth_failures_exhausted():
     """True when this client IP has used up its failed-authentication budget.
 
-    Read-only (consumes nothing), so a successful authentication never costs a
-    token. Callers answer 429 before touching credentials or the database.
+    Read-only (consumes nothing). Callers ask only after a presented credential
+    turned out wrong, so a valid credential is never refused by this budget.
     Per IP by design: the claimed device id is attacker-supplied, so keying on
-    it would let anyone lock a victim out. Trade-off: a legitimate client behind
-    the same IP is refused too while the bucket is empty, until it refills.
+    it would let anyone lock a victim out.
     """
     if not current_app.config.get('RATE_LIMIT_ENABLED', True):
         return False

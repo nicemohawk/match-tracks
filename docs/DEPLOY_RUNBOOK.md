@@ -142,17 +142,19 @@ installs have secrets, then unset both.
 | `MAX_STRING_LENGTH` | `4000` | default |
 | `RATE_LIMIT_MAX_BUCKETS` | `50000` | default |
 | `RATE_LIMIT_BOOTSTRAP_PER_MINUTE` | `20` | default — unauthenticated bootstrap (`GET /devices/challenge`, `POST /devices/<id>/secret`), per client IP |
-| `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `30` | default — failed device-secret / operator-key checks, per client IP (see below) |
+| `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `30` | default — wrong device secrets / operator keys, per client IP (see below) |
 | `TEAM_CODE_LENGTH` | `8` | default |
 
-**Failed-auth bucket.** Each wrong device secret, missing credential or wrong
-operator key spends one token of a per-IP bucket; successful requests spend
-none. When it is empty that IP gets `429` on authenticated routes before any
-credential or database lookup, until it refills (30/min by default). It is per
-IP on purpose (a claimed device id is attacker-supplied), so one noisy client
-also blocks valid devices behind the same IP (e.g. carrier NAT) for as long as
-the bucket stays empty. This makes `TRUSTED_PROXY_COUNT=1` essential: without it
-every client shares nginx's IP and a few bad requests would lock everyone out.
+**Failed-auth bucket.** Only a presented-but-wrong credential spends a token
+of a per-IP bucket: a wrong `X-Device-Secret` for a device that has a secret
+row, or a wrong operator key. Missing credentials (e.g. old builds after the
+hard cut), unknown or erased device ids and revoked devices answer 401/403 as
+before and spend nothing; successful requests spend nothing. Credentials are
+always checked first: once the bucket is empty, wrong credentials from that IP
+get `429` instead of 401/403 until it refills (30/min by default), while valid
+ones keep working, so a noisy client on a shared NAT cannot lock others out.
+It is per IP on purpose (a claimed device id is attacker-supplied). It still
+needs `TRUSTED_PROXY_COUNT` set correctly, or every client shares nginx's IP.
 
 The rate limiter is in-process: with `--workers=4` each worker enforces its own
 budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.

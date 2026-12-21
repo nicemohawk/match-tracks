@@ -31,35 +31,26 @@ from match_tracks.rate_limit import (auth_failure_response, auth_failures_exhaus
                                      record_auth_failure)
 
 
-class FailureLimitedTokenAuth(HTTPTokenAuth):
-    """``HTTPTokenAuth`` whose ``login_required`` answers 429 before any key
-    check once the client IP has exhausted its failed-authentication budget."""
-
-    def login_required(self, f=None, role=None, optional=None):
-        authenticate = super().login_required
-
-        def guard(authenticated_view):
-            @wraps(authenticated_view)
-            def guarded(*args, **kwargs):
-                if auth_failures_exhausted():
-                    return auth_failure_response()
-                return authenticated_view(*args, **kwargs)
-            return guarded
-
-        if f is not None:
-            return guard(authenticate(f))
-        decorator = authenticate(role=role, optional=optional)
-        return lambda view_function: guard(decorator(view_function))
+auth = HTTPTokenAuth(scheme='APIKey')
 
 
-auth = FailureLimitedTokenAuth(scheme='APIKey')
+def wrong_credential_denial(denial):
+    """`denial` for a presented-but-wrong credential, or 429 once this IP has
+    used up its failed-authentication budget. Only wrong credentials spend it;
+    the 429 is decided after the credential check, so a valid one never gets it."""
+    if auth_failures_exhausted():
+        return auth_failure_response()
+    record_auth_failure()
+    return denial
 
 
 @auth.error_handler
 def operator_authentication_failed(status):
-    """A rejected operator key spends the per-IP failed-authentication budget."""
-    record_auth_failure()
-    return 'Unauthorized Access', status
+    """A presented-but-rejected operator key spends the failed-auth budget."""
+    denial = ('Unauthorized Access', status)
+    if status == 401 and _presented_api_key():
+        return wrong_credential_denial(denial)
+    return denial
 
 # One-shot guard so the loud dev-mode warning is logged only once per process.
 _dev_mode_warning_emitted = False
@@ -192,9 +183,10 @@ def _authenticate_device():
         if not device_id:
             return jsonify({'reason': 'device_auth_required'}), 401
         record = DeviceSecret.objects(device_id=device_id).first()
-        if record is None or not hmac.compare_digest(
-                record.secret_hash, hash_device_secret(presented_secret)):
+        if record is None:  # unknown or erased device: not a guess at a secret
             return jsonify({'reason': 'device_secret_invalid'}), 403
+        if not hmac.compare_digest(record.secret_hash, hash_device_secret(presented_secret)):
+            return wrong_credential_denial((jsonify({'reason': 'device_secret_invalid'}), 403))
         if record.revoked_at is not None:
             return jsonify({'reason': 'device_secret_revoked'}), 403
         return {'device_id': device_id, 'admin': False}
@@ -233,12 +225,8 @@ def device_auth_required(view_function):
     """
     @wraps(view_function)
     def wrapped(*args, **kwargs):
-        if auth_failures_exhausted():
-            return auth_failure_response()
         outcome = _authenticate_device()
         if isinstance(outcome, tuple):
-            if outcome[1] in (401, 403):
-                record_auth_failure()
             return outcome
         g.device_principal = outcome
         return view_function(*args, **kwargs)
