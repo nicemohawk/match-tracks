@@ -56,9 +56,11 @@ scripts/dev-server.sh
 
 The script creates `.venv` from `Pipfile.lock` on first run (`pipenv sync --dev`), starts `mongod` if
 needed, prints the URL to put in the app's settings, and runs Flask with
-`ENV=dev` on port 8080. `ENV=dev` on its own is strict (both unverified modes
-below default **off**); the script opts in explicitly by exporting them, so
-local testing works. Through the script:
+`ENV=dev` on `127.0.0.1:8080`. `ENV=dev` on its own is strict (both unverified
+modes below default **off**); the script opts in explicitly by exporting them,
+so local testing works. For a physical device on the LAN, start it with
+`FLASK_HOST=0.0.0.0`; the dev-mode bypasses below are then open to that network.
+Through the script:
 
 - skips Apple's attestation checks, so a simulator or Xcode build can register
   (`ATTEST_ALLOW_UNVERIFIED=1`, ignored under `ENV=prod`)
