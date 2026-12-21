@@ -1,3 +1,5 @@
+import base64
+import json
 import math
 import uuid as uuid_module
 from datetime import datetime
@@ -5,6 +7,7 @@ from datetime import datetime
 from flask import jsonify, request, abort, render_template
 from marshmallow import ValidationError, EXCLUDE
 from mongoengine.connection import get_connection
+from mongoengine.queryset.visitor import Q
 
 from match_tracks import app
 from match_tracks import field_service, geometry, payload_limits
@@ -275,38 +278,84 @@ def update_device(identifier):
 # which also removes the legacy Device document. The old route lived here.
 
 
+class InvalidCursor(ValueError):
+    """The ``cursor`` query parameter is not one this server issued."""
+
+
+def _encode_cursor(timestamp, uuid):
+    position = [timestamp.isoformat() if timestamp else None, uuid]
+    return base64.urlsafe_b64encode(json.dumps(position).encode()).decode()
+
+
+def _decode_cursor(cursor):
+    try:
+        timestamp, uuid = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        return (None if timestamp is None else datetime.fromisoformat(timestamp)), str(uuid)
+    except (ValueError, TypeError) as error:
+        raise InvalidCursor() from error
+
+
+def _legacy_page(queryset, time_field):
+    """``(page, next_cursor)`` of ``queryset`` in ``(time_field, uuid)`` order.
+
+    Starts after the request's ``cursor`` (absent: the first page) and holds at
+    most ``limit`` documents, clamped to ``LEGACY_LIST_PAGE_SIZE`` (also the
+    default). ``next_cursor`` is None on the last page. Documents with no
+    ``time_field`` sort first. Raises ``InvalidCursor``.
+    """
+    page_size = app.config['LEGACY_LIST_PAGE_SIZE']
+    limit = max(1, min(request.args.get('limit', default=page_size, type=int), page_size))
+    cursor = request.args.get('cursor')
+    if cursor:
+        after_time, after_uuid = _decode_cursor(cursor)
+        if after_time is None:
+            queryset = queryset.filter(Q(**{time_field: None, 'uuid__gt': after_uuid})
+                                       | Q(**{f'{time_field}__ne': None}))
+        else:
+            queryset = queryset.filter(Q(**{f'{time_field}__gt': after_time})
+                                       | Q(**{time_field: after_time, 'uuid__gt': after_uuid}))
+    documents = list(queryset.order_by(time_field, 'uuid').limit(limit + 1))
+    if len(documents) <= limit:
+        return documents, None
+    last = documents[limit - 1]
+    return documents[:limit], _encode_cursor(getattr(last, time_field), last.uuid)
+
+
 def _legacy_session_wire_entries(device):
-    """Old embedded sessions plus the device's ``Match`` records, in the 2019 wire shape.
+    """``(entries, next_cursor)``: old embedded sessions plus one page of the
+    device's ``Match`` records, in the 2019 wire shape.
 
     New uploads are no longer appended to ``Device.sessions`` (a Mongo document
     is capped at 16 MB), so newer data is rendered from ``Match``. A match that
-    was also dual-written to the embedded list is returned once.
+    was also dual-written to the embedded list is returned once. The embedded
+    sessions lead the first page only.
     """
-    embedded_uuids = {embedded.uuid for embedded in device.sessions if embedded.uuid}
-    matches = sorted(
-        (match for match in Match.objects(device_id=device.vendor_identifier.lower())
-         if match.uuid not in embedded_uuids),
-        key=lambda match: (match.recorded_at or match.created_at, match.created_at))
+    embedded_uuids = [embedded.uuid for embedded in device.sessions if embedded.uuid]
+    matches, next_cursor = _legacy_page(
+        Match.objects(device_id=device.vendor_identifier.lower(), uuid__nin=embedded_uuids),
+        'recorded_at')
     rendered_matches = [
         Session(uuid=match.uuid, track=match.track or {},
                 recorded_at=match.recorded_at or match.created_at)
         for match in matches]
-    return SessionSchema().dump(list(device.sessions) + rendered_matches, many=True)
+    embedded = [] if request.args.get('cursor') else list(device.sessions)
+    return SessionSchema().dump(embedded + rendered_matches, many=True), next_cursor
 
 
 def _legacy_field_wire_entries(device):
-    """Old embedded fields plus the device's uploaded ``CommunityField`` rows.
+    """``(entries, next_cursor)``: old embedded fields plus one page of the
+    device's uploaded ``CommunityField`` rows.
 
     A trained upload is either a canonical field carrying the outline or an
     alias stub that points at the canonical field it merged into; stubs are
-    rendered with the canonical outline.
+    rendered with the canonical outline. The embedded fields lead the first page only.
     """
-    embedded_uuids = {embedded.uuid for embedded in device.fields if embedded.uuid}
-    uploaded = sorted(
-        (field for field in CommunityField.objects(device_id=device.vendor_identifier.lower())
-         if field.uuid not in embedded_uuids
-         and (field.merged_into or (field.source == 'trained' and not field.seeded))),
-        key=lambda field: field.created_at)
+    embedded_uuids = [embedded.uuid for embedded in device.fields if embedded.uuid]
+    uploaded, next_cursor = _legacy_page(
+        CommunityField.objects(
+            Q(merged_into__nin=[None, '']) | Q(source='trained', seeded__ne=True),
+            device_id=device.vendor_identifier.lower(), uuid__nin=embedded_uuids),
+        'created_at')
     rendered_fields = []
     for field in uploaded:
         outline_owner = field
@@ -316,7 +365,17 @@ def _legacy_field_wire_entries(device):
         rendered_fields.append(Field(
             uuid=field.uuid, track={'coordinates': outline} if outline else {},
             recorded_at=field.created_at))
-    return FieldSchema().dump(list(device.fields) + rendered_fields, many=True)
+    embedded = [] if request.args.get('cursor') else list(device.fields)
+    return FieldSchema().dump(embedded + rendered_fields, many=True), next_cursor
+
+
+def _legacy_list_response(key, wire_entries, device):
+    """``{key: [...], next_cursor}`` for a legacy GET, or 400 ``invalid_cursor``."""
+    try:
+        entries, next_cursor = wire_entries(device)
+    except InvalidCursor:
+        return jsonify({'reason': 'invalid_cursor'}), 400
+    return jsonify({key: entries, 'next_cursor': next_cursor})
 
 
 # READ device sessions
@@ -332,7 +391,7 @@ def get_device_sessions(identifier):
     device = first_or_404(Device.objects(
         vendor_identifier=_normalized_device_id(identifier)))
 
-    return jsonify({'sessions': _legacy_session_wire_entries(device)})
+    return _legacy_list_response('sessions', _legacy_session_wire_entries, device)
 
 
 # CREATE device sessions (legacy embedded write + extended Match dual-write)
@@ -363,6 +422,8 @@ def add_session(identifier):
 
     # A match uuid already stored for another device is never overwritten: skip it.
     json_data, rejected_sessions = _split_off_taken_sessions(device_id, json_data)
+    json_data, over_limit_sessions = _split_off_sessions_past_device_limit(device_id, json_data)
+    rejected_sessions += over_limit_sessions
 
     # --- V2: a tag is kept only for teams the uploading device is an active
     # member of (§6); every other tag is dropped. Uploads never create teams or
@@ -406,6 +467,32 @@ def _split_off_taken_sessions(device_id, session_dicts):
             rejected.append({'uuid': session_uuid, 'reason': 'uuid_taken'})
         else:
             accepted.append(session_dict)
+    return accepted, rejected
+
+
+def _split_off_sessions_past_device_limit(device_id, session_dicts):
+    """``(sessions to ingest, rejected)``: sessions that would take the device
+    past ``MAX_MATCHES_PER_DEVICE`` stored matches are rejected with reason
+    ``device_match_limit``. Re-uploads of the device's stored matches still update.
+
+    A soft ceiling: concurrent uploads may overshoot it by up to one request each.
+    """
+    session_uuids = [str(session_dict['uuid']).lower() for session_dict in session_dicts
+                     if isinstance(session_dict, dict) and session_dict.get('uuid')]
+    stored_uuids = {match.uuid for match in
+                    Match.objects(device_id=device_id, uuid__in=session_uuids).only('uuid')}
+    room = app.config['MAX_MATCHES_PER_DEVICE'] - Match.objects(device_id=device_id).count()
+    accepted, rejected, admitted_uuids = [], [], set()
+    for session_dict in session_dicts:
+        session_uuid = (str(session_dict['uuid']).lower()
+                        if isinstance(session_dict, dict) and session_dict.get('uuid') else None)
+        if session_uuid is None or session_uuid in stored_uuids or session_uuid in admitted_uuids:
+            accepted.append(session_dict)
+        elif len(admitted_uuids) < room:
+            admitted_uuids.add(session_uuid)
+            accepted.append(session_dict)
+        else:
+            rejected.append({'uuid': session_uuid, 'reason': 'device_match_limit'})
     return accepted, rejected
 
 
@@ -518,7 +605,7 @@ def get_device_fields(identifier):
     device = first_or_404(Device.objects(
         vendor_identifier=_normalized_device_id(identifier)))
 
-    return jsonify({'fields': _legacy_field_wire_entries(device)})
+    return _legacy_list_response('fields', _legacy_field_wire_entries, device)
 
 
 # CREATE device fields (legacy embedded write + community field ingest)

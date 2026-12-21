@@ -10,9 +10,9 @@ import pytest
 from mongoengine import NotUniqueError
 from pymongo.errors import DuplicateKeyError
 
-from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
+from match_tracks.models import (AuditLog, CommunityField, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, Entitlement, IdempotencyRecord,
-                                 JoinDecline, JoinRequest)
+                                 JoinDecline, JoinRequest, Match)
 from tests.integration.conftest import _document_classes
 
 pytestmark = pytest.mark.integration
@@ -43,6 +43,15 @@ def test_declared_unique_indexes_exist_on_the_server(document_class, key_fields,
     assert definition is not None, f'{document_class.__name__}{key_fields} is not indexed'
     assert definition.get('unique') is True
     assert bool(definition.get('sparse')) is sparse
+
+
+@pytest.mark.parametrize('document_class, key_fields', [
+    (Match, ('device_id', 'recorded_at', '_id')),
+    (CommunityField, ('device_id', 'created_at', '_id')),
+])
+def test_legacy_list_page_order_is_indexed(document_class, key_fields):
+    """The legacy GET /sessions/ and /fields/ pages sort on these keys."""
+    assert find_index(document_class, key_fields) is not None
 
 
 def test_join_request_device_and_team_pair_is_unique():

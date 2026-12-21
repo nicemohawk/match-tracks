@@ -1,10 +1,12 @@
 """Request-size caps for ingest routes (``MAX_TRACK_POINTS``,
-``MAX_EVENTS_PER_REQUEST``, ``MAX_STRING_LENGTH`` in config.py).
+``MAX_EVENTS_PER_REQUEST``, ``MAX_STRING_LENGTH``, ``MAX_SESSIONS_PER_UPLOAD``,
+``MAX_FIELDS_PER_UPLOAD`` in config.py).
 
 Each ``check_*`` helper returns None when the payload is within bounds, else a
 ``(response, 400)`` tuple with a machine-readable ``reason``:
-``too_many_track_points``, ``too_many_events`` or ``string_too_long`` (the
-latter names the offending ``field``).
+``too_many_track_points``, ``too_many_events``, ``too_many_sessions``,
+``too_many_fields`` or ``string_too_long`` (the latter names the offending
+``field``).
 """
 
 from flask import current_app, jsonify
@@ -12,6 +14,8 @@ from flask import current_app, jsonify
 DEFAULT_MAX_TRACK_POINTS = 50000
 DEFAULT_MAX_EVENTS_PER_REQUEST = 2000
 DEFAULT_MAX_STRING_LENGTH = 4000
+DEFAULT_MAX_SESSIONS_PER_UPLOAD = 200
+DEFAULT_MAX_FIELDS_PER_UPLOAD = 200
 
 SESSION_STRING_FIELDS = ('uuid', 'team_code', 'player_name', 'field_uuid', 'sport_id')
 FIELD_STRING_FIELDS = ('uuid', 'sport_id')
@@ -74,8 +78,11 @@ def check_events(events):
 
 
 def check_sessions(session_dicts):
-    """Caps for ``POST /devices/<id>/sessions``: points per track, events across
-    the whole request, and the session's string fields."""
+    """Caps for ``POST /devices/<id>/sessions``: sessions per request, points per
+    track, events across the whole request, and the session's string fields."""
+    if isinstance(session_dicts, list) and len(session_dicts) > _limit(
+            'MAX_SESSIONS_PER_UPLOAD', DEFAULT_MAX_SESSIONS_PER_UPLOAD):
+        return jsonify({'reason': 'too_many_sessions'}), 400
     total_events = 0
     for session_dict in session_dicts if isinstance(session_dicts, list) else []:
         denial = check_track(session_dict) \
@@ -94,7 +101,11 @@ def check_sessions(session_dicts):
 
 
 def check_fields(field_dicts):
-    """Caps for ``POST /devices/<id>/fields``: points per outline, string fields."""
+    """Caps for ``POST /devices/<id>/fields``: fields per request, points per
+    outline, string fields."""
+    if isinstance(field_dicts, list) and len(field_dicts) > _limit(
+            'MAX_FIELDS_PER_UPLOAD', DEFAULT_MAX_FIELDS_PER_UPLOAD):
+        return jsonify({'reason': 'too_many_fields'}), 400
     for field_dict in field_dicts if isinstance(field_dicts, list) else []:
         denial = check_track(field_dict) or check_strings(field_dict, FIELD_STRING_FIELDS)
         if denial:
