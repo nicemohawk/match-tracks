@@ -533,7 +533,11 @@ def _verified_attestation(identifier_device_id, body):
         if not _consume_challenge(challenge, identifier_device_id):
             return None, None, (jsonify({'reason': 'challenge_invalid_or_used'}), 409)
     if unverified:
-        return (key_id if isinstance(key_id, str) else None,
+        try:
+            stored_key_id = attest.canonical_key_id(key_id)
+        except attest.AttestationError:  # placeholder material; store it as sent
+            stored_key_id = key_id if isinstance(key_id, str) else None
+        return (stored_key_id,
                 attest.VerifiedAttestation(attest.UNVERIFIED_PLACEHOLDER_PUBLIC_KEY, None, None, None),
                 None)
 
@@ -546,7 +550,7 @@ def _verified_attestation(identifier_device_id, body):
     except attest.AttestationError as failure:
         return None, None, (jsonify({'reason': 'attestation_invalid',
                                      'detail': failure.reason}), 403)
-    return key_id, verified, None
+    return verified.key_id, verified, None
 
 
 # ISSUE a fresh App Attest challenge for this device

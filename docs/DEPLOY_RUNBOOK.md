@@ -34,6 +34,13 @@ indexes on first use and would fail on existing duplicates.
    db.device_secrets.aggregate([{$match:{attest_key_id:{$type:"string"}}},{$group:{_id:"$attest_key_id",n:{$sum:1}}},{$match:{n:{$gt:1}}}])
    ```
    If it lists a key, revoke or delete the stale device rows first.
+   New rows store the key id canonically (standard-alphabet, padded base64 of
+   the decoded bytes), so URL-safe or unpadded spellings of one key collide.
+   iOS already sends that form, so existing rows need no rewrite; this should
+   print nothing (any hit was written by the dev unverified path):
+   ```
+   db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
+   ```
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by

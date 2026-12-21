@@ -64,6 +64,7 @@ class VerifiedAttestation(NamedTuple):
     environment: str  # 'production' | 'development' (from the AAGUID)
     validation_category: Optional[int]  # None when the OS did not send it
     bundle_version: Optional[str]
+    key_id: Optional[str] = None  # canonical spelling, see canonical_key_id
 
 
 class AttestationError(Exception):
@@ -113,6 +114,16 @@ def _decode_base64(value, label):
         return base64.b64decode(normalized, validate=True)
     except Exception:
         raise AttestationError(f'{label}_malformed')
+
+
+def canonical_key_id(key_id_b64):
+    """One spelling per key: standard-alphabet, padded base64 of the decoded key id.
+
+    ``_decode_base64`` accepts URL-safe, unpadded and whitespace-wrapped forms,
+    so the stored (uniquely indexed) value must be re-encoded or one key could
+    back several device ids. iOS already sends this form, so it is unchanged.
+    """
+    return base64.b64encode(_decode_base64(key_id_b64, 'key_id')).decode('ascii')
 
 
 def _load_pinned_roots():
@@ -437,4 +448,4 @@ def _verify_attestation(key_id_b64, attestation_b64, challenge, app_id, now=None
             serialization.Encoding.PEM,
             serialization.PublicFormat.SubjectPublicKeyInfo).decode('ascii'),
         environment=environment, validation_category=validation_category,
-        bundle_version=bundle_version)
+        bundle_version=bundle_version, key_id=base64.b64encode(key_id).decode('ascii'))
