@@ -221,7 +221,7 @@ def test_absorbing_a_legacy_row_of_another_team_audits_the_detach(client):
     {'signed': NOW - timedelta(days=1), 'stale': True},     # older than the row
 ])
 def test_expired_or_stale_receipt_keeps_the_legacy_row(client, receipt):
-    """S14-5: only an applied, active receipt may delete a working legacy row."""
+    """S14-5: a receipt leaving the row lapsed may not delete a working legacy row."""
     device_id, code_x = captain_of_new_team(client)
     legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
                          expires_at=datetime.utcnow() + timedelta(days=5)).save()
@@ -232,6 +232,23 @@ def test_expired_or_stale_receipt_keeps_the_legacy_row(client, receipt):
     assert submit_receipt(client, device_id, **receipt).status_code == 200
     assert Entitlement.objects(pk=legacy.pk).first() is not None
     assert team_features_active(code_x)
+
+
+def test_receipt_beaten_by_a_notification_still_absorbs_the_legacy_row(client):
+    """S20B-1: DID_RENEW reached the server first, so the receipt is stale, but
+    the row is active: the legacy row must still fold in, or one subscription
+    could cover two teams (T11-04)."""
+    device_id, code_x = captain_of_new_team(client)
+    legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                         expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    notify(client, 'DID_RENEW', signed=NOW)
+    assert submit_receipt(client, device_id, signed=NOW - timedelta(seconds=5)).status_code == 200
+    assert Entitlement.objects(pk=legacy.pk).first() is None
+    assert entitlement_for().team_code == code_x
+
+    code_y = create_team(client, headers=headers_for(device_id))
+    assert put_team(client, device_id, 'otid-1', code_y).status_code == 200
+    assert team_features_active(code_y) and not team_features_active(code_x)
 
 
 def test_receipt_keeps_its_own_team_when_absorbing_a_legacy_row(client):

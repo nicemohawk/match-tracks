@@ -805,7 +805,6 @@ def _apply_receipt(transaction, device_id, now):
             if denial:
                 return None, denial
 
-    applied = False
     if _is_earlier_transaction(entitlement, transaction):
         current_app.logger.info(
             'receipt for earlier transaction %s of originalTransactionId %s; '
@@ -833,7 +832,7 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.kind = kind
         entitlement.product_id = transaction['product_id']
         entitlement.updated_at = now
-        applied = _save_if_newer(entitlement, transaction['signed_at'])
+        _save_if_newer(entitlement, transaction['signed_at'])  # reloads the row
 
     if token and not entitlement.app_account_token:
         entitlement.app_account_token = token
@@ -843,8 +842,10 @@ def _apply_receipt(transaction, device_id, now):
         # away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
-    if applied and is_active(entitlement, now):
-        # A stale or lapsed receipt must not delete a working legacy row (S14-5).
+    if is_active(entitlement, now):
+        # Judged on the reloaded row, which holds the newest state even when a
+        # notification beat this receipt (S20B-1); a lapsed row must not delete
+        # a working legacy row (S14-5).
         _absorb_legacy_rows(entitlement, now)
     entitlement.updated_at = now
     entitlement.save()
