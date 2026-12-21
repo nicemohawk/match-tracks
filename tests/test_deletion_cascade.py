@@ -90,3 +90,15 @@ def test_audit_log_rows_are_kept(client, membership):
     _delete(client, device_id)
 
     assert AuditLog.objects(action='remove', actor_device=device_id).count() == 1
+
+
+def test_erasure_is_not_blocked_by_an_exhausted_write_bucket(app, client):
+    """S03-3: DELETE /devices/<id> is the compliance path and never rate-limited."""
+    app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 1
+    device_id = new_uuid()
+    headers = {'X-Device-ID': device_id}
+    client.post(f'/devices/{device_id}/fields/', json={}, headers=headers)
+    assert client.post(f'/devices/{device_id}/fields/', json={},
+                       headers=headers).status_code == 429
+
+    _delete(client, device_id)

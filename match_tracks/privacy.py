@@ -170,10 +170,10 @@ def _team_json(team):
     }
 
 
-# DELETE a device and everything it contributed (compliance path — never rate-limited)
+# DELETE a device and everything it contributed (compliance path — never
+# rate-limited: an exhausted write bucket must not drop an erasure request)
 @privacy_blueprint.route('/devices/<device_id>', methods=['DELETE'])
 @device_auth_required
-@rate_limited('write')
 def delete_device_data(device_id):
     denial = actor_denial(device_id)
     if denial:
