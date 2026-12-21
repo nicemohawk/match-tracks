@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks import memberships, privacy
+from match_tracks import entitlements, memberships, privacy
 from match_tracks.auth import device_auth_required
 from match_tracks.models import Match, Player, Team
 from match_tracks.rate_limit import rate_limited
@@ -354,7 +354,7 @@ def _is_number(value):
 @rate_limited('read')
 def get_formation(code):
     code = memberships.canonical_team_code(code) or code
-    denial = memberships.require_member(code)
+    denial = memberships.require_member(code) or entitlements.require_team_features(code)
     if denial:
         return denial
     memberships.ensure_team_roles(code)

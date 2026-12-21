@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 
 from match_tracks.models import LiveStatus, Player, Team
+from tests.helpers import grant_team_features
 
 
 def _live_body(**overrides):
@@ -155,9 +156,7 @@ def test_device_cannot_post_for_a_different_device(app, client, device_key, memb
     assert response.status_code == 403
 
 
-def test_live_is_free_even_with_entitlements_enforced(app, client, device_key, membership):
-    # V3 §0: a teammate's live match is visible whether or not they pay. The
-    # entitlement gate is removed from live (it stays only on §11 annotation).
+def test_live_needs_team_features_when_enforced(app, client, device_key, membership):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     team_code = 'LIVE-ENTITLE'
     device_headers = device_key('key-entitle', '1b6f9e0d-c6df-539d-924f-a55a98ae8fa0')
@@ -165,10 +164,15 @@ def test_live_is_free_even_with_entitlements_enforced(app, client, device_key, m
 
     without = client.post('/devices/1b6f9e0d-c6df-539d-924f-a55a98ae8fa0/live', headers=device_headers,
                           json=_live_body(team_code=team_code))
-    assert without.status_code == 204
+    assert without.status_code == 402
+    assert without.get_json() == {'reason': 'team_subscription_required', 'paywall': 'team'}
+    assert client.get(f'/teams/{team_code}/live', headers=device_headers).status_code == 402
 
-    read_without = client.get(f'/teams/{team_code}/live', headers=device_headers)
-    assert read_without.status_code == 200
+    grant_team_features(team_code)
+    with_features = client.post('/devices/1b6f9e0d-c6df-539d-924f-a55a98ae8fa0/live',
+                                headers=device_headers, json=_live_body(team_code=team_code))
+    assert with_features.status_code == 204
+    assert client.get(f'/teams/{team_code}/live', headers=device_headers).status_code == 200
 
 
 def test_live_rate_limit_returns_429(app, client, device_key, membership):

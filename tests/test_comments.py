@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 
 from match_tracks.models import Match, MatchComment, Player
+from tests.helpers import grant_team_features
 
 
 def _make_match(uuid, team_code=None):
@@ -167,23 +168,23 @@ def test_soft_deleted_comments_are_excluded(app, client, device_headers):
     assert ids == ['visible']
 
 
-def test_entitlement_gate_on_post_only(app, client, device_key, membership,
-                                       grant_entitlement):
+def test_team_features_gate_on_comments(app, client, device_key, membership):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     _make_match('match-entitle', team_code='CMT-ENTITLE')
     device_headers = device_key('key-cmt-entitle', 'f1ff0371-be9e-544e-8b0d-4c43e70307a7')
     membership('f1ff0371-be9e-544e-8b0d-4c43e70307a7', 'CMT-ENTITLE')
 
-    # Reads never require an entitlement.
     read_without = client.get('/matches/match-entitle/comments', headers=device_headers)
-    assert read_without.status_code == 200
+    assert read_without.status_code == 402
+    assert read_without.get_json() == {'reason': 'team_subscription_required', 'paywall': 'team'}
 
     post_without = client.post('/matches/match-entitle/comments', headers=device_headers,
                                json={'id': 'e-1', 'body': 'hi'})
     assert post_without.status_code == 402
-    assert post_without.get_json() == {'reason': 'entitlement_required'}
 
-    grant_entitlement('f1ff0371-be9e-544e-8b0d-4c43e70307a7', datetime.utcnow() + timedelta(days=30))
+    grant_team_features('CMT-ENTITLE')
+    assert client.get('/matches/match-entitle/comments',
+                      headers=device_headers).status_code == 200
     post_with = client.post('/matches/match-entitle/comments', headers=device_headers,
                             json={'id': 'e-1', 'body': 'hi'})
     assert post_with.status_code == 201

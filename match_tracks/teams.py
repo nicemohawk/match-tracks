@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks import memberships, payload_limits
+from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.models import (DeviceTeamMembership, JoinRequest, Match,
                                  Player, Team, TeamLineup, TeamNext)
@@ -103,12 +103,15 @@ def get_team(code):
     viewer = effective_device_id()
     members = _members_payload(team, canonical, viewer)  # backfills member_ids
     my_membership = memberships.active_membership(viewer, canonical)
+    features_active, features_until = entitlements.team_features_summary(canonical)
     body = {
         'code': memberships.advertised_code(team),
         'name': team.name,
         'created_at': _format_timestamp(team.created_at),
         'my_member_id': my_membership.member_id if my_membership else None,
         'members': members,
+        'team_features': features_active,
+        'team_features_until': _format_timestamp(features_until),
     }
 
     etag = _etag_for(body)
@@ -536,7 +539,8 @@ def get_team_matches(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
         return jsonify({'reason': 'unknown_team'}), 404
-    denial = memberships.require_member(canonical)
+    denial = (memberships.require_member(canonical)
+              or entitlements.require_team_features(canonical))
     if denial:
         return denial
 

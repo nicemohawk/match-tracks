@@ -181,12 +181,16 @@ def reconcile_session_events(match_uuid, team_code, device_id, events,
 def get_team_events(code):
     """Every team member's tagged events within the last ``since_hours``
     (default 6), oldest-first. Names respect ``initials_only`` (§5); unknown
-    ``kind`` strings pass through verbatim. Membership required; reads stay open
-    to any member (no entitlement — a lapsed coach can still review)."""
+    ``kind`` strings pass through verbatim. Membership required, then the
+    team's Team subscription (Team feature)."""
     canonical = memberships.canonical_team_code(code) or code
     member_denial = memberships.require_member(canonical)
     if member_denial:
         return member_denial
+
+    features_denial = entitlements.require_team_features(canonical)
+    if features_denial:
+        return features_denial
 
     try:
         since_hours = int(request.args.get('since_hours', DEFAULT_SINCE_HOURS))
@@ -240,7 +244,7 @@ def get_team_events(code):
 def annotate_event(match_uuid, event_id):
     """Set an event's ``coach_label`` (separate from the player's note).
     Idempotent overwrite; an empty/absent label clears it. Requires team
-    membership AND an active team entitlement (a coach write)."""
+    membership AND the team's active Team subscription (a coach write)."""
     # Resolve by event id alone. The path match_uuid may be the client's
     # unreliable per-launch live id (never the session uuid), so a coach_label
     # written against it must still land — and survive reconciliation, which
@@ -254,9 +258,9 @@ def annotate_event(match_uuid, event_id):
     if member_denial:
         return member_denial
 
-    entitlement_denial = entitlements.require_team_entitlement()
-    if entitlement_denial:
-        return entitlement_denial
+    features_denial = entitlements.require_team_features(row.team_code)
+    if features_denial:
+        return features_denial
 
     body = request.get_json(silent=True) or {}
     label = body.get('label')

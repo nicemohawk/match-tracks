@@ -1,38 +1,80 @@
-"""StoreKit 2 team-features entitlements (V2 §7).
+"""App Store subscriptions: Plus (device) and Team (per team) entitlements.
 
-Receipts arrive as StoreKit 2 signed transactions (JWS). Verification is
-pluggable via ``app.config['ENTITLEMENT_VERIFIER']`` (tests inject fakes);
-the default verifier decodes the JWS payload and, when the ``cryptography``
-package is available, verifies the ES256 signature against the x5c leaf
-certificate. Production deployments should additionally pin Apple's root
-certificates (App Store Server API validation is the gold standard).
+A subscription is one ``Entitlement`` row keyed by Apple's
+``originalTransactionId``. It is created or refreshed from two Apple-signed
+sources, both verified by the same JWS/x5c verifier:
+
+* the device's StoreKit 2 signed transaction (``POST /devices/<id>/receipt``),
+  which also links the row to the paying device;
+* App Store Server Notifications V2 (``POST /appstore/notifications``), which
+  keep status/expiry current even when the app is never opened.
+
+Plus belongs to the device and is only recorded. A Team subscription is
+attached by its payer to ONE team they captain/own; every member of that team
+then gets Team features (``require_team_features``) while it is active.
+
+Verification is pluggable via ``app.config['ENTITLEMENT_VERIFIER']`` (tests
+inject fakes for receipts); the default decodes the JWS and verifies the ES256
+signature against an x5c chain that must terminate at a pinned Apple root
+(``ENTITLEMENT_APPLE_ROOT_CERTS_PATH``).
 """
 
 import base64
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks.auth import device_auth_required, effective_device_id
-from match_tracks.memberships import actor_denial
-from match_tracks.models import Entitlement
+from match_tracks.memberships import (actor_denial, advertised_code,
+                                      canonical_team_code, log_audit,
+                                      principal_owns_team, role_of)
+from match_tracks.models import (AppStoreNotification, DeviceTeamMembership,
+                                 Entitlement, Team)
 from match_tracks.rate_limit import rate_limited
 
 entitlements_blueprint = Blueprint('entitlements', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
-
-# Only OUR products grant features: a valid Apple-signed receipt for another
-# app's ".team." product must not unlock anything here.
-DEFAULT_TEAM_PRODUCT_IDS = frozenset({'com.nicemohawk.MatchTracker.team.monthly'})
 DEFAULT_BUNDLE_ID = 'com.nicemohawk.MatchTracker'
+EPOCH = datetime(1970, 1, 1)
+
+# Only OUR products grant anything: a valid Apple-signed receipt for another
+# app's ".team." product must not unlock features here. One place for the
+# product -> kind map; ``ENTITLEMENT_PRODUCT_KINDS`` (dict) extends/overrides
+# it and ``ENTITLEMENT_ALLOWED_TEAM_PRODUCT_IDS`` replaces the team products.
+DEFAULT_PRODUCT_KINDS = {
+    'com.nicemohawk.MatchTracker.plus.yearly': 'plus',
+    'com.nicemohawk.MatchTracker.plus.monthly': 'plus',
+    'com.nicemohawk.MatchTracker.team.yearly': 'team',
+    # Legacy: still verified and honored, no longer offered for sale.
+    'com.nicemohawk.MatchTracker.team.monthly': 'team',
+}
+
+STATUS_ACTIVE = 'active'
+STATUS_GRACE = 'grace'
+STATUS_BILLING_RETRY = 'billing_retry'
+STATUS_EXPIRED = 'expired'
+STATUS_REFUNDED = 'refunded'
+STATUS_REVOKED = 'revoked'
+
+LEGACY_REFERENCE_PREFIX = 'legacy-'
 
 
-def allowed_team_product_ids():
-    """The exact product ids that grant the team entitlement."""
-    configured = current_app.config.get('ENTITLEMENT_ALLOWED_TEAM_PRODUCT_IDS')
-    return set(configured) if configured else set(DEFAULT_TEAM_PRODUCT_IDS)
+def product_kinds():
+    """The effective product id -> kind (``plus``|``team``) map."""
+    kinds = dict(DEFAULT_PRODUCT_KINDS)
+    configured_team_products = current_app.config.get('ENTITLEMENT_ALLOWED_TEAM_PRODUCT_IDS')
+    if configured_team_products:
+        kinds = {product_id: kind for product_id, kind in kinds.items() if kind != 'team'}
+        kinds.update({product_id: 'team' for product_id in configured_team_products})
+    kinds.update(current_app.config.get('ENTITLEMENT_PRODUCT_KINDS') or {})
+    return kinds
+
+
+def product_kind(product_id):
+    """``plus``, ``team`` or None for a product this app does not sell."""
+    return product_kinds().get(product_id)
 
 
 def expected_bundle_id():
@@ -52,10 +94,15 @@ def _base64url_decode(segment):
     return base64.urlsafe_b64decode(segment + padding)
 
 
-def default_jws_verifier(jws_string):
-    """Decode and verify a StoreKit 2 signed transaction.
+def _datetime_from_milliseconds(value):
+    """Naive-UTC datetime from epoch milliseconds, or None when absent/invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return EPOCH + timedelta(milliseconds=value)
 
-    Returns ``{'product_id', 'expires_at' (datetime), 'environment'}``.
+
+def decode_verified_jws(jws_string):
+    """Decode a StoreKit/App Store JWS and verify it; return its claims dict.
 
     Security model: a JWS is only trusted when its x5c certificate chain
     terminates at a PINNED root certificate loaded from the PEM file(s) at
@@ -70,13 +117,12 @@ def default_jws_verifier(jws_string):
         header_segment, payload_segment, signature_segment = jws_string.split('.')
         header = json.loads(_base64url_decode(header_segment))
         payload = json.loads(_base64url_decode(payload_segment))
-        product_id = payload['productId']
-        expires_ms = payload['expiresDate']
-        environment = payload.get('environment')
-    except (ValueError, KeyError, TypeError) as parse_error:
+        if not isinstance(payload, dict):
+            raise ValueError('JWS payload is not an object')
+    except (ValueError, KeyError, TypeError, AttributeError) as parse_error:
         raise InvalidReceipt(str(parse_error))
 
-    # Bind the transaction to THIS app: an Apple-signed receipt for another
+    # Bind the payload to THIS app: an Apple-signed receipt for another
     # bundle must not be replayable here. (StoreKit 2 transactions carry
     # bundleId; tolerate its absence only for injected test verifiers.)
     payload_bundle_id = payload.get('bundleId')
@@ -103,11 +149,39 @@ def default_jws_verifier(jws_string):
         _verify_jws_signature(header, header_segment, payload_segment,
                               signature_segment, trusted_roots)
 
+    return payload
+
+
+def transaction_from_payload(payload):
+    """Normalize verified StoreKit transaction claims.
+
+    Returns ``{'product_id', 'original_transaction_id', 'transaction_id',
+    'expires_at' (datetime), 'environment', 'signed_at' (datetime|None),
+    'revoked' (bool)}``; raises InvalidReceipt when essentials are missing.
+    """
+    try:
+        product_id = payload['productId']
+        original_transaction_id = str(payload['originalTransactionId'])
+        expires_at = _datetime_from_milliseconds(payload['expiresDate'])
+    except (KeyError, TypeError, ValueError) as parse_error:
+        raise InvalidReceipt(f'missing transaction field: {parse_error}')
+    if expires_at is None or not isinstance(product_id, str):
+        raise InvalidReceipt('malformed transaction')
+    transaction_id = payload.get('transactionId')
     return {
         'product_id': product_id,
-        'expires_at': datetime.utcfromtimestamp(expires_ms / 1000.0),
-        'environment': environment,
+        'original_transaction_id': original_transaction_id,
+        'transaction_id': str(transaction_id) if transaction_id is not None else None,
+        'expires_at': expires_at,
+        'environment': payload.get('environment'),
+        'signed_at': _datetime_from_milliseconds(payload.get('signedDate')),
+        'revoked': payload.get('revocationDate') is not None,
     }
+
+
+def default_jws_verifier(jws_string):
+    """Verify a StoreKit 2 signed transaction and return its normalized fields."""
+    return transaction_from_payload(decode_verified_jws(jws_string))
 
 
 def _load_pinned_root_certificates():
@@ -254,42 +328,274 @@ def _verify_certificate_signature(certificate, issuer):
         raise InvalidReceipt('unsupported issuer key type in x5c chain')
 
 
-def has_active_team_entitlement(device_id):
-    """True when the device holds an unexpired subscription to one of OUR
-    team products (exact product-id match — never a substring test)."""
-    if not device_id:
-        return False
-    now = datetime.utcnow()
-    team_products = allowed_team_product_ids()
-    for entitlement in Entitlement.objects(device_id=device_id.lower()):
-        if entitlement.product_id in team_products:
-            if entitlement.expires_at and entitlement.expires_at > now:
-                return True
+# --- status model -------------------------------------------------------------
+
+def is_active(entitlement, now=None):
+    """Whether the subscription currently grants access.
+
+    ``active`` -> before ``expires_at`` (or no expiry); ``grace`` -> before
+    ``grace_until``; every other status is inactive. Legacy rows (no status
+    stored) read as ``active`` until their expiry.
+    """
+    now = now or datetime.utcnow()
+    status = entitlement.status or STATUS_ACTIVE
+    if status == STATUS_ACTIVE:
+        return entitlement.expires_at is None or entitlement.expires_at > now
+    if status == STATUS_GRACE:
+        return entitlement.grace_until is not None and entitlement.grace_until > now
     return False
 
 
-def require_team_entitlement():
-    """None when the caller may use team write features; else (response, 402)."""
-    if not current_app.config.get('ENTITLEMENTS_ENFORCED', True):
-        return None
-    if has_active_team_entitlement(effective_device_id()):
-        return None
-    return jsonify({'reason': 'entitlement_required'}), 402
+def effective_status(entitlement, now=None):
+    """The stored status, with a lapsed active/grace reported as ``expired``."""
+    status = entitlement.status or STATUS_ACTIVE
+    if status in (STATUS_ACTIVE, STATUS_GRACE) and not is_active(entitlement, now):
+        return STATUS_EXPIRED
+    return status
 
 
-def _team_entitlement_json(device_id):
+def entitlement_reference(entitlement):
+    """The id the app uses in paths: Apple's originalTransactionId (legacy rows
+    that predate it are addressed as ``legacy-<object id>``)."""
+    return entitlement.original_transaction_id or f'{LEGACY_REFERENCE_PREFIX}{entitlement.pk}'
+
+
+def find_entitlement(reference):
+    if reference.startswith(LEGACY_REFERENCE_PREFIX):
+        try:
+            return Entitlement.objects(pk=reference[len(LEGACY_REFERENCE_PREFIX):]).first()
+        except Exception:
+            return None
+    return Entitlement.objects(original_transaction_id=reference).first()
+
+
+def _kind_of(entitlement):
+    # Always from the product map (never the stored field alone): a row for a
+    # product this app does not sell grants nothing.
+    return product_kind(entitlement.product_id)
+
+
+def has_active_team_entitlement(device_id):
+    """True when the device PAYS for an active subscription to one of OUR team
+    products (exact product-id match — never a substring test)."""
+    if not device_id:
+        return False
     now = datetime.utcnow()
-    team_products = allowed_team_product_ids()
-    newest_expiry = None
-    for entitlement in Entitlement.objects(device_id=device_id):
-        if entitlement.product_id in team_products:
-            if newest_expiry is None or (entitlement.expires_at
-                                         and entitlement.expires_at > newest_expiry):
-                newest_expiry = entitlement.expires_at
+    return any(_kind_of(entitlement) == 'team' and is_active(entitlement, now)
+               for entitlement in Entitlement.objects(device_id=device_id.lower()))
+
+
+# --- team features gate -------------------------------------------------------
+
+def team_features(team_code, now=None):
+    """``(active, until)`` for a team's Team features.
+
+    Active while any attached team subscription is active; ``until`` is the
+    latest moment such a subscription covers (None when unknown/not active).
+    """
+    now = now or datetime.utcnow()
+    until = None
+    active = False
+    if not team_code:
+        return False, None
+    for entitlement in Entitlement.objects(team_code=team_code):
+        if _kind_of(entitlement) != 'team' or not is_active(entitlement, now):
+            continue
+        active = True
+        covered_until = (entitlement.grace_until if entitlement.status == STATUS_GRACE
+                         else entitlement.expires_at)
+        if covered_until is not None and (until is None or covered_until > until):
+            until = covered_until
+    return active, until
+
+
+def entitlements_enforced():
+    return current_app.config.get('ENTITLEMENTS_ENFORCED', True)
+
+
+def team_features_summary(team_code):
+    """``(team_features: bool, until: datetime|None)`` as the app should show it.
+
+    With enforcement off (dev/test) every team has features.
+    """
+    if not entitlements_enforced():
+        return True, None
+    return team_features(team_code)
+
+
+def require_team_features(team_code):
+    """None when the team's Team features are active; else ``(response, 402)``.
+
+    Call AFTER authentication and membership so a non-member still gets 403.
+    """
+    if not entitlements_enforced():
+        return None
+    active, _ = team_features(team_code)
+    if active:
+        return None
+    return jsonify({'reason': 'team_subscription_required', 'paywall': 'team'}), 402
+
+
+# --- JSON ----------------------------------------------------------------------
+
+def _format(value):
+    return value.strftime(TIMESTAMP_FORMAT) if value else None
+
+
+def entitlements_json(device_id):
+    """Body of GET entitlements (and the receipt / attach responses)."""
+    now = datetime.utcnow()
+    rows = list(Entitlement.objects(device_id=device_id))
+
+    plus_rows = [row for row in rows if _kind_of(row) == 'plus']
+    team_rows = [row for row in rows if _kind_of(row) == 'team']
+
+    plus = None
+    if plus_rows:
+        best = max(plus_rows, key=lambda row: (is_active(row, now),
+                                               row.expires_at or datetime.min))
+        plus = {'product_id': best.product_id,
+                'status': effective_status(best, now),
+                'expires_at': _format(best.expires_at)}
+
+    team_subscriptions = []
+    for row in sorted(team_rows, key=lambda row: row.expires_at or datetime.min):
+        team = Team.objects(code=row.team_code).first() if row.team_code else None
+        team_subscriptions.append({
+            'original_transaction_id': entitlement_reference(row),
+            'product_id': row.product_id,
+            'status': effective_status(row, now),
+            'expires_at': _format(row.expires_at),
+            'team_code': advertised_code(team) if team else row.team_code,
+        })
+
+    # Pre-v4 shape, kept for older app builds: "does this device pay for Team".
+    newest_team_expiry = max((row.expires_at for row in team_rows if row.expires_at),
+                             default=None)
     return {
-        'active': bool(newest_expiry and newest_expiry > now),
-        'expires_at': newest_expiry.strftime(TIMESTAMP_FORMAT) if newest_expiry else None,
+        'plus': plus,
+        'team_subscriptions': team_subscriptions,
+        'team': {'active': any(is_active(row, now) for row in team_rows),
+                 'expires_at': _format(newest_team_expiry)},
     }
+
+
+# --- attaching a team subscription ----------------------------------------------
+
+def _team_covered_by_other(team_code, entitlement, now):
+    """True when a DIFFERENT active team subscription already covers the team."""
+    return any(other.pk != entitlement.pk and _kind_of(other) == 'team'
+               and is_active(other, now)
+               for other in Entitlement.objects(team_code=team_code))
+
+
+def _manageable_teams(device_id):
+    """Non-archived teams the device captains or owns."""
+    codes = {membership.team_code for membership in DeviceTeamMembership.objects(
+        device_id=device_id, role='captain', removed_at=None)}
+    codes |= {team.code for team in Team.objects(owner_device_id=device_id)}
+    teams = (Team.objects(code=code).first() for code in sorted(codes))
+    return [team for team in teams if team is not None and not team.archived]
+
+
+def _caller_manages(team):
+    return role_of(effective_device_id(), team.code) == 'captain' or principal_owns_team(team)
+
+
+def _attach(entitlement, team, now):
+    previous_code = entitlement.team_code
+    entitlement.team_code = team.code
+    entitlement.updated_at = now
+    entitlement.save()
+    reference = entitlement_reference(entitlement)
+    log_audit(team.code, 'team_subscription_attached', detail=f'original_transaction_id={reference}')
+    if previous_code:
+        log_audit(team.code, 'team_subscription_moved',
+                  detail=f'original_transaction_id={reference} from={previous_code}')
+
+
+def _detach(entitlement, now):
+    previous_code = entitlement.team_code
+    entitlement.team_code = None
+    entitlement.updated_at = now
+    entitlement.save()
+    log_audit(previous_code, 'team_subscription_detached',
+              detail=f'original_transaction_id={entitlement_reference(entitlement)}')
+
+
+def _auto_attach(entitlement, now):
+    """Attach a fresh active team subscription when the payer captains/owns
+    exactly one team (and no other active subscription already covers it)."""
+    if (entitlement.team_code or _kind_of(entitlement) != 'team'
+            or not is_active(entitlement, now)):
+        return
+    teams = _manageable_teams(entitlement.device_id)
+    if len(teams) == 1 and not _team_covered_by_other(teams[0].code, entitlement, now):
+        _attach(entitlement, teams[0], now)
+
+
+# --- applying Apple data ----------------------------------------------------------
+
+def _entitlement_for(product_id, kind, original_transaction_id, environment):
+    """The row for an originalTransactionId, created (as expired) if unknown.
+
+    Atomic upsert, so concurrent receipt + notification cannot duplicate it.
+    """
+    Entitlement.objects(original_transaction_id=original_transaction_id).update_one(
+        upsert=True,
+        set_on_insert__product_id=product_id,
+        set_on_insert__kind=kind,
+        set_on_insert__status=STATUS_EXPIRED,
+        set_on_insert__environment=environment)
+    return Entitlement.objects(original_transaction_id=original_transaction_id).first()
+
+
+def _is_stale(entitlement, signed_at):
+    """True when this payload is not newer than the newest one already applied."""
+    return (signed_at is not None and entitlement.last_signed_at is not None
+            and signed_at <= entitlement.last_signed_at)
+
+
+def _apply_receipt(transaction, device_id, now):
+    kind = product_kind(transaction['product_id'])
+    entitlement = _entitlement_for(transaction['product_id'], kind,
+                                   transaction['original_transaction_id'],
+                                   transaction['environment'])
+
+    if not _is_stale(entitlement, transaction['signed_at']):
+        if transaction['revoked']:
+            status = STATUS_REVOKED
+        elif transaction['expires_at'] > now:
+            status = STATUS_ACTIVE
+        elif entitlement.status in (STATUS_GRACE, STATUS_BILLING_RETRY):
+            status = entitlement.status  # renewal trouble Apple already told us about
+        else:
+            status = STATUS_EXPIRED
+        entitlement.status = status
+        entitlement.expires_at = transaction['expires_at']
+        if status == STATUS_ACTIVE:
+            entitlement.grace_until = None
+        if status == STATUS_REVOKED:
+            entitlement.revoked_at = entitlement.revoked_at or now
+        entitlement.transaction_id = transaction['transaction_id']
+        entitlement.environment = transaction['environment'] or entitlement.environment
+        if transaction['signed_at'] is not None:
+            entitlement.last_signed_at = transaction['signed_at']
+
+    if entitlement.device_id != device_id:
+        # A restore on a new device re-links the (Apple-verified) subscription;
+        # the team stays attached only if the new payer may manage that team.
+        entitlement.device_id = device_id
+        team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
+        if team is not None and not _caller_manages(team):
+            _detach(entitlement, now)
+    entitlement.kind = kind
+    entitlement.product_id = transaction['product_id']
+    entitlement.updated_at = now
+    entitlement.save()
+
+    _auto_attach(entitlement, now)
+    return entitlement
 
 
 # SUBMIT a StoreKit receipt
@@ -316,17 +622,23 @@ def submit_receipt(identifier):
 
     # Store only products this app sells; a foreign product id — even inside a
     # legitimately signed receipt — grants nothing and is rejected outright.
-    if verified['product_id'] not in allowed_team_product_ids():
+    if (product_kind(verified.get('product_id')) is None
+            or not verified.get('original_transaction_id')
+            or verified.get('expires_at') is None):
         return jsonify({'reason': 'invalid_receipt'}), 400
 
     device_id = str(identifier).lower()
-    Entitlement.objects(device_id=device_id,
-                        product_id=verified['product_id']).update_one(
-        set__expires_at=verified['expires_at'],
-        set__environment=verified.get('environment'),
-        upsert=True)
+    _apply_receipt({
+        'product_id': verified['product_id'],
+        'original_transaction_id': str(verified['original_transaction_id']),
+        'transaction_id': verified.get('transaction_id'),
+        'expires_at': verified['expires_at'],
+        'environment': verified.get('environment'),
+        'signed_at': verified.get('signed_at'),
+        'revoked': bool(verified.get('revoked')),
+    }, device_id, datetime.utcnow())
 
-    return jsonify({'entitlements': {'team': _team_entitlement_json(device_id)}})
+    return jsonify(entitlements_json(device_id))
 
 
 # READ entitlements
@@ -338,4 +650,205 @@ def get_entitlements(identifier):
     if denial:
         return denial
 
-    return jsonify({'team': _team_entitlement_json(str(identifier).lower())})
+    return jsonify(entitlements_json(str(identifier).lower()))
+
+
+def _payer_entitlement_or_denial(identifier, original_transaction_id):
+    """``(entitlement, None)`` for the paying device, else ``(None, denial)``."""
+    entitlement = find_entitlement(original_transaction_id)
+    if entitlement is None:
+        return None, (jsonify({'reason': 'unknown_entitlement'}), 404)
+    if entitlement.device_id != str(identifier).lower():
+        return None, (jsonify({'reason': 'not_payer'}), 403)
+    return entitlement, None
+
+
+# ATTACH (or move) a team subscription to a team the payer captains/owns
+@entitlements_blueprint.route(
+    '/devices/<identifier>/entitlements/<original_transaction_id>/team', methods=['PUT'])
+@device_auth_required
+@rate_limited('write')
+def attach_team_subscription(identifier, original_transaction_id):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+    entitlement, denial = _payer_entitlement_or_denial(identifier, original_transaction_id)
+    if denial:
+        return denial
+    if _kind_of(entitlement) != 'team':
+        return jsonify({'reason': 'not_a_team_subscription'}), 400
+
+    presented_code = (request.get_json(silent=True) or {}).get('team_code')
+    if not presented_code or not isinstance(presented_code, str):
+        return jsonify({'reason': 'team_code_required'}), 400
+    team = Team.objects(code=canonical_team_code(presented_code)).first()
+    if team is None:
+        return jsonify({'reason': 'unknown_team'}), 404
+    if not _caller_manages(team):
+        return jsonify({'reason': 'not_team_captain'}), 403
+
+    now = datetime.utcnow()
+    if not is_active(entitlement, now):
+        return jsonify({'reason': 'entitlement_inactive'}), 409
+    if entitlement.team_code == team.code:
+        return jsonify(entitlements_json(entitlement.device_id))  # already there
+    if _team_covered_by_other(team.code, entitlement, now):
+        return jsonify({'reason': 'team_already_covered'}), 409
+
+    _attach(entitlement, team, now)
+    return jsonify(entitlements_json(entitlement.device_id))
+
+
+# DETACH a team subscription from its team
+@entitlements_blueprint.route(
+    '/devices/<identifier>/entitlements/<original_transaction_id>/team', methods=['DELETE'])
+@device_auth_required
+@rate_limited('write')
+def detach_team_subscription(identifier, original_transaction_id):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+    entitlement, denial = _payer_entitlement_or_denial(identifier, original_transaction_id)
+    if denial:
+        return denial
+    if entitlement.team_code:
+        _detach(entitlement, datetime.utcnow())
+    return '', 204
+
+
+# --- App Store Server Notifications V2 --------------------------------------------
+
+# Notification types that change an entitlement. Every other type (TEST,
+# DID_CHANGE_RENEWAL_PREF, OFFER_REDEEMED, PRICE_INCREASE, ...) is only recorded.
+HANDLED_NOTIFICATION_TYPES = frozenset({
+    'SUBSCRIBED', 'DID_RENEW', 'EXPIRED', 'GRACE_PERIOD_EXPIRED', 'DID_FAIL_TO_RENEW',
+    'REFUND', 'REVOKE', 'REFUND_REVERSED', 'RENEWAL_EXTENDED', 'DID_CHANGE_RENEWAL_STATUS',
+})
+
+
+def _apply_notification(entitlement, notification_type, subtype, transaction,
+                        renewal_info, now):
+    """Mutate ``entitlement`` (not saved) for one HANDLED notification type."""
+    expires_at = transaction['expires_at']
+    still_valid = expires_at > now
+
+    if notification_type in ('SUBSCRIBED', 'DID_RENEW'):
+        entitlement.status = STATUS_ACTIVE
+        entitlement.expires_at = expires_at
+        entitlement.grace_until = None
+        entitlement.revoked_at = None
+    elif notification_type == 'EXPIRED' or notification_type == 'GRACE_PERIOD_EXPIRED':
+        entitlement.status = STATUS_EXPIRED
+        entitlement.expires_at = expires_at
+        entitlement.grace_until = None
+    elif notification_type == 'DID_FAIL_TO_RENEW':
+        entitlement.expires_at = expires_at
+        if subtype == 'GRACE_PERIOD':
+            entitlement.status = STATUS_GRACE
+            entitlement.grace_until = _datetime_from_milliseconds(
+                (renewal_info or {}).get('gracePeriodExpiresDate'))
+        else:
+            entitlement.status = STATUS_BILLING_RETRY
+            entitlement.grace_until = None
+    elif notification_type in ('REFUND', 'REVOKE'):
+        entitlement.status = (STATUS_REFUNDED if notification_type == 'REFUND'
+                              else STATUS_REVOKED)
+        entitlement.expires_at = expires_at
+        entitlement.revoked_at = now
+    elif notification_type == 'REFUND_REVERSED':
+        entitlement.status = STATUS_ACTIVE if still_valid else STATUS_EXPIRED
+        entitlement.expires_at = expires_at
+        entitlement.grace_until = None
+        entitlement.revoked_at = None
+    elif notification_type == 'RENEWAL_EXTENDED':
+        entitlement.expires_at = expires_at
+        if entitlement.status in (STATUS_ACTIVE, STATUS_EXPIRED):
+            entitlement.status = STATUS_ACTIVE if still_valid else STATUS_EXPIRED
+    elif notification_type == 'DID_CHANGE_RENEWAL_STATUS':
+        if entitlement.expires_at is None:  # first sight of this subscription
+            entitlement.status = STATUS_ACTIVE if still_valid else STATUS_EXPIRED
+            entitlement.expires_at = expires_at
+        if subtype == 'AUTO_RENEW_ENABLED':
+            entitlement.auto_renew = True
+        elif subtype == 'AUTO_RENEW_DISABLED':
+            entitlement.auto_renew = False
+
+    if (renewal_info and notification_type != 'DID_CHANGE_RENEWAL_STATUS'
+            and renewal_info.get('autoRenewStatus') in (0, 1)):
+        entitlement.auto_renew = bool(renewal_info['autoRenewStatus'])
+
+
+def _record_notification(notification_uuid, notification_type, subtype,
+                         original_transaction_id, signed_at, environment):
+    from mongoengine import NotUniqueError
+    try:
+        AppStoreNotification(
+            notification_uuid=notification_uuid, notification_type=notification_type,
+            subtype=subtype, original_transaction_id=original_transaction_id,
+            signed_date=signed_at, environment=environment).save(force_insert=True)
+    except NotUniqueError:
+        pass  # a concurrent duplicate recorded it first
+
+
+# RECEIVE an App Store Server Notification V2 (public: Apple signs, we verify)
+@entitlements_blueprint.route('/appstore/notifications', methods=['POST'])
+@rate_limited('appstore', unauthenticated=True)
+def receive_appstore_notification():
+    signed_payload = (request.get_json(silent=True) or {}).get('signedPayload')
+    if not signed_payload or not isinstance(signed_payload, str):
+        return jsonify({'reason': 'signed_payload_required'}), 400
+
+    try:
+        payload = decode_verified_jws(signed_payload)
+        notification_uuid = payload.get('notificationUUID')
+        notification_type = payload.get('notificationType')
+        if not notification_uuid or not notification_type:
+            raise InvalidReceipt('notification lacks a uuid or type')
+        subtype = payload.get('subtype')
+        signed_at = _datetime_from_milliseconds(payload.get('signedDate'))
+        data = payload.get('data') or {}
+        if data.get('bundleId') != expected_bundle_id() and (data or notification_type != 'TEST'):
+            return jsonify({'reason': 'wrong_bundle'}), 400
+
+        transaction = None
+        if data.get('signedTransactionInfo'):
+            transaction = transaction_from_payload(
+                decode_verified_jws(data['signedTransactionInfo']))
+        renewal_info = (decode_verified_jws(data['signedRenewalInfo'])
+                        if data.get('signedRenewalInfo') else None)
+    except VerifierUnavailable:
+        return jsonify({'reason': 'verifier_unavailable'}), 503  # Apple retries
+    except InvalidReceipt:
+        return jsonify({'reason': 'invalid_notification'}), 400
+
+    if AppStoreNotification.objects(notification_uuid=notification_uuid).first():
+        return jsonify({'status': 'duplicate'}), 200
+
+    environment = data.get('environment') or (transaction or {}).get('environment')
+    original_transaction_id = (transaction or {}).get('original_transaction_id')
+    outcome = 'recorded'
+
+    kind = product_kind(transaction['product_id']) if transaction else None
+    if (notification_type in HANDLED_NOTIFICATION_TYPES and transaction is not None
+            and kind is not None):
+        now = datetime.utcnow()
+        entitlement = _entitlement_for(transaction['product_id'], kind,
+                                       original_transaction_id, environment)
+        if _is_stale(entitlement, signed_at):
+            outcome = 'stale'
+        else:
+            _apply_notification(entitlement, notification_type, subtype,
+                                transaction, renewal_info, now)
+            entitlement.transaction_id = transaction['transaction_id']
+            entitlement.kind = kind
+            entitlement.product_id = transaction['product_id']
+            entitlement.environment = environment or entitlement.environment
+            if signed_at is not None:
+                entitlement.last_signed_at = signed_at
+            entitlement.updated_at = now
+            entitlement.save()
+            outcome = 'applied'
+
+    _record_notification(notification_uuid, notification_type, subtype,
+                         original_transaction_id, signed_at, environment)
+    return jsonify({'status': outcome}), 200

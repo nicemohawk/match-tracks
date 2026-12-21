@@ -274,14 +274,49 @@ class DeviceTeamMembership(db.Document):
 
 
 class Entitlement(db.Document):
-    """A verified StoreKit subscription for one device."""
+    """One App Store subscription, keyed by Apple's ``original_transaction_id``.
+
+    ``kind`` is ``plus`` (belongs to the paying device; recorded only) or
+    ``team`` (attached to ONE team via ``team_code``, the team's immutable code;
+    every member of that team gets Team features while it is active).
+    ``device_id`` is the payer, null until a receipt links it (a server
+    notification can arrive first). ``last_signed_at`` is the ``signedDate`` of
+    the newest payload applied, so out-of-order notifications cannot regress it.
+
+    Legacy (pre-v4) rows have no ``original_transaction_id``/``kind``/``status``
+    fields: ``status`` defaults to ``active`` on read, so they stay active until
+    ``expires_at``; ``scripts/migrate_entitlements_v4.py`` backfills them.
+    """
     meta = {
         'collection': 'entitlements',
-        'indexes': [{'fields': ['device_id', 'product_id'], 'unique': True}],
+        'indexes': [{'fields': ['original_transaction_id'], 'unique': True, 'sparse': True},
+                    'device_id', 'team_code'],
     }
-    device_id = db.StringField(required=True)
+    original_transaction_id = db.StringField()
+    transaction_id = db.StringField(null=True)
     product_id = db.StringField(required=True)
+    kind = db.StringField(null=True)  # plus | team
+    device_id = db.StringField(null=True)  # payer (lowercase device id)
+    team_code = db.StringField(null=True)  # kind team only; immutable team code
+    status = db.StringField(default='active')  # active|grace|billing_retry|expired|refunded|revoked
     expires_at = db.DateTimeField(null=True)
+    grace_until = db.DateTimeField(null=True)
+    auto_renew = db.BooleanField(null=True)
+    environment = db.StringField(null=True)
+    last_signed_at = db.DateTimeField(null=True)
+    updated_at = db.DateTimeField(null=True)
+    revoked_at = db.DateTimeField(null=True)
+
+
+class AppStoreNotification(db.Document):
+    """One App Store Server Notification V2 already processed (idempotency)."""
+    meta = {'collection': 'appstore_notifications'}
+    notification_uuid = db.StringField(primary_key=True)
+    notification_type = db.StringField(null=True)
+    subtype = db.StringField(null=True)
+    original_transaction_id = db.StringField(null=True)
+    signed_date = db.DateTimeField(null=True)
+    received_at = db.DateTimeField(default=datetime.utcnow)
     environment = db.StringField(null=True)
 
 
