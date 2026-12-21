@@ -78,10 +78,13 @@ class Config(object):
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
 
     # Apple environments whose purchases grant entitlements. Production AND Sandbox
-    # by default because App Review buys in Sandbox against the production server;
-    # set to "Production" once review is done. Comma-separated or JSON list.
+    # by default because App Review buys in Sandbox against the production server
+    # (every review, so keep it). Comma-separated or JSON list.
     ENTITLEMENT_ALLOWED_ENVIRONMENTS = _list_env('ENTITLEMENT_ALLOWED_ENVIRONMENTS') or {
         'Production', 'Sandbox'}
+    # D14: a Sandbox entitlement lasts at most this many days from when it is
+    # applied (a newer Sandbox transaction renews it); 0 rejects Sandbox outright.
+    ENTITLEMENT_SANDBOX_MAX_DAYS = int(os.environ.get('ENTITLEMENT_SANDBOX_MAX_DAYS', 7))
 
     # Last day (ISO date, UTC) of the complimentary Team features given to every
     # team that existed at launch; read on each check. "none" switches it off.

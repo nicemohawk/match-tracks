@@ -80,6 +80,11 @@ where it would be an operator (admin) key.
   `{plus: {product_id, status, expires_at}|null, team_subscriptions: [{original_transaction_id, product_id, status, expires_at, team_code|null}], team: {active, expires_at}}`
   (`team` is the old shape, kept for older builds). `status` ∈
   active|grace|billing_retry|expired|refunded|revoked.
+  Sandbox purchases (TestFlight, App Review) are accepted, but their
+  `expires_at` is at most `ENTITLEMENT_SANDBOX_MAX_DAYS` (default 7) days after
+  the server applied them, whatever Apple's `expiresDate`; a Production
+  subscription takes precedence. With the cap set to 0 they get
+  `400 environment_not_allowed`.
 - **Purchase binding.** Pass `Product.PurchaseOption.appAccountToken(UUID(uuidString: deviceID))`
   on every purchase, so Apple's signed transaction carries `appAccountToken` =
   the purchasing device id. The device id and secret MUST live in the Keychain
@@ -97,8 +102,11 @@ where it would be an operator (admin) key.
 - **New device id** (Keychain lost, new phone): the new device calls
   `POST /devices/<new>/entitlements/<original_transaction_id>/transfer`
   `{from_device_id, from_device_secret}` (the old device's secret). Errors:
-  `403 transfer_proof_invalid`, `403 device_secret_revoked`, `403 not_payer`,
-  `400 transfer_proof_required|invalid_device_id|same_device`, `404 unknown_entitlement`.
+  `403 transfer_proof_invalid`, `403 device_secret_revoked`, `403 not_payer`
+  (also for an unknown `original_transaction_id`; the proof is checked first),
+  `400 transfer_proof_required|invalid_device_id|same_device`.
+  After a transfer the old device can no longer reclaim the subscription with a
+  receipt (`403 account_token_mismatch`); only an operator move undoes it.
   The team is detached if the new device cannot manage it. Receipts from the new
   device then succeed (keep sending the original purchase's `appAccountToken`
   untouched; the server accepts it for the new payer).

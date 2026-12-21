@@ -67,6 +67,8 @@ LEGACY_REFERENCE_PREFIX = 'legacy-'
 # Grandfathered teams (T11-06): the row's ``source`` and ``product_id``.
 LEGACY_COMPLIMENTARY_SOURCE = 'legacy_complimentary'
 DEFAULT_ALLOWED_ENVIRONMENTS = ('Production', 'Sandbox')
+SANDBOX = 'Sandbox'
+DEFAULT_SANDBOX_MAX_DAYS = 7
 
 # Apple's marker extensions on StoreKit/App Store signing certificates.
 APPLE_STOREKIT_LEAF_OID = '1.2.840.113635.100.6.11.1'
@@ -94,10 +96,28 @@ def allowed_environments():
 
     ``ENTITLEMENT_ALLOWED_ENVIRONMENTS`` (iterable); default Production and
     Sandbox, because App Review purchases in Sandbox against the production
-    server. Set to just ``Production`` once review is done.
+    server at every review. ``ENTITLEMENT_SANDBOX_MAX_DAYS=0`` removes Sandbox.
     """
     configured = current_app.config.get('ENTITLEMENT_ALLOWED_ENVIRONMENTS')
-    return set(configured) if configured else set(DEFAULT_ALLOWED_ENVIRONMENTS)
+    environments = set(configured) if configured else set(DEFAULT_ALLOWED_ENVIRONMENTS)
+    if sandbox_max_days() <= 0:
+        environments.discard(SANDBOX)
+    return environments
+
+
+def sandbox_max_days():
+    return int(current_app.config.get('ENTITLEMENT_SANDBOX_MAX_DAYS', DEFAULT_SANDBOX_MAX_DAYS))
+
+
+def _capped_expiry(environment, expires_at, now, original_transaction_id):
+    """D14: a free Sandbox purchase (App Review, TestFlight) grants at most
+    ``ENTITLEMENT_SANDBOX_MAX_DAYS`` from when it is applied; logged so
+    Sandbox grants can be counted."""
+    if environment != SANDBOX:
+        return expires_at
+    current_app.logger.info('sandbox entitlement: originalTransactionId %s applied',
+                            original_transaction_id)
+    return min(expires_at, now + timedelta(days=sandbox_max_days()))
 
 
 def expected_bundle_id():
@@ -493,11 +513,13 @@ def team_features(team_code, now=None):
     Active while any attached team subscription is active; ``until`` is the
     latest moment such a subscription covers (None when unknown/not active).
     Otherwise a grandfathered team is active until the complimentary period
-    ends: a real subscription always takes precedence.
+    ends: a real subscription always takes precedence. An active Production
+    subscription also takes precedence over Sandbox ones (D14).
     """
     now = now or datetime.utcnow()
     until = None
     active = False
+    production_active = False
     complimentary = False
     if not team_code:
         return False, None
@@ -506,6 +528,10 @@ def team_features(team_code, now=None):
             complimentary = True
             continue
         if _kind_of(entitlement) != 'team' or not is_active(entitlement, now):
+            continue
+        if entitlement.environment != SANDBOX and not production_active:
+            production_active, until = True, None  # forget Sandbox coverage
+        elif entitlement.environment == SANDBOX and production_active:
             continue
         active = True
         covered_until = (entitlement.grace_until if entitlement.status == STATUS_GRACE
@@ -562,7 +588,7 @@ def entitlements_json(device_id):
 
     plus = None
     if plus_rows:
-        best = max(plus_rows, key=lambda row: (is_active(row, now),
+        best = max(plus_rows, key=lambda row: (is_active(row, now), row.environment != SANDBOX,
                                                row.expires_at or datetime.min))
         plus = {'product_id': best.product_id,
                 'status': effective_status(best, now),
@@ -595,9 +621,11 @@ def entitlements_json(device_id):
 # --- attaching a team subscription ----------------------------------------------
 
 def _team_covered_by_other(team_code, entitlement, now):
-    """True when a DIFFERENT active team subscription already covers the team."""
+    """True when a DIFFERENT active team subscription already covers the team.
+    Sandbox coverage never blocks a Production subscription (D14)."""
     return any(other.pk != entitlement.pk and _kind_of(other) == 'team'
                and is_active(other, now)
+               and (other.environment != SANDBOX or entitlement.environment == SANDBOX)
                for other in Entitlement.objects(team_code=team_code))
 
 
@@ -718,7 +746,10 @@ def _receipt_binding_denial(existing, token, device_id):
     binding_token = token or stored_token
     payer = existing.device_id if existing is not None else None
     if binding_token:
-        if payer == device_id or binding_token == device_id:
+        # The token's device may claim back a row an operator moved, but not
+        # one its owner transferred away with proof (S12B-1).
+        moved_by_transfer = existing is not None and existing.payer_moved_by == 'transfer'
+        if payer == device_id or (binding_token == device_id and not moved_by_transfer):
             return None
         return 'account_token_mismatch', 403
     if payer is None or payer == device_id:
@@ -740,6 +771,10 @@ def _absorb_legacy_rows(entitlement, now):
             log_audit(legacy_row.team_code, 'team_subscription_attached',
                       detail=(f'original_transaction_id={entitlement.original_transaction_id} '
                               f'absorbed={entitlement_reference(legacy_row)}'))
+        elif legacy_row.team_code and legacy_row.team_code != entitlement.team_code:
+            log_audit(legacy_row.team_code, 'team_subscription_detached',
+                      detail=(f'original_transaction_id={entitlement_reference(legacy_row)} '
+                              f'absorbed_into={entitlement.original_transaction_id}'))
         legacy_row.delete()
 
 
@@ -757,7 +792,20 @@ def _apply_receipt(transaction, device_id, now):
     entitlement = _entitlement_for(transaction['product_id'], kind,
                                    transaction['original_transaction_id'],
                                    transaction['environment'], token)
+    if entitlement.device_id is None:
+        # Claim the payer atomically: of two racing first submissions only one
+        # links, and the other is judged again against the winner (S12B-3).
+        claim = {'set__device_id': device_id}
+        if not (token or entitlement.app_account_token):
+            claim['set__claimed_without_token'] = True
+        claimed = Entitlement.objects(pk=entitlement.pk, device_id=None).update_one(**claim)
+        entitlement.reload()
+        if not claimed:
+            denial = _receipt_binding_denial(entitlement, token, device_id)
+            if denial:
+                return None, denial
 
+    applied = False
     if not _is_stale(entitlement, transaction['signed_at']):
         if transaction['revoked']:
             status = STATUS_REVOKED
@@ -780,19 +828,19 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.kind = kind
         entitlement.product_id = transaction['product_id']
         entitlement.updated_at = now
-        _save_if_newer(entitlement, transaction['signed_at'])
+        applied = _save_if_newer(entitlement, transaction['signed_at'])
 
     if token and not entitlement.app_account_token:
         entitlement.app_account_token = token
-    if entitlement.device_id is None and not (token or entitlement.app_account_token):
-        entitlement.claimed_without_token = True
     if entitlement.device_id != device_id:
-        # Only reached when the binding rules allowed it: a first link, or the
-        # original purchaser (token == device) claiming back a row an operator
-        # moved away. The team stays attached only if the new payer manages it.
+        # Only reached when the binding rules allowed it: the original
+        # purchaser (token == device) claiming back a row an operator moved
+        # away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
-    _absorb_legacy_rows(entitlement, now)
+    if applied and is_active(entitlement, now):
+        # A stale or lapsed receipt must not delete a working legacy row (S14-5).
+        _absorb_legacy_rows(entitlement, now)
     entitlement.updated_at = now
     entitlement.save()
 
@@ -839,17 +887,20 @@ def submit_receipt(identifier):
         return jsonify({'reason': 'family_shared_not_supported'}), 403
 
     device_id = str(identifier).lower()
+    now = datetime.utcnow()
+    original_transaction_id = str(verified['original_transaction_id'])
     _, denial = _apply_receipt({
         'app_account_token': (str(verified['app_account_token']).lower()
                               if verified.get('app_account_token') else None),
         'product_id': verified['product_id'],
-        'original_transaction_id': str(verified['original_transaction_id']),
+        'original_transaction_id': original_transaction_id,
         'transaction_id': verified.get('transaction_id'),
-        'expires_at': verified['expires_at'],
+        'expires_at': _capped_expiry(verified.get('environment'), verified['expires_at'],
+                                     now, original_transaction_id),
         'environment': verified.get('environment'),
         'signed_at': verified.get('signed_at'),
         'revoked': bool(verified.get('revoked')),
-    }, device_id, datetime.utcnow())
+    }, device_id, now)
     if denial:
         reason, status = denial
         return jsonify({'reason': reason}), status
@@ -941,9 +992,6 @@ def transfer_subscription(identifier, original_transaction_id):
     denial = actor_denial(identifier)
     if denial:
         return denial
-    entitlement = find_entitlement(original_transaction_id)
-    if entitlement is None:
-        return jsonify({'reason': 'unknown_entitlement'}), 404
 
     json_data = request.get_json(silent=True) or {}
     from_device_id = json_data.get('from_device_id')
@@ -958,18 +1006,21 @@ def transfer_subscription(identifier, original_transaction_id):
     if from_device_id == new_device_id:
         return jsonify({'reason': 'same_device'}), 400
 
-    # Proof first, so a wrong secret reveals nothing about who pays.
+    # Proof first, so a wrong secret reveals nothing about who pays or which
+    # originalTransactionIds exist; an unknown one then reads as not_payer (S12B-2).
     record = DeviceSecret.objects(device_id=from_device_id).first()
     if record is None or not hmac.compare_digest(
             record.secret_hash, hash_device_secret(from_device_secret)):
         return jsonify({'reason': 'transfer_proof_invalid'}), 403
     if record.revoked_at is not None:
         return jsonify({'reason': 'device_secret_revoked'}), 403
-    if entitlement.device_id != from_device_id:
+    entitlement = find_entitlement(original_transaction_id)
+    if entitlement is None or entitlement.device_id != from_device_id:
         return jsonify({'reason': 'not_payer'}), 403
 
     now = datetime.utcnow()
     entitlement.device_id = new_device_id
+    entitlement.payer_moved_by = 'transfer'
     entitlement.updated_at = now
     entitlement.save()
     log_audit(entitlement.team_code, 'subscription_transferred',
@@ -1010,6 +1061,7 @@ def operator_reassign_payer(original_transaction_id):
     operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
     now = datetime.utcnow()
     entitlement.device_id = new_device_id
+    entitlement.payer_moved_by = 'operator'
     entitlement.updated_at = now
     entitlement.save()
     log_audit(entitlement.team_code, 'subscription_payer_reassigned',
@@ -1185,6 +1237,8 @@ def receive_appstore_notification():
             outcome = 'family_shared_not_supported'
     if (outcome == 'recorded' and notification_type in HANDLED_NOTIFICATION_TYPES
             and transaction is not None and kind is not None):
+        transaction['expires_at'] = _capped_expiry(environment, transaction['expires_at'],
+                                                   now, original_transaction_id)
         entitlement = _entitlement_for(transaction['product_id'], kind,
                                        original_transaction_id, environment, token)
         if token and entitlement.app_account_token and token != entitlement.app_account_token:
