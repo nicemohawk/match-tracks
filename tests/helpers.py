@@ -232,3 +232,15 @@ def make_match_stats(total_distance_m=0.0, time_on_pitch_s=0.0, sprint_count=0,
     if position_side is not None:
         stats['position_side'] = position_side
     return stats
+
+
+def create_team(client, headers=None, name=None, **body):
+    """Create a team via POST /teams and return its server-generated code.
+
+    Defaults to the admin test key (an unowned team); pass device headers to make
+    that device the owner.
+    """
+    headers = headers or {'Authorization': 'APIKey hi-bob'}
+    response = client.post('/teams', json={'name': name, **body}, headers=headers)
+    assert response.status_code == 201, response.get_data(as_text=True)
+    return response.get_json()['team']['code']

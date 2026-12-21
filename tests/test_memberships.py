@@ -15,6 +15,7 @@ from flask import jsonify
 from match_tracks.auth import auth, effective_device_id
 from match_tracks.memberships import is_member
 from match_tracks.models import DeviceTeamMembership, Player, Team
+from tests.helpers import create_team
 
 
 def _register_effective_device_id_route(app):
@@ -33,10 +34,10 @@ def _register_effective_device_id_route(app):
 
 # --- join / rejoin --------------------------------------------------------
 
-def test_join_team_creates_membership_and_auto_creates_team_stub(client, device_key):
+def test_join_team_creates_membership(client, device_key):
     device_uuid = '3905b5c1-a5e1-50b1-9f3f-77722c58257d'
     headers = device_key('memtest-join-key', device_uuid)
-    team_code = 'memtest-join-team'
+    team_code = create_team(client)
 
     response = client.post(f'/devices/{device_uuid}/teams', json={'team_code': team_code},
                             headers=headers)
@@ -51,10 +52,22 @@ def test_join_team_creates_membership_and_auto_creates_team_stub(client, device_
     assert team.name is None
 
 
+def test_join_unknown_team_code_returns_404_and_creates_nothing(client, device_key):
+    device_uuid = '3905b5c1-a5e1-50b1-9f3f-77722c58257e'
+    headers = device_key('memtest-unknown-key', device_uuid)
+
+    response = client.post(f'/devices/{device_uuid}/teams', json={'team_code': 'NOSUCHCODE'},
+                           headers=headers)
+    assert response.status_code == 404
+    assert response.get_json() == {'reason': 'team_not_found'}
+    assert Team.objects(code='NOSUCHCODE').first() is None
+    assert DeviceTeamMembership.objects(device_id=device_uuid).first() is None
+
+
 def test_rejoin_team_returns_200_joined_false(client, device_key):
     device_uuid = '491463ab-4624-52e5-9cb5-97afa9153ebc'
     headers = device_key('memtest-rejoin-key', device_uuid)
-    team_code = 'memtest-rejoin-team'
+    team_code = create_team(client)
 
     first_response = client.post(f'/devices/{device_uuid}/teams', json={'team_code': team_code},
                                   headers=headers)
@@ -114,7 +127,7 @@ def test_list_teams_returns_team_name_and_joined_at_sorted(client, device_key):
 def test_delete_membership_removes_and_is_idempotent(client, device_key):
     device_uuid = 'e96b2027-f8c9-511e-8e41-29b9351f301c'
     headers = device_key('memtest-delete-key', device_uuid)
-    team_code = 'memtest-delete-team'
+    team_code = create_team(client)
 
     join_response = client.post(f'/devices/{device_uuid}/teams', json={'team_code': team_code},
                                  headers=headers)
@@ -152,7 +165,7 @@ def test_actor_rule_forbids_other_device_for_post_get_delete(client, device_key)
 def test_actor_rule_admin_may_act_for_any_device(client, admin_headers):
     device_uuid = 'b9872de8-b815-56ef-87f2-81ddff67fcb4'
     response = client.post(f'/devices/{device_uuid}/teams',
-                            json={'team_code': 'memtest-actor-admin-team'}, headers=admin_headers)
+                            json={'team_code': create_team(client)}, headers=admin_headers)
     assert response.status_code == 201
 
 

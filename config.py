@@ -52,6 +52,9 @@ class Config(object):
     # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
 
+    # Length of server-generated team join codes (see memberships.generate_unique_team_code).
+    TEAM_CODE_LENGTH = int(os.environ.get('TEAM_CODE_LENGTH', 8))
+
 
 class ProductionConfig(Config):
     MONGODB_HOST = os.environ.get('MONGO_URL', None)

@@ -8,28 +8,25 @@ from other test files sharing the process.
 """
 
 from match_tracks.models import DeviceTeamMembership, Player, Team
-from tests.helpers import (make_extended_session_payload, make_match_track,
+from tests.helpers import (create_team, make_extended_session_payload, make_match_track,
                            new_uuid, register_device)
 
 VENUE_LAT, VENUE_LON = 39.0, -82.0
 
 
-def _own_team(client, device_key, membership, code, name='Owners FC',
+def _own_team(client, device_key, membership, name='Owners FC',
               key='tadmin-owner-key', device='tadmin-owner'):
-    """Create a team owned by a device that is also a member, return its headers."""
+    """Create a team owned by a device that is also a member; return (headers, code)."""
     headers = device_key(key, device)
-    response = client.post('/teams', json={'code': code, 'name': name}, headers=headers)
-    assert response.status_code == 201, response.get_data(as_text=True)
-    assert response.get_json()['team']['code'] == code
+    code = create_team(client, headers, name=name)
     membership(device, code)  # owner joins their own team so GET is permitted
-    return headers
+    return headers, code
 
 
 # 1. Device creates a team → owner set (model); V3 §2 GET returns the members
 #    view (owner id never exposed).
 def test_create_sets_owner_and_get_returns_members(client, device_key, membership):
-    code = 'tadmin-owned-1'
-    owner_headers = _own_team(client, device_key, membership, code)
+    owner_headers, code = _own_team(client, device_key, membership)
 
     team = Team.objects(code=code).first()
     assert team.owner_device_id == 'tadmin-owner'
@@ -52,8 +49,7 @@ def test_create_sets_owner_and_get_returns_members(client, device_key, membershi
 
 # 2. Non-owner PATCH → 403; owner PATCH renames → 200 and GET reflects it.
 def test_patch_owner_only_and_renames(client, device_key, membership):
-    code = 'tadmin-owned-2'
-    owner_headers = _own_team(client, device_key, membership, code)
+    owner_headers, code = _own_team(client, device_key, membership)
 
     stranger_headers = device_key('tadmin-s2-key', 'tadmin-s2')
     membership('tadmin-s2', code)
@@ -74,8 +70,7 @@ def test_patch_owner_only_and_renames(client, device_key, membership):
 # 3. Owner DELETE archives; GET shows archived; stats still return; join → 409.
 def test_delete_archives_but_preserves_stats_and_blocks_join(client, admin_headers,
                                                              device_key, membership):
-    code = 'tadmin-owned-3'
-    owner_headers = _own_team(client, device_key, membership, code)
+    owner_headers, code = _own_team(client, device_key, membership)
 
     archived = client.delete(f'/teams/{code}', headers=owner_headers)
     assert archived.status_code == 200
@@ -103,8 +98,7 @@ def test_delete_archives_but_preserves_stats_and_blocks_join(client, admin_heade
 
 # 4. PATCH {archived:false} unarchives; join allowed again.
 def test_unarchive_reopens_joins(client, device_key, membership):
-    code = 'tadmin-owned-4'
-    owner_headers = _own_team(client, device_key, membership, code)
+    owner_headers, code = _own_team(client, device_key, membership)
 
     client.delete(f'/teams/{code}', headers=owner_headers)
     unarchived = client.patch(f'/teams/{code}', json={'archived': False},
@@ -121,10 +115,10 @@ def test_unarchive_reopens_joins(client, device_key, membership):
 
 # 5. A member claims an unowned auto-created team; a second device claiming → 403.
 def test_claim_unowned_then_second_claim_forbidden(client, device_key):
-    code = 'tadmin-claimable'
+    code = create_team(client)
 
     first_headers = device_key('tadmin-c1-key', '2ba408db-9dac-58cb-a99a-7c9282979477')
-    # Joining an unknown team auto-creates an unowned stub and joins the device.
+    # An admin-created team is unowned; the first joiner joins it as captain.
     joined = client.post('/devices/2ba408db-9dac-58cb-a99a-7c9282979477/teams', json={'team_code': code},
                          headers=first_headers)
     assert joined.status_code == 201
@@ -148,29 +142,22 @@ def test_claim_unowned_then_second_claim_forbidden(client, device_key):
     assert stolen.get_json() == {'reason': 'already_owned'}
 
 
-# 6. POST /teams owned by another device → 409; by the owner → 200 (updates name).
-def test_post_teams_ownership_conflict_and_owner_update(client, device_key, membership):
-    code = 'tadmin-owned-6'
-    owner_headers = _own_team(client, device_key, membership, code, name='Original')
+# 6. POST /teams never adopts an existing team: a supplied code is ignored.
+def test_post_teams_with_existing_code_creates_new_team_and_leaves_existing(client, device_key, membership):
+    owner_headers, code = _own_team(client, device_key, membership, name='Original')
 
     other_headers = device_key('tadmin-o6-key', 'tadmin-o6')
-    conflict = client.post('/teams', json={'code': code, 'name': 'Takeover'},
-                           headers=other_headers)
-    assert conflict.status_code == 409
-    assert conflict.get_json() == {'reason': 'already_owned'}
+    response = client.post('/teams', json={'code': code, 'name': 'Takeover'}, headers=other_headers)
+    assert response.status_code == 201
+    created = response.get_json()['team']
+    assert created['code'] != code
     assert Team.objects(code=code).first().name == 'Original'
-
-    updated = client.post('/teams', json={'code': code, 'name': 'New Name'},
-                          headers=owner_headers)
-    assert updated.status_code == 200
-    assert updated.get_json()['team']['name'] == 'New Name'
-    assert Team.objects(code=code).first().name == 'New Name'
+    assert Team.objects(code=created['code']).first().owner_device_id == 'tadmin-o6'
 
 
 # 7. Admin manages any team (PATCH/DELETE) regardless of owner.
 def test_admin_manages_any_team(client, admin_headers, device_key, membership):
-    code = 'tadmin-owned-7'
-    _own_team(client, device_key, membership, code, name='Owned')
+    _, code = _own_team(client, device_key, membership, name='Owned')
 
     renamed = client.patch(f'/teams/{code}', json={'name': 'Admin Renamed'},
                            headers=admin_headers)

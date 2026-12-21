@@ -336,26 +336,13 @@ def rotate_code(code):
     if secret_denial:
         return secret_denial
 
-    new_code = _generate_unique_code()
+    new_code = memberships.generate_unique_team_code()
     old_advertised = memberships.advertised_code(team)
     team.current_code = new_code
     team.previous_code = old_advertised
     team.previous_code_access_until = datetime.utcnow() + timedelta(days=30)
     team.save()
     return jsonify({'code': new_code}), 200
-
-
-def _generate_unique_code():
-    import secrets as secrets_module
-    import string
-    alphabet = string.ascii_uppercase + string.digits
-    for _ in range(20):
-        candidate = ''.join(secrets_module.choice(alphabet) for _ in range(6))
-        if memberships.canonical_team_code(candidate) is None and \
-                Team.objects(code=candidate).first() is None:
-            return candidate
-    # Fall back to a longer code on the vanishingly unlikely repeated collision.
-    return ''.join(secrets_module.choice(alphabet) for _ in range(10))
 
 
 # --- §4 lineup & next ------------------------------------------------------
