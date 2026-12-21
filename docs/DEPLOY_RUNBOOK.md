@@ -34,6 +34,16 @@ commands: run them from the machine that took the backup
 `dokku <command>` below is `ssh dokku@service.nicemohawk.com <command>` from
 your machine.
 
+**Read-only checks before the window** (they change nothing):
+- `dokku nginx:show-config match-tracks | grep -i forwarded`: dokku's nginx
+  sets `X-Forwarded-For` itself, so it is the one proxy in front of gunicorn
+  and `TRUSTED_PROXY_COUNT=1` is right. DNS shows no CDN in front of it:
+  `dig +short match-tracks.service.nicemohawk.com` gives a single A record, the
+  Linode host. If either shows another hop, stop and fix the count first.
+- `dokku plugin:list | grep -i mongo` and `dokku config:get match-tracks MONGO_URL`:
+  whether the mongo plugin manages the database decides which backup and
+  restore commands below you use.
+
 The window, in order:
 
 1. **Before the window:** apply the section 1 config (section 1 gives the
