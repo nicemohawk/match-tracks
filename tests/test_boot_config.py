@@ -155,3 +155,26 @@ def test_dev_unverified_modes_are_opt_in():
         'print(c["DEV_ACCEPT_ANY_API_KEY"], c["ATTEST_ALLOW_UNVERIFIED"])'))
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith('True True')
+
+
+def test_prod_ignores_attest_allow_development(prod_environment):
+    """The sandbox AAGUID must stay rejected under ENV=prod even if the flag is set."""
+    prod_environment['ATTEST_ALLOW_DEVELOPMENT'] = '1'
+    result = _boot(prod_environment, (
+        'from match_tracks import app\n'
+        'from match_tracks.attest import attest_development_allowed\n'
+        'with app.app_context():\n'
+        '    print(attest_development_allowed())'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith('False')
+
+
+def test_dev_environment_honours_attest_allow_development():
+    result = _boot({'ENV': 'dev', 'ATTEST_ALLOW_DEVELOPMENT': '1'}, (
+        'from match_tracks import app\n'
+        'from match_tracks.attest import attest_development_allowed\n'
+        'with app.app_context():\n'
+        '    print(attest_development_allowed())'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith('True')
+
