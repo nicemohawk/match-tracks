@@ -164,8 +164,8 @@ Full prod config in one command (fill the placeholders):
 ssh dokku@service.nicemohawk.com config:set match-tracks \
   API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}' \
   ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
-  ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/apple-app-attest-root.pem' \
-  ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/apple-root.pem' \
+  ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/app-attest' \
+  ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/app-store' \
   APPLE_APP_ID_PREFIX='<TEAMID>' \
   APP_STORE_URL='https://apps.apple.com/app/matchtracker/id<numeric id>' \
   ENTITLEMENT_ALLOWED_ENVIRONMENTS='Production,Sandbox' \
@@ -174,8 +174,8 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 ssh dokku@service.nicemohawk.com config:unset match-tracks LEGACY_SHARED_API_KEYS
 ```
 This is the hard cut from section 0: dual-accept off, no legacy shared key. The
-cert PEMs must already be in the image (or mounted) at those paths, or the app
-refuses to boot. For the rollout window instead, set
+two cert directories ship in the repo (`certs/`, see section 3), so they are in
+the image at those paths. For the rollout window instead, set
 `DEVICE_SECRET_DUAL_ACCEPT=1` and `LEGACY_SHARED_API_KEYS=hi-bob` and skip the
 `config:unset`.
 
@@ -218,11 +218,19 @@ and audits it. The dokku buildpack installs from the same lock. After changing t
 `Pipfile`, run `pipenv lock` and commit the lock in the same PR.
 
 ## 3. Certs (so features stop 503ing)
-- Entitlement receipts need `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` pointing at
-  Apple's root PEM in the deploy env; `cryptography` is now available for it.
-  The app refuses to boot under `ENV=prod` without it.
-- Device registration needs Apple's **App Attest Root CA** PEM
-  (`ATTEST_APPLE_ROOT_CERTS_PATH`); also required to boot.
+Both Apple roots are public certificates committed under `certs/`, one directory
+per setting, so prod only points the two paths at them (`/app/certs/...` in the
+dokku image). `tests/test_pinned_apple_roots.py` fails if either file changes.
+Fetched 2026-12-21 from https://www.apple.com/certificateauthority/:
+
+| File | Setting | Subject | Valid until | SHA-256 fingerprint |
+|---|---|---|---|---|
+| `certs/app-attest/Apple_App_Attestation_Root_CA.pem` | `ATTEST_APPLE_ROOT_CERTS_PATH` | Apple App Attestation Root CA | 2045-03-15 | `1CB9823BA28BA6AD2D33A006941DE2AE4F513EF1D4E831B9F7E0FA7B6242C932` |
+| `certs/app-store/AppleRootCA-G3.cer` (DER) | `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Apple Root CA - G3 | 2039-04-30 | `63343ABFB89A6A03EBB57E9B3F5FA7BE7C4F5C756F3017B3A8C488C3653E9179` |
+
+Replacing either file is a security change: fetch it from that page, check the
+fingerprint, and update the table and the test in the same PR.
+The app refuses to boot under `ENV=prod` if either path is unset or missing.
 - Optional: `SENTRY_DSN` enables error reporting, but only if `sentry-sdk` is
   added to the Pipfile; unset = no-op.
 
