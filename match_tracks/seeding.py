@@ -19,7 +19,7 @@ from uuid import uuid4
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from match_tracks import field_service, sports_config
-from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id, is_valid_device_id
 from match_tracks.geometry import FittedRect
 from match_tracks.imagery import get_imagery_provider, grid_cell_center
 from match_tracks.models import CommunityField, SeedRequest
@@ -83,8 +83,8 @@ def get_field_imagery(field_uuid):
     if field is None:
         return jsonify({'reason': 'unknown_field'}), 404
 
-    cache_path = _imagery_cache_path(field_uuid)
-    if os.path.exists(cache_path):
+    cache_path = imagery_cache_path(field_uuid)  # None: served, never cached
+    if cache_path is not None and os.path.exists(cache_path):
         with open(cache_path, 'rb') as cached_file:
             return _imagery_response(cached_file.read())
 
@@ -94,24 +94,36 @@ def get_field_imagery(field_uuid):
     if png_bytes is None:
         return jsonify({'reason': 'imagery_unavailable'}), 404
 
-    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-    with open(cache_path, 'wb') as cache_file:
-        cache_file.write(png_bytes)
+    if cache_path is not None:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        with open(cache_path, 'wb') as cache_file:
+            cache_file.write(png_bytes)
 
     return _imagery_response(png_bytes)
 
 
-def _imagery_cache_path(field_uuid):
+def imagery_cache_path(field_uuid):
+    """The cache file for ``field_uuid``, or None when it is not a canonical
+    UUID. Field uuids stored before upload validation may be any string, and
+    one like ``../x`` or ``/x`` must never name a file outside the cache (S28-5)."""
+    if not is_valid_device_id(field_uuid):  # any canonical UUID, any case
+        return None
     cache_directory = current_app.config.get('IMAGERY_CACHE_DIR') or os.path.join(
         current_app.instance_path, 'imagery')
-    return os.path.join(cache_directory, f'{field_uuid.lower()}.png')
+    cache_path = os.path.join(cache_directory, f'{field_uuid.lower()}.png')
+    if os.path.dirname(os.path.realpath(cache_path)) != os.path.realpath(cache_directory):
+        return None
+    return cache_path
 
 
 def delete_cached_imagery(field_uuids):
     """Remove the cached snapshots of fields that no longer exist."""
     for field_uuid in field_uuids:
+        cache_path = imagery_cache_path(field_uuid)
+        if cache_path is None:
+            continue
         try:
-            os.remove(_imagery_cache_path(field_uuid))
+            os.remove(cache_path)
         except FileNotFoundError:
             pass
 

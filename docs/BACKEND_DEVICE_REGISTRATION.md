@@ -221,7 +221,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   before. Annotations and operator moderation still act on any team event.
 - Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
   An outline no rectangle can be fitted to is not stored and is listed in
-  `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`.
+  `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`. A field whose `uuid`
+  is not a canonical UUID (any case) is not stored either and is listed as
+  `{uuid, reason: "invalid_uuid"}`; a field sent without a `uuid` still gets a
+  server-minted one.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.
 - Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's

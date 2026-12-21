@@ -11,7 +11,7 @@ from mongoengine.queryset.visitor import Q
 
 from match_tracks import app
 from match_tracks import field_service, geometry, payload_limits
-from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id, is_valid_device_id
 from match_tracks.db import first_or_404
 from match_tracks.models import (Device, DeviceSchema, Session, SessionSchema, Field, FieldSchema,
                                  Match, Team, Player, CommunityField)
@@ -645,6 +645,9 @@ def add_fields(identifier):
     device_id = device.vendor_identifier.lower()
     stored_fields, rejected_fields = [], []
     for field_dict, field in zip(json_data, new_fields):
+        if not is_valid_device_id(field.uuid):  # it names a cache file (S28-5)
+            rejected_fields.append({'uuid': field.uuid, 'reason': 'invalid_uuid'})
+            continue
         field.uuid = str(field.uuid).lower()
         stored_field = field_service.ingest_trained_field(
             device_id, field.uuid, _track_coordinates(field_dict.get('track')),
