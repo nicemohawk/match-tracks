@@ -81,6 +81,21 @@ class Config(object):
     # Unauthenticated device bootstrap (challenge, secret issuance): requests/minute per client IP.
     RATE_LIMIT_BOOTSTRAP_PER_MINUTE = int(os.environ.get('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', 20))
 
+    # StoreKit/App Store JWS roots (PEM file or directory), the Apple Team ID used in
+    # the apple-app-site-association document, and the App Store listing the
+    # /join/<code> page links to. ENV=prod refuses to boot without them
+    # (match_tracks/__init__.py). Leave unset elsewhere to keep teams.py's placeholders.
+    ENTITLEMENT_APPLE_ROOT_CERTS_PATH = os.environ.get('ENTITLEMENT_APPLE_ROOT_CERTS_PATH')
+    if os.environ.get('APPLE_APP_ID_PREFIX'):
+        APPLE_APP_ID_PREFIX = os.environ['APPLE_APP_ID_PREFIX']
+    if os.environ.get('APP_STORE_URL'):
+        APP_STORE_URL = os.environ['APP_STORE_URL']
+
+    # Failed authentication (bad device secret / operator key), per client IP; once
+    # spent, that IP gets 429 on authenticated routes until the bucket refills.
+    RATE_LIMIT_AUTH_FAILURES_PER_MINUTE = int(
+        os.environ.get('RATE_LIMIT_AUTH_FAILURES_PER_MINUTE', 30))
+
     # Optional error reporting (see match_tracks/observability.py); unset => off.
     SENTRY_DSN = os.environ.get('SENTRY_DSN')
 
@@ -99,13 +114,15 @@ class ProductionConfig(Config):
 
 class DevelopmentConfig(Config):
     DEBUG = True
-    # Local testing: let the watch/iOS app talk to a local server without
-    # provisioning API keys. Set DEV_ACCEPT_ANY_API_KEY=0 in the environment
-    # to opt out even in development.
-    DEV_ACCEPT_ANY_API_KEY = os.environ.get('DEV_ACCEPT_ANY_API_KEY', '1') not in ('0', 'false', 'False')
-    # Let a local device register without real App Attest material. Ignored
-    # whenever ENV=prod (match_tracks.attest). Opt out with ATTEST_ALLOW_UNVERIFIED=0.
-    ATTEST_ALLOW_UNVERIFIED = os.environ.get('ATTEST_ALLOW_UNVERIFIED', '1') not in ('0', 'false', 'False')
+    # Both unverified-credential modes are OFF by default, even in development.
+    # scripts/dev-server.sh opts in explicitly (exports =1); set them yourself to
+    # run another way. Both are ignored whenever ENV=prod.
+    #
+    # Accept any "Authorization: APIKey ..." value as an admin principal, so a
+    # local app can talk to a local server without provisioning keys.
+    DEV_ACCEPT_ANY_API_KEY = os.environ.get('DEV_ACCEPT_ANY_API_KEY', '0') in ('1', 'true', 'True')
+    # Let a local device register without real App Attest material.
+    ATTEST_ALLOW_UNVERIFIED = os.environ.get('ATTEST_ALLOW_UNVERIFIED', '0') in ('1', 'true', 'True')
 
 
 class TestingConfig(Config):

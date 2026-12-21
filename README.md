@@ -56,14 +56,19 @@ scripts/dev-server.sh
 
 The script creates `.venv` from the Pipfile on first run, starts `mongod` if
 needed, prints the URL to put in the app's settings, and runs Flask with
-`ENV=dev` on port 8080. Dev mode:
+`ENV=dev` on port 8080. `ENV=dev` on its own is strict (both unverified modes
+below default **off**); the script opts in explicitly by exporting them, so
+local testing works. Through the script:
 
 - skips Apple's attestation checks, so a simulator or Xcode build can register
-  (`ATTEST_ALLOW_UNVERIFIED`, ignored under `ENV=prod`)
+  (`ATTEST_ALLOW_UNVERIFIED=1`, ignored under `ENV=prod`)
 - turns on `DEVICE_SECRET_DUAL_ACCEPT`, so a build that sends `X-Device-ID` plus
   any `Authorization: APIKey …` still works before it registers
-- accepts any `APIKey` as an operator key (`DEV_ACCEPT_ANY_API_KEY`, hard-disabled
-  under `ENV=prod`)
+- accepts any `APIKey` as an operator key (`DEV_ACCEPT_ANY_API_KEY=1`,
+  hard-disabled under `ENV=prod`)
+
+Override any of the three by exporting it (e.g. `ATTEST_ALLOW_UNVERIFIED=0
+scripts/dev-server.sh` to exercise real attestation).
 
 `ENV` must be `prod`, `test` or `dev`; anything else is fatal at startup.
 

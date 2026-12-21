@@ -10,10 +10,14 @@
 #   2. Ensures mongod is listening on :27017 (starts it on a fresh 8.0 data dir
 #      if nothing is up — avoids the old 6.0 readthis data dir).
 #   3. Prints the URL + API key to enter in the app's Settings.
-#   4. Runs the Flask dev server in the foreground (ENV=dev → dev auth mode:
-#      any APIKey is accepted). Ctrl-C stops the server; mongod keeps running.
+#   4. Runs the Flask dev server in the foreground with ENV=dev and the local
+#      testing opt-ins exported below (any APIKey is accepted, App Attest is
+#      skipped, secret-less devices are tolerated). Ctrl-C stops the server;
+#      mongod keeps running.
 #
-# Overridable via env: MONGO_DBPATH, MONGO_PORT, FLASK_PORT.
+# Overridable via env: MONGO_DBPATH, MONGO_PORT, FLASK_PORT, and the three
+# opt-ins DEV_ACCEPT_ANY_API_KEY, ATTEST_ALLOW_UNVERIFIED, DEVICE_SECRET_DUAL_ACCEPT
+# (set to 0 to turn one off). ENV=dev alone leaves the first two OFF.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -74,8 +78,9 @@ cat <<INFO
 
   In the app's Settings, use:
     Backend URL : http://$LAN_IP:$FLASK_PORT
-    Auth        : register normally (dev skips Apple attestation checks), or
-                  send X-Device-ID + any "APIKey" (dual-accept is on in dev)
+    Auth        : register normally (this script skips Apple attestation
+                  checks), or send X-Device-ID + any "APIKey" (dual-accept
+                  and accept-any-key are on via this script)
 
   Health check : curl http://127.0.0.1:$FLASK_PORT/health
 
@@ -84,4 +89,6 @@ INFO
 # --- 4. Flask (foreground) -------------------------------------------------
 log "Starting Flask dev server on 0.0.0.0:$FLASK_PORT (Ctrl-C to stop)…"
 exec env ENV=dev DEVICE_SECRET_DUAL_ACCEPT="${DEVICE_SECRET_DUAL_ACCEPT:-1}" \
+  DEV_ACCEPT_ANY_API_KEY="${DEV_ACCEPT_ANY_API_KEY:-1}" \
+  ATTEST_ALLOW_UNVERIFIED="${ATTEST_ALLOW_UNVERIFIED:-1}" \
   PYTHONPATH=. PORT="$FLASK_PORT" "$VENV_PY" run.py

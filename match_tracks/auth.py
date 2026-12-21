@@ -27,7 +27,39 @@ from functools import wraps
 from flask import current_app, g, jsonify, request
 from flask_httpauth import HTTPTokenAuth
 
-auth = HTTPTokenAuth(scheme='APIKey')
+from match_tracks.rate_limit import (auth_failure_response, auth_failures_exhausted,
+                                     record_auth_failure)
+
+
+class FailureLimitedTokenAuth(HTTPTokenAuth):
+    """``HTTPTokenAuth`` whose ``login_required`` answers 429 before any key
+    check once the client IP has exhausted its failed-authentication budget."""
+
+    def login_required(self, f=None, role=None, optional=None):
+        authenticate = super().login_required
+
+        def guard(authenticated_view):
+            @wraps(authenticated_view)
+            def guarded(*args, **kwargs):
+                if auth_failures_exhausted():
+                    return auth_failure_response()
+                return authenticated_view(*args, **kwargs)
+            return guarded
+
+        if f is not None:
+            return guard(authenticate(f))
+        decorator = authenticate(role=role, optional=optional)
+        return lambda view_function: guard(decorator(view_function))
+
+
+auth = FailureLimitedTokenAuth(scheme='APIKey')
+
+
+@auth.error_handler
+def operator_authentication_failed(status):
+    """A rejected operator key spends the per-IP failed-authentication budget."""
+    record_auth_failure()
+    return 'Unauthorized Access', status
 
 # One-shot guard so the loud dev-mode warning is logged only once per process.
 _dev_mode_warning_emitted = False
@@ -201,8 +233,12 @@ def device_auth_required(view_function):
     """
     @wraps(view_function)
     def wrapped(*args, **kwargs):
+        if auth_failures_exhausted():
+            return auth_failure_response()
         outcome = _authenticate_device()
         if isinstance(outcome, tuple):
+            if outcome[1] in (401, 403):
+                record_auth_failure()
             return outcome
         g.device_principal = outcome
         return view_function(*args, **kwargs)

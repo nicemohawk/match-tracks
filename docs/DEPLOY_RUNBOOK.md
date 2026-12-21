@@ -2,9 +2,38 @@
 
 Covers the stacked local branches up to `feature/claude_cli_ugc-export-observability`.
 The backend **fails closed**: under `ENV=prod` it refuses to boot unless
-`API_TOKENS` and `MONGO_URL` are set, and the built-in `hi-bob` admin default is
+`API_TOKENS`, `MONGO_URL`, `ATTEST_APP_ID`, `ATTEST_APPLE_ROOT_CERTS_PATH`,
+`ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, `APPLE_APP_ID_PREFIX` and `APP_STORE_URL`
+are set (and both cert paths exist), and the built-in `hi-bob` admin default is
 gone. Do the steps below **before** deploying, or the app will crash-loop on
 boot. Nothing here has been applied to prod — these are for Ben.
+
+**Precondition: TLS on the backend host.** Device secrets, operator keys and
+StoreKit receipts travel in request headers/bodies, and Apple only delivers App
+Store Server Notifications to `https://`. Do not deploy (or point a build at the
+backend) until the host terminates TLS; every verify step below uses `https://`.
+
+## Pre-deploy data steps (old code keeps working through all of them)
+Run these against prod Mongo **before** `git push`; the new code creates unique
+indexes on first use and would fail on existing duplicates.
+
+1. **Entitlements migration:** `ENV=prod PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
+   It drops the old unique `(device_id, product_id)` index and backfills
+   `kind`/`status`. Old code is unaffected by the index drop, so doing it first
+   is safe (and the new code never has to run against the old index). Re-runnable.
+2. **Dedupe `join_requests`** on `(device_id, team_code)` (the new unique index);
+   keeps the newest request per pair:
+   ```
+   db.join_requests.aggregate([{$sort:{requested_at:-1}},{$group:{_id:{d:"$device_id",t:"$team_code"},keep:{$first:"$_id"},ids:{$push:"$_id"}}},{$match:{"ids.1":{$exists:true}}}]).forEach(g=>db.join_requests.deleteMany({_id:{$in:g.ids.filter(i=>i!==g.keep)}}))
+   ```
+3. **`device_secrets.attest_key_id` must be unique** (new sparse unique index: one
+   attested key, one device id). Clear explicit nulls, then confirm no key backs
+   two device ids; the second command must print nothing:
+   ```
+   db.device_secrets.updateMany({attest_key_id:null},{$unset:{attest_key_id:""}})
+   db.device_secrets.aggregate([{$match:{attest_key_id:{$type:"string"}}},{$group:{_id:"$attest_key_id",n:{$sum:1}}},{$match:{n:{$gt:1}}}])
+   ```
+   If it lists a key, revoke or delete the stale device rows first.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
@@ -42,6 +71,8 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 ```
 
 - `ENV=prod` and `MONGO_URL` are already set on the app (leave them).
+- The Apple keys in 1a (`ATTEST_APP_ID`, both root cert paths, `APPLE_APP_ID_PREFIX`,
+  `APP_STORE_URL`) are **required**: the app will not boot without them.
 - Generate `<NEW_STRONG_KEY>` with e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"`.
 - `DEVICE_API_KEYS` is optional (defaults to `{}`); app auth uses `X-Device-Secret`.
 - `LEGACY_SHARED_API_KEYS` only for the rollout-window path above.
@@ -49,23 +80,41 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 ### 1a. Device credentials (App Attest) — required for secret issuance in prod
 | Key | Set to | If unset |
 |---|---|---|
-| `ATTEST_APP_ID` | `<10-char Apple Team ID>.com.nicemohawk.MatchTracker` | `POST /devices/<id>/secret` → 503 `attestation_unconfigured`; no new device can register |
-| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory) | Every attestation fails `no_pinned_roots_configured` |
-| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS | Receipt verification 503s |
+| `ATTEST_APP_ID` | `<10-char Apple Team ID>.com.nicemohawk.MatchTracker` | **Boot refused** under `ENV=prod` |
+| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory); must exist | **Boot refused** |
+| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must exist | **Boot refused** |
+| `APPLE_APP_ID_PREFIX` | The 10-char Apple Team ID, used in the `apple-app-site-association` document | **Boot refused** (otherwise the AASA would ship the `TEAMID` placeholder and Universal Links would not work) |
+| `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
+| `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |
 | `DEVICE_SECRET_DUAL_ACCEPT` | `1` during client rollout, `0` after | Default `0`: any install without a registered secret gets 401 on every device route |
 | `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod | Default `0`: only production attestations (AAGUID `appattest`) register |
 
 **Attestation environments.** TestFlight and App Store builds always attest in
 Apple's production environment (AAGUID `appattest` + 7 zero bytes) and are always
 accepted. Development-signed (Xcode) builds attest in the sandbox (AAGUID
-`appattestdevelop`) and are rejected with `development_attestation_not_allowed`
-unless `ATTEST_ALLOW_DEVELOPMENT=1`. Both are fully verified against Apple's
-root either way; set the flag only on a dev/staging backend. Any other AAGUID is
-rejected. Only the iOS app registers; the watch app and widgets never call the
+`appattestdevelop`; `appattestsandbox` is accepted too) and are rejected with
+`development_attestation_not_allowed` unless `ATTEST_ALLOW_DEVELOPMENT=1`. Both
+are fully verified against Apple's root either way; set the flag only on a
+dev/staging backend. Any other AAGUID is rejected. The AAGUID environment, the
+authData `apple_validation_category_01` (must be `1`, OS-distributed, when sent;
+absent on older OS versions) and `apple_bundle_version_01` are stored on the
+device's secret row (`attest_environment`, `attest_validation_category`,
+`attest_bundle_version`). One attested key can register only one device id
+(`409 attest_key_already_registered`).
+
+**`ENTITLEMENT_ALLOWED_ENVIRONMENTS`.** The default accepts both `Production` and
+`Sandbox`: App Review buys in Sandbox against the production server, and
+**TestFlight purchases are Sandbox too**, so keep Sandbox allowed through review
+and beta. Once the app is live and you no longer need either, set
+`ENTITLEMENT_ALLOWED_ENVIRONMENTS=Production`. Rows record their `environment`
+and the entitlement JSON returns it (`plus.environment`,
+`team_subscriptions[].environment`) so Sandbox grants are visibly flagged. Only the iOS app registers; the watch app and widgets never call the
 server.
 
-`ATTEST_ALLOW_UNVERIFIED` is test-only and is ignored under `ENV=prod`; never
-set it. There is no unattested registration path in production for 1.0.
+`ATTEST_ALLOW_UNVERIFIED`, `ENTITLEMENT_ALLOW_UNVERIFIED` and
+`DEV_ACCEPT_ANY_API_KEY` are development-only and are ignored under `ENV=prod`;
+never set them. There is no unattested registration or unsigned-receipt path in
+production for 1.0.
 The root PEMs must be in the deployed image (commit them under e.g. `certs/`) or
 mounted with `dokku storage:mount`; dokku does not persist files written at runtime.
 
@@ -84,7 +133,18 @@ installs have secrets, then unset both.
 | `MAX_EVENTS_PER_REQUEST` | `2000` | default |
 | `MAX_STRING_LENGTH` | `4000` | default |
 | `RATE_LIMIT_MAX_BUCKETS` | `50000` | default |
+| `RATE_LIMIT_BOOTSTRAP_PER_MINUTE` | `20` | default — unauthenticated bootstrap (`GET /devices/challenge`, `POST /devices/<id>/secret`), per client IP |
+| `RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` | `30` | default — failed device-secret / operator-key checks, per client IP (see below) |
 | `TEAM_CODE_LENGTH` | `8` | default |
+
+**Failed-auth bucket.** Each wrong device secret, missing credential or wrong
+operator key spends one token of a per-IP bucket; successful requests spend
+none. When it is empty that IP gets `429` on authenticated routes before any
+credential or database lookup, until it refills (30/min by default). It is per
+IP on purpose (a claimed device id is attacker-supplied), so one noisy client
+also blocks valid devices behind the same IP (e.g. carrier NAT) for as long as
+the bucket stays empty. This makes `TRUSTED_PROXY_COUNT=1` essential: without it
+every client shares nginx's IP and a few bad requests would lock everyone out.
 
 The rate limiter is in-process: with `--workers=4` each worker enforces its own
 budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.
@@ -96,9 +156,18 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
   ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/apple-app-attest-root.pem' \
   ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/apple-root.pem' \
+  APPLE_APP_ID_PREFIX='<TEAMID>' \
+  APP_STORE_URL='https://apps.apple.com/app/matchtracker/id<numeric id>' \
+  ENTITLEMENT_ALLOWED_ENVIRONMENTS='Production,Sandbox' \
   DEVICE_SECRET_DUAL_ACCEPT=0 \
   TRUSTED_PROXY_COUNT=1
+ssh dokku@service.nicemohawk.com config:unset match-tracks LEGACY_SHARED_API_KEYS
 ```
+This is the hard cut from section 0: dual-accept off, no legacy shared key. The
+cert PEMs must already be in the image (or mounted) at those paths, or the app
+refuses to boot. For the rollout window instead, set
+`DEVICE_SECRET_DUAL_ACCEPT=1` and `LEGACY_SHARED_API_KEYS=hi-bob` and skip the
+`config:unset`.
 
 ### 1c. Behavior changes current installs will notice
 - **Team codes are server-generated.** `POST /teams` ignores a client code and
@@ -122,15 +191,15 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   `https://<backend host>/appstore/notifications`, Version 2. This needs TLS
   on the backend host first.
 - The notification JWS chains to the same Apple root as receipts
-  (`ENTITLEMENT_APPLE_ROOT_CERTS_PATH`). Without it the endpoint answers 503 and
-  Apple retries.
+  (`ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, required to boot). Every notification and
+  receipt must carry this app's `bundleId` (`data.bundleId` on notifications,
+  including TEST); a missing or foreign one is rejected `400`.
 - `ENTITLEMENTS_ENFORCED` defaults to on. Team features (live, formation,
   events, comments and notes, per-match coach stats) need an attached Team
   subscription.
 - `RATE_LIMIT_APPSTORE_PER_MINUTE` (default 600 per IP) for the notifications endpoint.
-- **One-time migration:** run `scripts/migrate_entitlements_v4.py` against prod
-  Mongo once after deploy. It drops the old (device_id, product_id) unique index
-  and backfills `kind`/`status`. Until it runs, legacy rows still read as active.
+- **Migration:** `scripts/migrate_entitlements_v4.py` runs **before** deploy (see
+  "Pre-deploy data steps"); legacy rows read as active until it backfills them.
 - New teams require captain approval by default; existing teams stay open.
 
 ## 2. Dependencies
@@ -141,8 +210,9 @@ and audits it. The dokku buildpack installs from the same lock. After changing t
 ## 3. Certs (so features stop 503ing)
 - Entitlement receipts need `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` pointing at
   Apple's root PEM in the deploy env; `cryptography` is now available for it.
+  The app refuses to boot under `ENV=prod` without it.
 - Device registration needs Apple's **App Attest Root CA** PEM
-  (`ATTEST_APPLE_ROOT_CERTS_PATH`).
+  (`ATTEST_APPLE_ROOT_CERTS_PATH`); also required to boot.
 - Optional: `SENTRY_DSN` enables error reporting, but only if `sentry-sdk` is
   added to the Pipfile; unset = no-op.
 
@@ -160,9 +230,10 @@ db.runCommand({collMod: "join_requests",
 git push dokku <this-branch-or-master>:refs/heads/main
 ```
 Then verify:
-- `curl -s http://match-tracks.service.nicemohawk.com/health` → `{"status":"ok"}`.
-- `dokku logs match-tracks` shows no `RuntimeError: Refusing to start` (that
-  means a required setting was missing — fix config, redeploy).
+- `curl -s https://match-tracks.service.nicemohawk.com/health` → `{"status":"ok"}`.
+- `dokku logs match-tracks` shows no `RuntimeError: ENV=prod requires ... ;
+  refusing to start` (that names the missing setting or cert path — fix config,
+  redeploy).
 - A request with the new operator key is accepted on an operator route
   (e.g. `GET /reports`); an app route with no credentials is
   `401 device_auth_required`; responses carry `X-Request-ID`.

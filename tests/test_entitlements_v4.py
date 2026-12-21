@@ -235,7 +235,7 @@ def test_plus_monthly_and_get_entitlements_shape(client):
     device_id = new_uuid()
     submit_receipt(client, device_id, original='plus-2', product=PLUS_MONTHLY)
     body = client.get(f'/devices/{device_id}/entitlements', headers=headers_for(device_id)).get_json()
-    assert set(body['plus']) == {'product_id', 'status', 'expires_at'}
+    assert set(body['plus']) == {'product_id', 'status', 'expires_at', 'environment'}
     assert body['team_subscriptions'] == []
 
 
@@ -652,11 +652,12 @@ def test_record_only_notifications_change_nothing(client, notification_type):
     assert AppStoreNotification.objects(notification_uuid=uuid).first().notification_type == notification_type
 
 
-def test_test_notification_without_data_is_accepted(client):
+def test_test_notification_without_data_is_rejected(client):
+    # data.bundleId is required on every notification, TEST included.
     payload = {'notificationType': 'TEST', 'notificationUUID': new_uuid(),
                'signedDate': _milliseconds(NOW)}
     assert client.post('/appstore/notifications',
-                       json={'signedPayload': _jws(payload)}).status_code == 200
+                       json={'signedPayload': _jws(payload)}).status_code == 400
 
 
 def test_notification_updates_a_linked_attached_subscription(client):
