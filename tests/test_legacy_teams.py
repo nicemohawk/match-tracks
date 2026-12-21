@@ -6,9 +6,11 @@ those original members may claim an unowned legacy team or take a memberless
 legacy team's captain seat; teams made by ``POST /teams`` are unaffected.
 """
 
+from datetime import datetime
+
 from match_tracks.migrate_v3 import main as migrate_v3_main
-from match_tracks.migrate_v3 import run_v3_migration
-from match_tracks.models import DeviceTeamMembership, JoinRequest, Player, Team
+from match_tracks.migrate_v3 import run_v3_migration, team_label
+from match_tracks.models import DeviceTeamMembership, JoinRequest, Match, Player, Team
 from tests.helpers import create_team, new_uuid
 
 
@@ -29,11 +31,23 @@ def _legacy_team(code, *member_device_ids):
         DeviceTeamMembership(device_id=device_id, team_code=code).save()
 
 
+def tagged_match(device_id, team_code, recorded_at=None, match_uuid=None):
+    """A match the device uploaded tagged to the team (what the backfill requires)."""
+    Match(uuid=match_uuid or new_uuid(), device_id=device_id, team_code=team_code,
+          recorded_at=recorded_at or datetime(2025, 5, 1)).save()
+
+
+def default_team_player(device_id, team_code, **match_fields):
+    """A V1 default-team player who uploaded a match tagged to that team."""
+    Player(device_id=device_id, team_code=team_code).save()
+    tagged_match(device_id, team_code, **match_fields)
+
+
 def test_migration_moves_legacy_teams_to_approval_and_records_members(client):
     original_id, original = _headers()
     default_team_id = new_uuid()
     _legacy_team('ROVERS', original_id)
-    Player(device_id=default_team_id, team_code='ROVERS').save()  # V1 default team
+    default_team_player(default_team_id, 'ROVERS')  # V1 default team
     new_team_code = create_team(client, original, join_policy='open')
 
     run_v3_migration()
@@ -197,7 +211,7 @@ def _stale_leaver_after_migration(code):
     """A device that left a migrated team the pre-#54 way: row gone, Player.team_code kept."""
     stayer_id, leaver_id = new_uuid(), new_uuid()
     _legacy_team(code, stayer_id)
-    Player(device_id=leaver_id, team_code=code).save()
+    default_team_player(leaver_id, code)
     run_v3_migration()
     DeviceTeamMembership.objects(device_id=leaver_id, team_code=code).delete()
     return leaver_id
@@ -220,7 +234,7 @@ def test_migration_clears_a_default_team_with_no_membership_row(client):
 def test_migration_keeps_a_default_team_backed_by_a_membership_row(client):
     member_id = new_uuid()
     Team(code='HERONS', name='Legacy FC').save()
-    Player(device_id=member_id, team_code='HERONS').save()  # V1 member, no row yet
+    default_team_player(member_id, 'HERONS')  # V1 member, no row yet
     summary = run_v3_migration()
     assert summary['memberships_created_from_players'] == 1
     assert summary['memberships_created_per_team'] == {'HERONS': 1}
@@ -231,9 +245,12 @@ def test_migration_keeps_a_default_team_backed_by_a_membership_row(client):
 
 def test_migration_prints_memberships_created_per_team(client, capsys):
     Team(code='WRENS', name='Legacy FC').save()
-    Player(device_id=new_uuid(), team_code='WRENS').save()
+    default_team_player(new_uuid(), 'WRENS')
     migrate_v3_main([])
-    assert 'memberships created for team WRENS: 1' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f'team {team_label("WRENS", "Legacy FC")}:' in output
+    assert output.count('create membership: device ') == 1
+    assert 'memberships_created_from_players: 1' in output
 
 
 def test_skip_first_run_backfill_flag_leaves_default_team_players_out(client, capsys):
@@ -259,7 +276,9 @@ def test_skip_flag_lists_legacy_teams_left_without_members(capsys):
 
     migrate_v3_main(['--skip-first-run-backfill'])
 
-    assert "legacy_teams_without_members: ['WRENS']" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f'legacy_teams_without_members: {team_label("WRENS", None)}' in output
+    assert 'WRENS' not in output
 
 
 def test_default_team_alone_no_longer_grants_membership(client):
