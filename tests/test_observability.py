@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import types
 
 import pytest
 
@@ -48,17 +49,32 @@ def test_request_log_line_shape_and_no_secrets(client, device_headers, caplog):
     records = [r for r in caplog.records if r.name == 'match_tracks.request']
     assert len(records) == 1
     line = json.loads(records[0].getMessage())
-    assert set(line) == {'request_id', 'method', 'path', 'status', 'duration_ms',
-                         'device_id', 'remote_addr'}
+    assert set(line) == {'request_id', 'method', 'route', 'status', 'duration_ms',
+                         'device_id'}
     assert line['request_id'] == 'log-me'
     assert line['method'] == 'GET'
-    assert line['path'] == f'/devices/{DEVICE}/export'
+    assert line['route'] == '/devices/<identifier>/export'
+    assert DEVICE not in line['route']
     assert line['status'] == response.status_code == 200
     assert line['device_id'] == DEVICE
     assert isinstance(line['duration_ms'], (int, float))
     rendered = records[0].getMessage()
     assert 'obs-key' not in rendered and 'test-secret' not in rendered
     assert 'querysecret' not in rendered
+
+
+def test_request_log_omits_team_codes_and_client_ip(client, device_headers, caplog):
+    caplog.set_level(logging.INFO, logger='match_tracks.request')
+    client.get('/teams/SECRETCODE/stats', headers=device_headers,
+               environ_base={'REMOTE_ADDR': '203.0.113.7'})
+    client.get('/no-such-route/SECRETCODE', headers=device_headers,
+               environ_base={'REMOTE_ADDR': '203.0.113.7'})
+    lines = [r.getMessage() for r in caplog.records if r.name == 'match_tracks.request']
+    assert len(lines) == 2
+    assert json.loads(lines[0])['route'] == '/teams/<code>/stats'
+    assert json.loads(lines[1])['route'] is None
+    for rendered in lines:
+        assert 'SECRETCODE' not in rendered and '203.0.113.7' not in rendered
 
 
 def test_log_device_id_is_null_without_a_device(client, admin_headers, caplog):
@@ -121,9 +137,32 @@ def test_init_error_reporting_warns_when_sdk_missing(app, monkeypatch, caplog):
     assert 'sentry_sdk is not installed' in caplog.text
 
 
-def test_sentry_before_send_strips_sensitive_headers():
+def test_init_error_reporting_sends_no_locals_or_request_bodies(app, monkeypatch):
+    init_calls = []
+    fake_sdk = types.ModuleType('sentry_sdk')
+    fake_sdk.init = lambda **options: init_calls.append(options)
+    fake_integrations = types.ModuleType('sentry_sdk.integrations')
+    fake_flask_integration = types.ModuleType('sentry_sdk.integrations.flask')
+    fake_flask_integration.FlaskIntegration = lambda: 'flask-integration'
+    monkeypatch.setitem(sys.modules, 'sentry_sdk', fake_sdk)
+    monkeypatch.setitem(sys.modules, 'sentry_sdk.integrations', fake_integrations)
+    monkeypatch.setitem(sys.modules, 'sentry_sdk.integrations.flask', fake_flask_integration)
+    app.config['SENTRY_DSN'] = 'https://public@example.invalid/1'
+    try:
+        assert observability.init_error_reporting(app) is True
+    finally:
+        app.config['SENTRY_DSN'] = None
+    [options] = init_calls
+    assert options['include_local_variables'] is False
+    assert options['max_request_body_size'] == 'never'
+    assert options['send_default_pii'] is False
+
+
+def test_sentry_before_send_strips_sensitive_headers_body_and_query():
     event = {'request': {'headers': {'Authorization': 'APIKey k', 'X-Device-Secret': 's',
-                                     'Cookie': 'c', 'Accept': 'json'}, 'cookies': {'a': 'b'}}}
+                                     'Cookie': 'c', 'Accept': 'json'}, 'cookies': {'a': 'b'},
+                         'data': {'attestation': 'x'}, 'query_string': 'token=q',
+                         'url': 'https://example.invalid/x'}}
     cleaned = observability._scrub_sentry_event(event, {})
     assert cleaned['request']['headers'] == {'Accept': 'json'}
-    assert 'cookies' not in cleaned['request']
+    assert set(cleaned['request']) == {'headers', 'url'}

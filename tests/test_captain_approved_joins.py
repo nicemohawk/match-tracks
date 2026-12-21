@@ -235,6 +235,32 @@ def test_request_older_than_14_days_is_ignored_and_replaceable(client):
     assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
 
 
+def test_accept_racing_a_code_rotation_admits_nobody(client, monkeypatch):
+    from match_tracks import memberships
+    code, _, captain = _approval_team(client)
+    device_id, _, _ = _request_join(client, code)
+    member_id = _pending_member_id(device_id, code)
+    original_live_join_requests = memberships.live_join_requests
+
+    class _RotatedAfterRead:
+        """The request is read, then a rotation clears it before the decision lands."""
+        def __init__(self, **filters):
+            self.filters = filters
+
+        def first(self):
+            row = original_live_join_requests(**self.filters).first()
+            JoinRequest.objects(team_code=code).delete()
+            return row
+
+    monkeypatch.setattr(memberships, 'live_join_requests', _RotatedAfterRead)
+    response = _decide(client, code, member_id, captain, accept=True)
+
+    assert response.status_code == 404
+    assert response.get_json()['reason'] == 'unknown_request'
+    assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).count() == 0
+    assert 'join_request_accepted' not in _audit_actions(code)
+
+
 def test_unknown_request_decision_is_404(client):
     code, _, captain = _approval_team(client)
     assert _decide(client, code, 'no-such-request', captain, True).status_code == 404

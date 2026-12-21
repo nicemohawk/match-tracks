@@ -40,14 +40,17 @@ per IP and per device id.
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
 
 ## Rotation and revocation
-- `POST /devices/<id>/secret/rotate` with the current secret (or a fresh
-  attestation in the body if the secret is lost) → `200 {secret}`; the old one
-  stops working immediately.
+- `POST /devices/<id>/secret/rotate` with the current, valid secret →
+  `200 {secret}`; the old one stops working immediately. An attestation is not
+  accepted in place of the secret (App Attest proves a genuine app instance, not
+  ownership of this device id).
 - Operators revoke with `DELETE /devices/<id>/secret` (admin key) → the device
   gets `403 device_secret_revoked` on every route and on rotate; re-issue
   returns `409 secret_already_issued`. Revocation is meant for abuse, so there is no self-recovery and no
   un-revoke route yet; a reinstall with a new device id registers fresh.
-- A lost secret (not revoked) is recovered with rotate + a fresh attestation.
+- A lost secret cannot be recovered by the device: rotate needs the current
+  secret, and re-issue returns `409 secret_already_issued`. The app starts over
+  with a new device id (see "New device id" below for moving a subscription).
 
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).

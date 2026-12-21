@@ -725,6 +725,10 @@ def decide_join_request(code, member_id):
     accept = body.get('accept') if isinstance(body, dict) else None
     if not isinstance(accept, bool):
         return jsonify({'reason': 'accept_required'}), 400
+    # Claim the request before acting on it: a code rotation or a second
+    # decision that removed it in the meantime must not still admit the device.
+    if JoinRequest.objects(member_id=req.member_id, team_code=canonical).delete() != 1:
+        return jsonify({'reason': 'unknown_request'}), 404
     if accept:
         from mongoengine import NotUniqueError
         if memberships.active_membership(req.device_id, canonical) is None:
@@ -741,5 +745,4 @@ def decide_join_request(code, member_id):
             set__declined_at=datetime.utcnow(), upsert=True)
         memberships.log_audit(canonical, 'join_request_declined',
                               subject_member_id=req.member_id)
-    req.delete()
     return '', 204

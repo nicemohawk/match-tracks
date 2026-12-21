@@ -2,8 +2,9 @@
 
 Every response carries ``X-Request-ID`` (echoing a safe incoming one, else a
 fresh uuid4 hex) and one JSON line is logged per request on the
-``match_tracks.request`` logger. Headers, bodies, query strings, API keys and
-secrets are never logged.
+``match_tracks.request`` logger. Headers, bodies, query strings, API keys,
+secrets and client IPs are never logged; the path is logged as its route
+template (``/teams/<code>/stats``), so team join codes stay out of the logs.
 
 Optional dependency (NOT in the Pipfile): ``sentry-sdk[flask]``. Install it and
 set ``SENTRY_DSN`` to turn error reporting on; without a DSN nothing happens.
@@ -46,11 +47,10 @@ def _log_and_echo_request_id(response):
     request_logger.info(json.dumps({
         'request_id': request_id,
         'method': request.method,
-        'path': request.path,
+        'route': request.url_rule.rule if request.url_rule is not None else None,
         'status': response.status_code,
         'duration_ms': duration_ms,
         'device_id': device_id,
-        'remote_addr': request.remote_addr,
     }))
     return response
 
@@ -84,7 +84,8 @@ def _scrub_sentry_event(event, hint):
     elif isinstance(headers, list):
         request_data['headers'] = [pair for pair in headers
                                    if str(pair[0]).lower() not in SENSITIVE_HEADER_NAMES]
-    request_data.pop('cookies', None)
+    for sensitive_key in ('cookies', 'data', 'query_string'):
+        request_data.pop(sensitive_key, None)
     return event
 
 
@@ -101,7 +102,10 @@ def init_error_reporting(app):
                            'error reporting disabled')
         return False
     import os
+    # No frame locals (they can hold a freshly minted device secret) and no
+    # request bodies (attestations, names) ever leave the server.
     sentry_sdk.init(dsn=dsn, integrations=[FlaskIntegration()],
                     send_default_pii=False, environment=os.environ.get('ENV'),
+                    include_local_variables=False, max_request_body_size='never',
                     before_send=_scrub_sentry_event)
     return True
