@@ -123,6 +123,7 @@ def test_export_hides_team_code_for_removed_memberships(client, team):
 
 # --- S03-6 -------------------------------------------------------------------
 
-def test_default_body_cap_is_16_mib():
+def test_default_body_caps_are_2_mib_and_16_mib_for_uploads():
     from config import Config
-    assert Config.MAX_CONTENT_LENGTH == 16 * 1024 * 1024
+    assert Config.MAX_CONTENT_LENGTH == 2 * 1024 * 1024
+    assert Config.MAX_UPLOAD_CONTENT_LENGTH == 16 * 1024 * 1024

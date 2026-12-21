@@ -4,6 +4,8 @@ Admin API keys belong to operator routes; legacy shared keys only stand in for
 the secret while DEVICE_SECRET_DUAL_ACCEPT is on and never become admin.
 """
 
+import uuid
+
 import pytest
 
 from match_tracks.models import DeviceSecret
@@ -291,19 +293,33 @@ def test_secret_issue_is_rate_limited_per_ip(app, bare_client):
 
 def test_bootstrap_default_limit_is_twenty_per_minute_per_ip(app, bare_client):
     app.config.pop('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', None)
-    statuses = [bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
+    # A fresh device id each time, so only the per-IP limit (not the per-device
+    # challenge cap) can refuse.
+    statuses = [bare_client.get('/devices/challenge', headers={'X-Device-ID': str(uuid.uuid4())},
                                 environ_overrides={'REMOTE_ADDR': '198.51.100.9'}).status_code
                 for _ in range(21)]
     assert statuses[:20] == [200] * 20 and statuses[20] == 429
 
 
 def test_outstanding_challenges_are_capped_per_device(bare_client):
+    """S14-4: the 6th live challenge is refused; none is evicted, so another
+    caller can't destroy a challenge the device is about to use."""
+    from datetime import datetime, timedelta
+
     from match_tracks.models import DeviceChallenge
     challenges = [bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE})
-                  .get_json()['challenge'] for _ in range(6)]
+                  .get_json()['challenge'] for _ in range(5)]
+    refused = bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE})
+    assert refused.status_code == 429
+    assert refused.get_json()['reason'] == 'too_many_outstanding_challenges'
+    assert 0 < int(refused.headers['Retry-After']) <= 5 * 60 + 1
     remaining = {row.challenge for row in DeviceChallenge.objects(device_id=DEVICE)}
-    assert len(remaining) == 5
-    assert challenges[0] not in remaining and set(challenges[1:]) == remaining
+    assert remaining == set(challenges)
+    # An expired challenge no longer counts toward the cap.
+    DeviceChallenge.objects(challenge=challenges[0]).update(
+        set__created_at=datetime.utcnow() - timedelta(minutes=6))
+    assert bare_client.get('/devices/challenge',
+                           headers={'X-Device-ID': DEVICE}).status_code == 200
     # Another device's challenges are unaffected.
     bare_client.get('/devices/challenge', headers={'X-Device-ID': OTHER_DEVICE})
     assert DeviceChallenge.objects(device_id=OTHER_DEVICE).count() == 1

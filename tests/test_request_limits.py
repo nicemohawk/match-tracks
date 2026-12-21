@@ -22,11 +22,33 @@ def _post_sessions(client, headers, sessions):
 # --- body size ---------------------------------------------------------------
 
 def test_oversized_body_is_rejected_with_413(app, monkeypatch, client, admin_headers, device_secret_headers):
-    monkeypatch.setitem(app.config, 'MAX_CONTENT_LENGTH', 1024)
+    monkeypatch.setitem(app.config, 'MAX_UPLOAD_CONTENT_LENGTH', 1024)
     response = client.post(f'/devices/{STANDARD_DEVICE_ID}/sessions/',
                            data=b'x' * 2048, content_type='application/json',
                            headers=_headers(admin_headers, device_secret_headers))
     assert response.status_code == 413
+
+
+def test_only_upload_routes_get_the_larger_body_cap(app, monkeypatch, client, admin_headers,
+                                                     device_secret_headers):
+    """S14-1: the upload cap covers session and field uploads only; every
+    other route, including unauthenticated ones, keeps the global cap."""
+    monkeypatch.setitem(app.config, 'MAX_CONTENT_LENGTH', 1024)
+    monkeypatch.setitem(app.config, 'MAX_UPLOAD_CONTENT_LENGTH', 64 * 1024)
+    headers = _headers(admin_headers, device_secret_headers)
+    track = [[1.0, 1.0]] * 200
+    session = make_session_payload(str(uuid.uuid4()), RECORDED_AT, track)
+    assert _post_sessions(client, headers, [session]).status_code == 200
+    field = make_session_payload(str(uuid.uuid4()), RECORDED_AT, track)
+    assert client.post(f'/devices/{STANDARD_DEVICE_ID}/fields/', json={'fields': [field]},
+                       headers=headers).status_code == 200
+
+    oversized_body = b'{"padding": "' + b'x' * 2048 + b'"}'
+    for path, request_headers in ((f'/devices/{STANDARD_DEVICE_ID}/reports', headers),
+                                  ('/appstore/notifications', {})):
+        response = client.post(path, data=oversized_body, content_type='application/json',
+                               headers=request_headers)
+        assert response.status_code == 413, path
 
 
 # --- payload caps ------------------------------------------------------------

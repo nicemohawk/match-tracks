@@ -17,6 +17,9 @@ else `400 invalid_device_id`.
 ## Registration (fresh install, no credentials needed)
 1. Generate an App Attest key: `DCAppAttestService.generateKey()` → `keyId`.
 2. `GET /devices/challenge` with `X-Device-ID` → `{challenge, expires_at}` (5 min, single use, bound to that device id).
+   At most 5 unexpired challenges per device id: the 6th gets
+   `429 {"message": "rate limit exceeded", "reason": "too_many_outstanding_challenges"}`
+   with `Retry-After` (an existing challenge is never evicted).
 3. `clientDataHash = SHA256(challenge string as UTF-8 bytes)`; `attestKey(keyId, clientDataHash)` → attestation.
 4. `POST /devices/<device_id>/secret` with `X-Device-ID` and body
    `{key_id: base64(keyId), attestation: base64(attestation), challenge}` →
@@ -138,7 +141,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `403 not_a_member` on every team read.
 - **One code pair everywhere.** Every team row and join response carries
   `team_code` (canonical, immutable id; use it as the key) and `join_code` (the
-  code currently advertised for sharing). This covers `GET /devices/<id>/teams`
+  code currently advertised for sharing; omitted on `declined`/`expired` rows). `team_code` resolves for members on
+  every route and in session tags however often the code is rotated; only an
+  old `join_code` stops working, 30 days after rotation. This covers `GET /devices/<id>/teams`
   rows, every `POST /devices/<id>/teams` response (`201`/`200`/`202`),
   `POST /teams` (`team.code`, `team.team_code`, `team.join_code`),
   `GET /teams/<code>`, `PUT /teams/<code>`, `PUT /teams/<code>/join-policy` and
@@ -154,7 +159,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `joined_at`), `pending` (live request, `requested_at`), `declined` (cooldown
   active; `retry_after` seconds, no `requested_at`) and `expired` (request older
   than 14 days, `requested_at`; kept visible until its row is swept at 30 days).
-  A declined row disappears when the 7-day cooldown ends; joining again replaces
+  `declined` and `expired` rows carry `team_code` but no `join_code`, so a
+  refused device never learns a rotated code. A declined row disappears when the 7-day cooldown ends; joining again replaces
   an expired request with a fresh `pending` one. Removed memberships are not listed.
 - Session uploads (`POST /devices/<id>/sessions/`) answer
   `{added_sessions, untagged_sessions, rejected_sessions}` and never create teams or
@@ -163,6 +169,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   untagged and its uuid is listed in the response's `untagged_sessions`. A
   session whose uuid already belongs to another device is skipped and listed in
   `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
+  A session or field sent without a `uuid` (pre-V2 clients) is stored under a
+  server-minted uuid, returned in `added_sessions` / `added_fields`.
+- Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
+  An outline no rectangle can be fitted to is not stored and is listed in
+  `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.
 - Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's
@@ -189,3 +200,5 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   20 reports per device in any rolling 24 hours; the 21st gets
   `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a
   `Retry-After` header (seconds until the oldest report in the window ages out).
+  The cap holds under concurrent submissions; a burst near it may refuse one
+  more report than strictly needed, which the app retries after `Retry-After`.

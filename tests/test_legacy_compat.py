@@ -228,3 +228,58 @@ def test_legacy_get_merges_old_embedded_entries_without_duplicates(client, admin
 
     stored = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
     assert [entry['uuid'] for entry in stored] == [old_uuid, dual_written_uuid, new_session_uuid]
+
+
+def test_session_without_uuid_is_stored_under_a_minted_uuid(client, admin_headers):
+    """A pre-V2 session with no uuid is stored, not just acknowledged (S14C-1)."""
+    device_uuid = register_device(client, admin_headers)
+    coordinates = make_match_track(BASE_LATITUDE, BASE_LONGITUDE + 3.0, num_points=10)
+    session_payload = make_session_payload(None, '2026-07-13T18:04:00Z', coordinates)
+    del session_payload['uuid']
+
+    response = client.post(f'/devices/{device_uuid}/sessions/',
+                           json={'sessions': [session_payload]}, headers=admin_headers)
+
+    assert response.status_code == 200
+    minted_uuid = response.get_json()['added_sessions'][0]['uuid']
+    assert minted_uuid
+    stored_sessions = client.get(f'/devices/{device_uuid}/sessions/',
+                                 headers=admin_headers).get_json()['sessions']
+    assert [stored['uuid'] for stored in stored_sessions] == [minted_uuid]
+    assert stored_sessions[0]['track']['coordinates'] == coordinates
+
+
+def test_field_without_uuid_is_stored_under_a_minted_uuid(client, admin_headers):
+    """A pre-V2 field with no uuid is stored, not just acknowledged (S14C-1)."""
+    device_uuid = register_device(client, admin_headers)
+    field_payload = make_field_payload(
+        None, '2026-07-13T18:04:00Z', make_field_outline(BASE_LATITUDE + 1.0, BASE_LONGITUDE))
+    del field_payload['uuid']
+
+    response = client.post(f'/devices/{device_uuid}/fields/',
+                           json={'fields': [field_payload]}, headers=admin_headers)
+
+    assert response.status_code == 200
+    minted_uuid = response.get_json()['added_fields'][0]['uuid']
+    stored_fields = client.get(f'/devices/{device_uuid}/fields/',
+                               headers=admin_headers).get_json()['fields']
+    assert [stored['uuid'] for stored in stored_fields] == [minted_uuid]
+
+
+def test_unfittable_field_outline_is_rejected_not_reported_added(client, admin_headers):
+    """An outline no rectangle fits is stored nowhere, so it is listed in
+    ``rejected_fields`` rather than ``added_fields`` (S14C-1)."""
+    device_uuid = register_device(client, admin_headers)
+    field_uuid = new_uuid()
+    degenerate_outline = [[BASE_LATITUDE, BASE_LONGITUDE]] * 4
+    field_payload = make_field_payload(field_uuid, '2026-07-13T18:04:00Z', degenerate_outline)
+
+    response = client.post(f'/devices/{device_uuid}/fields/',
+                           json={'fields': [field_payload]}, headers=admin_headers)
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['added_fields'] == []
+    assert body['rejected_fields'] == [{'uuid': field_uuid, 'reason': 'outline_not_fittable'}]
+    assert client.get(f'/devices/{device_uuid}/fields/',
+                      headers=admin_headers).get_json()['fields'] == []

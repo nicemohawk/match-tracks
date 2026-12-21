@@ -52,10 +52,12 @@ def _presented_code_variants(presented_code):
 def canonical_team_code(presented_code):
     """Map a presented join code to its team's immutable ``code``, or None.
 
-    Resolves the live ``current_code`` and, within the 30-day grace, a rotated
-    team's ``previous_code``. Pre-V3 teams (no ``current_code``) resolve by their
-    original code. Codes are case-insensitive (see ``_presented_code_variants``).
-    Returns None for unknown or expired codes.
+    The immutable ``code`` always resolves to itself: it is the id clients key
+    on, and rotation never changes it (joining by it after a rotation is still
+    refused, see ``resolve_join``). Otherwise resolves the live ``current_code``
+    and, within the 30-day grace, a rotated team's ``previous_code``. Codes are
+    case-insensitive (see ``_presented_code_variants``). Returns None for
+    unknown codes and expired previous codes.
     """
     if not presented_code:
         return None
@@ -69,11 +71,6 @@ def canonical_team_code(presented_code):
 def _canonical_team_code_exact(presented_code):
     team = Team.objects(code=presented_code).first()
     if team is not None:
-        if team.current_code and team.current_code != team.code:
-            # Rotated away from this original code: valid only during grace.
-            if team.previous_code == presented_code and _grace_active(team):
-                return team.code
-            return None
         return team.code
     team = Team.objects(current_code=presented_code).first()
     if team is not None:
@@ -469,17 +466,21 @@ def list_teams(identifier):
             'status': 'active',
         })
     # Requests carry no team data (not even the name). Rows older than 14 days
-    # stay visible as 'expired' until the 30-day TTL sweep removes them.
+    # stay visible as 'expired' until the 30-day TTL sweep removes them. Only
+    # pending rows carry the advertised join code: a refused or lapsed device
+    # must not learn a code the captain rotated to (``team_code`` is never
+    # joinable once rotated).
     expiry_cutoff = datetime.utcnow() - JOIN_REQUEST_LIFETIME
     for join_request in JoinRequest.objects(device_id=device_id).order_by('requested_at'):
         team = Team.objects(code=join_request.team_code).first()
         if team is None:
             continue
-        teams.append({
-            **team_code_pair(team),
-            'status': 'pending' if join_request.requested_at > expiry_cutoff else 'expired',
-            'requested_at': join_request.requested_at.strftime(TIMESTAMP_FORMAT),
-        })
+        if join_request.requested_at > expiry_cutoff:
+            request_row = {**team_code_pair(team), 'status': 'pending'}
+        else:
+            request_row = {'team_code': team.code, 'status': 'expired'}
+        request_row['requested_at'] = join_request.requested_at.strftime(TIMESTAMP_FORMAT)
+        teams.append(request_row)
     for decline in JoinDecline.objects(device_id=device_id).order_by('declined_at'):
         if active_decline(device_id, decline.team_code) is None:
             continue
@@ -489,7 +490,7 @@ def list_teams(identifier):
         retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
                            - datetime.utcnow()).total_seconds())
         teams.append({
-            **team_code_pair(team),
+            'team_code': team.code,
             'status': 'declined',
             'retry_after': max(retry_after, 1),
         })
@@ -556,10 +557,18 @@ def issue_device_challenge():
     device_id = (request.headers.get('X-Device-ID') or '').lower()
     if not device_id:
         return jsonify({'reason': 'device_id_required'}), 400
-    # Bound the outstanding challenges per claimed id: the 6th evicts the oldest.
-    outstanding = list(DeviceChallenge.objects(device_id=device_id).order_by('created_at'))
-    for stale_challenge in outstanding[:max(0, len(outstanding) - MAX_OUTSTANDING_CHALLENGES + 1)]:
-        stale_challenge.delete()
+    # Bound the live challenges per claimed id. The 6th is refused rather than
+    # evicting the oldest, so a caller who knows a device id can't destroy a
+    # challenge that device is about to use. Expired ones don't count.
+    live_cutoff = datetime.utcnow() - CHALLENGE_LIFETIME
+    live_challenges = DeviceChallenge.objects(device_id=device_id, created_at__gte=live_cutoff)
+    if live_challenges.count() >= MAX_OUTSTANDING_CHALLENGES:
+        oldest_live = live_challenges.order_by('created_at').first()
+        retry_after = int((oldest_live.created_at - live_cutoff).total_seconds()) + 1
+        response = jsonify({'message': 'rate limit exceeded',
+                            'reason': 'too_many_outstanding_challenges'})
+        response.headers['Retry-After'] = str(retry_after)
+        return response, 429
     challenge = secrets.token_urlsafe(32)
     DeviceChallenge(challenge=challenge, device_id=device_id).save()
     expires_at = datetime.utcnow() + CHALLENGE_LIFETIME

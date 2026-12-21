@@ -54,11 +54,13 @@ Requirements: Python 3.13, `pipenv`, MongoDB (`brew install mongodb-community`).
 scripts/dev-server.sh
 ```
 
-The script creates `.venv` from the Pipfile on first run, starts `mongod` if
+The script creates `.venv` from `Pipfile.lock` on first run (`pipenv sync --dev`), starts `mongod` if
 needed, prints the URL to put in the app's settings, and runs Flask with
-`ENV=dev` on port 8080. `ENV=dev` on its own is strict (both unverified modes
-below default **off**); the script opts in explicitly by exporting them, so
-local testing works. Through the script:
+`ENV=dev` on `127.0.0.1:8080`. `ENV=dev` on its own is strict (both unverified
+modes below default **off**); the script opts in explicitly by exporting them,
+so local testing works. For a physical device on the LAN, start it with
+`FLASK_HOST=0.0.0.0`; the dev-mode bypasses below are then open to that network.
+Through the script:
 
 - skips Apple's attestation checks, so a simulator or Xcode build can register
   (`ATTEST_ALLOW_UNVERIFIED=1`, ignored under `ENV=prod`)
@@ -118,8 +120,11 @@ Production runs on [dokku](https://dokku.com/) (app `match-tracks`, deploy
 branch `main`). **Deploys and any change to production config are made by Ben
 only.** Follow `docs/DEPLOY_RUNBOOK.md`. In short: set the env config it lists
 (`API_TOKENS`, `ATTEST_APP_ID`, Apple root cert paths, `TRUSTED_PROXY_COUNT=1`,
-…), regenerate `Pipfile.lock` with `pipenv lock`, push to the dokku remote's
-`main`, verify `/health`, then run any one-off migration the runbook names.
+…), push to the dokku remote's `main`, verify `/health`, then run any one-off
+migration the runbook names. The committed `Pipfile.lock`, as tested and audited
+by CI, is what ships: never run `pipenv lock` at deploy time. Dependency changes
+come through a PR that commits the updated `Pipfile` and `Pipfile.lock` together
+(CI fails if they disagree).
 
 MongoDB is schemaless, so collections appear on first write. Data migrations
 that change existing documents ship as scripts in `scripts/`, run once by hand.

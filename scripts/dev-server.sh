@@ -15,9 +15,12 @@
 #      skipped, secret-less devices are tolerated). Ctrl-C stops the server;
 #      mongod keeps running.
 #
-# Overridable via env: MONGO_DBPATH, MONGO_PORT, FLASK_PORT, and the three
-# opt-ins DEV_ACCEPT_ANY_API_KEY, ATTEST_ALLOW_UNVERIFIED, DEVICE_SECRET_DUAL_ACCEPT
-# (set to 0 to turn one off). ENV=dev alone leaves the first two OFF.
+# Overridable via env: MONGO_DBPATH, MONGO_PORT, FLASK_PORT, FLASK_HOST, and the
+# three opt-ins DEV_ACCEPT_ANY_API_KEY, ATTEST_ALLOW_UNVERIFIED,
+# DEVICE_SECRET_DUAL_ACCEPT (set to 0 to turn one off). ENV=dev alone leaves the
+# first two OFF. Flask listens on 127.0.0.1 only (simulator, same Mac). For a
+# physical device on the LAN run FLASK_HOST=0.0.0.0 scripts/dev-server.sh —
+# anyone on that network then gets the dev auth bypasses against your local database.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,6 +30,7 @@ cd "$REPO_ROOT"
 MONGO_DBPATH="${MONGO_DBPATH:-/opt/homebrew/var/mongodb-8}"
 MONGO_PORT="${MONGO_PORT:-27017}"
 FLASK_PORT="${FLASK_PORT:-8080}"
+FLASK_HOST="${FLASK_HOST:-127.0.0.1}"
 VENV_DIR="$REPO_ROOT/.venv"
 VENV_PY="$VENV_DIR/bin/python"
 
@@ -51,9 +55,10 @@ PY
 
 # --- 1. venv ---------------------------------------------------------------
 if [[ ! -x "$VENV_PY" ]]; then
-  log "No venv found — creating $VENV_DIR from the Pipfile (one-time)…"
+  log "No venv found — creating $VENV_DIR from Pipfile.lock (one-time)…"
   command -v pipenv >/dev/null || die "pipenv not found (brew install pipenv)"
-  PIPENV_VENV_IN_PROJECT=1 pipenv install --dev
+  # sync installs exactly the committed lock and never rewrites it.
+  PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev
   log "venv ready."
 fi
 
@@ -73,11 +78,15 @@ else
 fi
 
 # --- 3. connection info ----------------------------------------------------
-LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo '<your-LAN-IP>')"
+if [[ "$FLASK_HOST" == "127.0.0.1" ]]; then
+  BACKEND_HOST="127.0.0.1"
+else
+  BACKEND_HOST="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo '<your-LAN-IP>')"
+fi
 cat <<INFO
 
   In the app's Settings, use:
-    Backend URL : http://$LAN_IP:$FLASK_PORT
+    Backend URL : http://$BACKEND_HOST:$FLASK_PORT
     Auth        : register normally (this script skips Apple attestation
                   checks), or send X-Device-ID + any "APIKey" (dual-accept
                   and accept-any-key are on via this script)
@@ -87,8 +96,11 @@ cat <<INFO
 INFO
 
 # --- 4. Flask (foreground) -------------------------------------------------
-log "Starting Flask dev server on 0.0.0.0:$FLASK_PORT (Ctrl-C to stop)…"
+if [[ "$FLASK_HOST" != "127.0.0.1" ]]; then
+  printf '\033[1;33m! Listening on %s: every device on this network can act as any device or operator.\033[0m\n' "$FLASK_HOST"
+fi
+log "Starting Flask dev server on $FLASK_HOST:$FLASK_PORT (Ctrl-C to stop)…"
 exec env ENV=dev DEVICE_SECRET_DUAL_ACCEPT="${DEVICE_SECRET_DUAL_ACCEPT:-1}" \
   DEV_ACCEPT_ANY_API_KEY="${DEV_ACCEPT_ANY_API_KEY:-1}" \
   ATTEST_ALLOW_UNVERIFIED="${ATTEST_ALLOW_UNVERIFIED:-1}" \
-  PYTHONPATH=. PORT="$FLASK_PORT" "$VENV_PY" run.py
+  PYTHONPATH=. BIND_HOST="$FLASK_HOST" PORT="$FLASK_PORT" "$VENV_PY" run.py
