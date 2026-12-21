@@ -232,8 +232,13 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   member; attaching a Team subscription
   (`PUT /devices/<id>/entitlements/<otid>/team`) answers
   `403 {"reason": "not_team_captain"}`, and a new Team receipt is no longer
-  auto-attached to that team. A creator that left and joins again gets them
-  back; a removed creator cannot rejoin.
+  auto-attached to that team. Ownership passes to the team's captain at once
+  (after a new captain is chosen, if the owner was captain), so the captain gets
+  `is_owner: true` and may rename, archive and unarchive. A creator that leaves
+  and joins again does not get ownership back. A team whose last member leaves
+  becomes unowned; its next member becomes captain and may claim it.
+  `POST /teams/<code>/claim` on an unowned team now needs the captain; any other
+  member gets `403 {"reason": "not_captain"}` (it used to be any member).
 - **`requires_consent` only tightens.** In `PATCH /teams/<code>`, raising it
   (`false` → `true`) needs the owner to also be the team's captain, otherwise
   `403 {"reason": "not_captain"}`. Lowering it (`true` → `false`) is always

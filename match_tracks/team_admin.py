@@ -172,7 +172,7 @@ def delete_team(code):
     return jsonify({'code': code, 'archived': True}), 200
 
 
-# CLAIM ownership of an (unowned) team (any member)
+# CLAIM ownership of an (unowned) team (captain)
 @team_admin_blueprint.route('/teams/<code>/claim', methods=['POST'])
 @device_auth_required
 @rate_limited('write')
@@ -193,7 +193,11 @@ def claim_team(code):
     if team.owner_device_id is not None:
         return jsonify({'reason': 'already_owned'}), 403
 
-    # Unowned: bind ownership to the acting device.
+    # Unowned: only the captain may take it (a team whose owner departed with
+    # no member left is unowned, and must not go to whichever member asks first).
+    captain_denial = require_captain(team.code)
+    if captain_denial:
+        return captain_denial
     team.owner_device_id = actor
     team.save()
     return jsonify({'claimed': True, 'is_owner': True}), 200

@@ -243,6 +243,7 @@ def remove_member(code, member_id):
         Player.objects(device_id=row.device_id, team_code=canonical).update(team_code=None)
         memberships.log_audit(canonical, 'remove', subject_member_id=member_id)
         memberships.reassign_captain(canonical)  # in case the captain removed self
+        memberships.hand_ownership_to_captain(canonical, row.device_id)
     return '', 204
 
 

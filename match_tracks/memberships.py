@@ -260,6 +260,18 @@ def reassign_captain(team_code):
     ensure_team_roles(team_code)
 
 
+def hand_ownership_to_captain(team_code, departed_device_id):
+    """When the owner has left or been removed, the captain becomes owner.
+
+    Call after ``reassign_captain``. A team left with no active member is
+    unowned; its next member becomes captain and may claim it.
+    """
+    captain = DeviceTeamMembership.objects(
+        team_code=team_code, role='captain', removed_at=None).first()
+    Team.objects(code=team_code, owner_device_id=departed_device_id.lower()).update_one(
+        set__owner_device_id=captain.device_id if captain else None)
+
+
 # --- authorization gates (app routes only; admin keys never reach these) ----
 
 def require_member(team_code):
@@ -446,6 +458,7 @@ def leave_team(identifier, code):
     Player.objects(device_id=device_id, team_code=team_code).update(team_code=None)
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
+    hand_ownership_to_captain(team_code, device_id)
     return '', 204
 
 

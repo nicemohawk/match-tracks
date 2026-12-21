@@ -125,6 +125,70 @@ def test_owner_still_member_keeps_owner_powers(client, owned_team):
     assert response.get_json()['team']['is_owner'] is True
 
 
+def _owner_of(code):
+    return Team.objects(code=code).first().owner_device_id
+
+
+def test_owner_leaving_hands_ownership_to_the_captain(client, owned_team):
+    _hand_captaincy_to_mate(client, owned_team)
+    _owner_leaves(client, owned_team)
+
+    # Rejoining with the unrotated code brings back neither ownership nor archive.
+    assert client.post(f"/devices/{owned_team['owner_id']}/teams",
+                       json={'team_code': owned_team['code']},
+                       headers=owned_team['owner']).status_code == 201
+    response = _archive_by_delete(client, owned_team)
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'not_team_owner'}
+    assert Team.objects(code=owned_team['code']).first().archived is False
+
+    archived = client.patch(f"/teams/{owned_team['code']}", json={'archived': True},
+                            headers=owned_team['mate'])
+    assert archived.status_code == 200
+    assert archived.get_json()['team']['archived'] is True
+    unarchived = client.patch(f"/teams/{owned_team['code']}", json={'archived': False},
+                              headers=owned_team['mate'])
+    assert unarchived.status_code == 200
+    assert unarchived.get_json()['team']['archived'] is False
+    assert _owner_of(owned_team['code']) == owned_team['mate_id']
+
+
+def test_captain_owner_leaving_hands_ownership_to_the_new_captain(client, owned_team):
+    _owner_leaves(client, owned_team)
+    assert _owner_of(owned_team['code']) == owned_team['mate_id']
+
+
+def test_removed_owner_hands_ownership_to_the_captain(client, owned_team):
+    _owner_is_removed(client, owned_team)
+    assert _owner_of(owned_team['code']) == owned_team['mate_id']
+
+
+def test_last_member_leaving_leaves_the_team_unowned(client, owned_team):
+    assert client.delete(f"/devices/{owned_team['mate_id']}/teams/{owned_team['code']}",
+                         headers=owned_team['mate']).status_code == 204
+    assert _owner_of(owned_team['code']) == owned_team['owner_id']  # a non-owner left
+    _owner_leaves(client, owned_team)
+    assert _owner_of(owned_team['code']) is None
+
+
+def test_only_the_captain_may_claim_a_team_left_unowned(client, owned_team):
+    code = owned_team['code']
+    assert client.delete(f"/devices/{owned_team['mate_id']}/teams/{code}",
+                         headers=owned_team['mate']).status_code == 204
+    _owner_leaves(client, owned_team)
+    captain_id, player_id = new_uuid(), new_uuid()
+    for device_id in (captain_id, player_id):
+        assert client.post(f'/devices/{device_id}/teams', json={'team_code': code},
+                           headers={'X-Device-ID': device_id}).status_code == 201
+
+    refused = client.post(f'/teams/{code}/claim', headers={'X-Device-ID': player_id})
+    assert refused.status_code == 403
+    assert refused.get_json() == {'reason': 'not_captain'}
+    claimed = client.post(f'/teams/{code}/claim', headers={'X-Device-ID': captain_id})
+    assert claimed.get_json() == {'claimed': True, 'is_owner': True}
+    assert _owner_of(code) == captain_id
+
+
 def test_captain_owner_may_raise_consent(client, owned_team):
     unchanged = _lower_consent(client, owned_team)  # already off: a no-op
     assert unchanged.status_code == 200
