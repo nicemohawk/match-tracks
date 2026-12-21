@@ -21,12 +21,16 @@ indexes on first use and would fail on existing duplicates.
    It drops the old unique `(device_id, product_id)` index and backfills
    `kind`/`status`. Old code is unaffected by the index drop, so doing it first
    is safe (and the new code never has to run against the old index). Re-runnable.
-2. **Dedupe `join_requests`** on `(device_id, team_code)` (the new unique index);
+2. **Grandfathered teams:** `ENV=prod PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
+   only after step 1. It refuses to run (exit 1) while the old
+   `device_id_1_product_id_1` index exists, which would otherwise fail its
+   second team with E11000. Details under "Grandfathered teams" below. Re-runnable.
+3. **Dedupe `join_requests`** on `(device_id, team_code)` (the new unique index);
    keeps the newest request per pair:
    ```
    db.join_requests.aggregate([{$sort:{requested_at:-1}},{$group:{_id:{d:"$device_id",t:"$team_code"},keep:{$first:"$_id"},ids:{$push:"$_id"}}},{$match:{"ids.1":{$exists:true}}}]).forEach(g=>db.join_requests.deleteMany({_id:{$in:g.ids.filter(i=>i!==g.keep)}}))
    ```
-3. **`device_secrets.attest_key_id` must be unique** (new sparse unique index: one
+4. **`device_secrets.attest_key_id` must be unique** (new sparse unique index: one
    attested key, one device id). Clear explicit nulls, then confirm no key backs
    two device ids; the second command must print nothing:
    ```
@@ -218,10 +222,11 @@ the image at those paths. For the rollout window instead, set
 - **Migration:** `scripts/migrate_entitlements_v4.py` runs **before** deploy (see
   "Pre-deploy data steps"); legacy rows read as active until it backfills them.
 - **Grandfathered teams (before deploy):** run
-  `scripts/grant_legacy_team_complimentary.py` against prod Mongo before the
-  subscription build serves traffic. Every team that exists then keeps Team
-  features through `LEGACY_TEAM_COMPLIMENTARY_EXPIRES` (ISO date, last covered
-  day UTC, default `2027-12-31`); a paid Team subscription takes precedence.
+  `scripts/grant_legacy_team_complimentary.py` against prod Mongo after the
+  migration and before the subscription build serves traffic (pre-deploy
+  step 2). Every team that exists then keeps Team features through
+  `LEGACY_TEAM_COMPLIMENTARY_EXPIRES` (ISO date, last covered day UTC, default
+  `2027-12-31`); a paid Team subscription takes precedence.
   The date is read on every request: `dokku config:set <app>
   LEGACY_TEAM_COMPLIMENTARY_EXPIRES=2028-06-30` extends or shortens it,
   `=none` removes it, nothing to re-run. Re-running the script is safe but also

@@ -221,7 +221,7 @@ def test_absorbing_a_legacy_row_of_another_team_audits_the_detach(client):
     {'signed': NOW - timedelta(days=1), 'stale': True},     # older than the row
 ])
 def test_expired_or_stale_receipt_keeps_the_legacy_row(client, receipt):
-    """S14-5: only an applied, active receipt may delete a working legacy row."""
+    """S14-5: a receipt leaving the row lapsed may not delete a working legacy row."""
     device_id, code_x = captain_of_new_team(client)
     legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
                          expires_at=datetime.utcnow() + timedelta(days=5)).save()
@@ -232,6 +232,23 @@ def test_expired_or_stale_receipt_keeps_the_legacy_row(client, receipt):
     assert submit_receipt(client, device_id, **receipt).status_code == 200
     assert Entitlement.objects(pk=legacy.pk).first() is not None
     assert team_features_active(code_x)
+
+
+def test_receipt_beaten_by_a_notification_still_absorbs_the_legacy_row(client):
+    """S20B-1: DID_RENEW reached the server first, so the receipt is stale, but
+    the row is active: the legacy row must still fold in, or one subscription
+    could cover two teams (T11-04)."""
+    device_id, code_x = captain_of_new_team(client)
+    legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                         expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    notify(client, 'DID_RENEW', signed=NOW)
+    assert submit_receipt(client, device_id, signed=NOW - timedelta(seconds=5)).status_code == 200
+    assert Entitlement.objects(pk=legacy.pk).first() is None
+    assert entitlement_for().team_code == code_x
+
+    code_y = create_team(client, headers=headers_for(device_id))
+    assert put_team(client, device_id, 'otid-1', code_y).status_code == 200
+    assert team_features_active(code_y) and not team_features_active(code_x)
 
 
 def test_receipt_keeps_its_own_team_when_absorbing_a_legacy_row(client):
@@ -722,6 +739,76 @@ def test_refund_of_an_earlier_period_keeps_the_current_period(client):
     notify(client, 'REFUND', signed=NOW + timedelta(seconds=1), transaction='otid-1-other',
            expires=NOW + timedelta(days=30))
     assert entitlement_for().status == 'refunded' and not team_features_active(code)
+
+
+@pytest.mark.parametrize('notification_type, outcome', [
+    ('REFUND_REVERSED', 'earlier_transaction_reversed'),
+    ('REVOKE', 'earlier_transaction_revoked'),
+])
+def test_reversal_or_revoke_of_an_earlier_period_keeps_the_current_period(
+        client, notification_type, outcome):
+    """S20A-1: reversing a past period's refund must not restore that period."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    current = entitlement_for()
+    notify(client, 'REFUND', signed=NOW, transaction='otid-1-earlier',
+           expires=NOW - timedelta(days=20))
+    response = notify(client, notification_type, signed=NOW + timedelta(minutes=1),
+                      transaction='otid-1-earlier', expires=NOW - timedelta(days=20))
+    assert response.get_json() == {'status': outcome}
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-tx'
+    assert row.expires_at == current.expires_at
+    assert team_features_active(code)
+
+
+@pytest.mark.parametrize('revoked', [True, False])
+def test_receipt_for_an_earlier_period_keeps_the_current_period(client, revoked):
+    """S20A-2: a freshly signed older transaction, refunded or not, posted by
+    the app never revokes the current period or moves its expiry back."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    current = entitlement_for()
+    response = submit_receipt(client, captain, signed=NOW, transaction='otid-1-earlier',
+                              expires=NOW - timedelta(days=20), revoked=revoked)
+    assert response.status_code == 200
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-tx'
+    assert row.expires_at == current.expires_at and row.revoked_at is None
+    assert team_features_active(code)
+
+
+def test_resubscribing_after_a_refund_applies_even_with_a_shorter_first_period(client):
+    """S22-1: a refunded row keeps the refunded transaction's future expiry; a
+    new purchase ending before it (offer code, monthly after yearly) must still
+    restore the subscription."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10),
+                   expires=NOW + timedelta(days=300))
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=5),
+                   expires=NOW + timedelta(days=300), revoked=True)
+    assert not team_features_active(code)
+    submit_receipt(client, captain, signed=NOW, transaction='otid-1-resubscribe',
+                   expires=NOW + timedelta(days=30))
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-resubscribe'
+    assert team_features_active(code)
+
+
+def test_receipt_for_a_newer_or_the_current_transaction_still_applies(client):
+    """S20A-2 keeps Apple's semantics: a later period renews, and a revoked
+    current transaction revokes."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    renewed_until = NOW + timedelta(days=60)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=5),
+                   transaction='otid-1-renewal', expires=renewed_until)
+    row = entitlement_for()
+    assert row.transaction_id == 'otid-1-renewal'
+    assert abs((row.expires_at - renewed_until).total_seconds()) < 1
+    submit_receipt(client, captain, signed=NOW, transaction='otid-1-renewal',
+                   expires=renewed_until, revoked=True)
+    assert entitlement_for().status == 'revoked' and not team_features_active(code)
 
 
 def test_renewal_status_and_extension(client):

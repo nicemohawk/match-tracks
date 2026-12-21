@@ -142,8 +142,10 @@ where it would be an operator (admin) key.
   Writing an annotation stays `402`.
 - Renewals, grace periods, refunds and revocations arrive server-to-server
   (App Store Server Notifications V2); the app just re-reads entitlements.
-  A refund of an earlier period (a different `transactionId` that ended before
-  the current expiry) is logged and leaves the current period active.
+  A refund, refund reversal or revocation of an earlier period (a different
+  `transactionId` that ended before the current expiry) is logged and leaves
+  the current period active. A receipt the app posts for such an earlier
+  transaction likewise never moves the status or expiry back.
 
 ## Joining teams (captain approval)
 Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
