@@ -41,15 +41,19 @@ def _report_json(report):
     }
 
 
-def _report_cap_denial(reporter_device_id):
+def _report_cap_denial(reporter_device_id, including_new_report=False):
     """429 once the device filed MAX_REPORTS_PER_DEVICE_PER_DAY in the last 24 h.
 
+    Checked before the insert (the cheap common refusal) and again after it,
+    counting the new report, so concurrent submissions cannot exceed the cap:
+    a racing insert that pushes the count over is rolled back by its caller.
     ``Retry-After`` is the time until the oldest report in the window ages out.
     """
     window_start = datetime.utcnow() - REPORT_CAP_WINDOW
     recent_reports = ContentReport.objects(reporter_device_id=reporter_device_id,
                                            created_at__gt=window_start)
-    if recent_reports.count() < MAX_REPORTS_PER_DEVICE_PER_DAY:
+    reports_allowed = MAX_REPORTS_PER_DEVICE_PER_DAY + (1 if including_new_report else 0)
+    if recent_reports.count() < reports_allowed:
         return None
     oldest_in_window = recent_reports.order_by('created_at').first()
     retry_after = int((oldest_in_window.created_at - window_start).total_seconds()) + 1
@@ -105,6 +109,10 @@ def submit_report(identifier):
                            note=json_data.get('note'),
                            status='open')
     report.save()
+    cap_denial = _report_cap_denial(report.reporter_device_id, including_new_report=True)
+    if cap_denial:
+        report.delete()
+        return cap_denial
     return jsonify({'report_id': report.report_id}), 201
 
 

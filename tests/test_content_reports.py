@@ -117,3 +117,25 @@ def test_twenty_first_report_in_a_day_is_429_with_retry_after(client, device_hea
                                    'reason': 'report_limit_reached'}
     assert 0 < int(response.headers['Retry-After']) <= 24 * 60 * 60 + 1
     assert ContentReport.objects(reporter_device_id=STANDARD_DEVICE_ID).count() == 21
+
+
+def test_report_racing_past_the_cap_is_rolled_back(client, device_headers, monkeypatch):
+    """S16B-1: a request that passed the pre-check while another worker filed
+    the 20th report is undone, so the cap holds under concurrency."""
+    for index in range(19):
+        ContentReport(report_id=f'earlier-{index}', reporter_device_id=STANDARD_DEVICE_ID,
+                      target_type='other', reason='spam').save()
+    original_save = ContentReport.save
+
+    def save_after_a_racing_report(report, *args, **kwargs):
+        if report.report_id != 'racing':
+            original_save(ContentReport(report_id='racing', reporter_device_id=STANDARD_DEVICE_ID,
+                                        target_type='other', reason='spam'))
+        return original_save(report, *args, **kwargs)
+
+    monkeypatch.setattr(ContentReport, 'save', save_after_a_racing_report)
+    response = submit(client, device_headers)
+
+    assert response.status_code == 429
+    assert response.get_json()['reason'] == 'report_limit_reached'
+    assert ContentReport.objects(reporter_device_id=STANDARD_DEVICE_ID).count() == 20

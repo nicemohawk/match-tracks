@@ -197,3 +197,5 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   20 reports per device in any rolling 24 hours; the 21st gets
   `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a
   `Retry-After` header (seconds until the oldest report in the window ages out).
+  The cap holds under concurrent submissions; a burst near it may refuse one
+  more report than strictly needed, which the app retries after `Retry-After`.
