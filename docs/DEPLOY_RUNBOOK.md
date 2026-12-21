@@ -28,11 +28,51 @@ image (`dokku run`), which carry the app's config and so pass the `ENV=prod`
 boot checks. The PR #14 image doesn't contain the scripts, and a run from a
 checkout elsewhere would need every boot setting in the local shell plus
 network access to prod Mongo. So the push comes first, with web scaled to zero,
-which builds the new image without serving it. Steps 3–4 are `mongosh`
-commands: run them from the machine that took the backup
-(`mongosh "<prod MONGO_URL>"`) or with `dokku mongo:connect <service>`.
-`dokku <command>` below is `ssh dokku@service.nicemohawk.com <command>` from
-your machine.
+which builds the new image without serving it. The Mongo steps run in a
+"prod shell" (below). `dokku <command>` below is
+`ssh dokku@service.nicemohawk.com <command>` from your machine, and `FILE` is
+`match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`.
+
+**Secrets stay off command lines.** `MONGO_URL` carries the database password
+and `API_TOKENS` the operator key. Never put either in a command's arguments
+(they show in `ps`, shell history and, over ssh, the command dokku receives)
+and never print the app's config (`config:show`, `config:get MONGO_URL`).
+Which commands you use depends on the plugin check below:
+- **Mongo plugin** (`<service>` is the service `mongo:app-links` names):
+  - prod shell: `ssh -t dokku@service.nicemohawk.com mongo:connect <service>`;
+  - backup: `dokku mongo:export <service> > FILE` (streams to your machine).
+- **No plugin.** On a machine that can reach the database (normally the dokku
+  host, with mongosh and MongoDB Database Tools 100.x installed), write the
+  URL to files only you can read, without it passing through the screen or
+  any command's arguments:
+  ```
+  (umask 077; ssh dokku@service.nicemohawk.com config:get match-tracks MONGO_URL > ~/.match-tracks-mongo-url)
+  (umask 077; { printf 'uri: "'; tr -d '\n' < ~/.match-tracks-mongo-url; printf '"\n'; } > ~/.match-tracks-mongo-tools.yaml)
+  ```
+  - prod shell (uses the URL's database, else `matchdb`, as the app does):
+    ```
+    mongosh --nodb --shell --eval 'const url = require("fs").readFileSync(require("os").homedir() + "/.match-tracks-mongo-url", "utf8").trim(); db = connect(url); if (!/^mongodb(\+srv)?:\/\/[^\/?]+\/[^\/?]+/.test(url)) db = db.getSiblingDB("matchdb"); print("database: " + db.getName())'
+    ```
+  - backup, scoped to the app's database `<DB>` (the name the prod shell
+    prints; without `--db`, a URL with no database path dumps every database
+    on the server):
+    `mongodump --config="$HOME/.match-tracks-mongo-tools.yaml" --db=<DB> --gzip --archive=FILE`
+    (`--config` reads the `uri` from the file).
+  - Remove both files once the backup is no longer needed (after section 4's
+    checks pass, or after a rollback); for a later rollback, write them again
+    the same way.
+
+**Check every prod shell's database.** The app uses the database named in
+`MONGO_URL`'s path, or `matchdb` (`MONGODB_DB` in `config.py`) when the URL has
+none; a bare `connect()` would land on `test`, where every count is empty.
+`db.getName()` must print that name (with the plugin, the URL always names it)
+and `db.getCollectionNames()` must include `teams`, `players` and `matches`.
+
+**COUNTS** (used below) prints every collection's document count; run it in a
+shell connected to the database you want to count:
+```
+db.getCollectionNames().filter(c => !c.startsWith("system.")).sort().forEach(c => print(c + " " + db[c].countDocuments({})))
+```
 
 **Read-only checks before the window** (they change nothing):
 - `dokku nginx:show-config match-tracks | grep -i forwarded`: dokku's nginx
@@ -40,10 +80,11 @@ your machine.
   and `TRUSTED_PROXY_COUNT=1` is right. DNS shows no CDN in front of it:
   `dig +short match-tracks.service.nicemohawk.com` gives a single A record, the
   Linode host. If either shows another hop, stop and fix the count first.
-- `dokku plugin:list | grep -i mongo` and
-  `dokku config:get match-tracks MONGO_URL | sed -E 's#//[^@]*@#//***@#'` (the
-  `sed` hides the password): whether the mongo plugin manages the database
-  decides which backup and restore commands below you use.
+- `dokku plugin:list | grep -i mongo`, then (if it is installed)
+  `dokku mongo:app-links match-tracks`: if that names a service, use the
+  plugin commands above; otherwise the no-plugin ones. Neither prints the URL.
+  Check for Ben: `dokku mongo:help` lists `app-links`, `connect`, `export`
+  and `import` on the installed plugin version.
 
 The window, in order:
 
@@ -53,58 +94,106 @@ The window, in order:
 2. **Stop serving:** `dokku ps:scale match-tracks web=0`. This stops the PR #14
    containers, and later deploys start no web container while the scale is 0.
 3. **Back up the database** (after the scale-down, so nothing writes after the
-   dump); keep it until the new build is verified. Use one of:
-   - with the dokku mongo plugin (the app's `MONGO_URL` comes from
-     `dokku mongo:link`): `dokku mongo:export <service> > match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`
-     (over ssh the archive streams to your machine);
-   - otherwise, from a machine that can reach the `MONGO_URL` host (normally the
-     dokku host itself, with MongoDB Database Tools installed; read the URL with
-     `dokku config:get match-tracks MONGO_URL`):
-     ```
-     mongodump --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz
-     ```
-4. **Build the new image without serving:** from a checkout of `master`,
+   dump) with the backup command above; keep FILE until the new build is
+   verified. Then run COUNTS in a prod shell and save its output as
+   `prod-counts-<YYYYMMDD-HHMM>.txt`, and note `db.getName()` (`<DB>`) and
+   `db.version()`.
+4. **Prove the backup restores, before any data step.** On your machine, with
+   Docker, mongosh and the Database Tools:
+   ```
+   test -s FILE && gzip -t FILE && ls -l FILE
+   grep -cE '^(teams|players|matches) [1-9]' prod-counts-<YYYYMMDD-HHMM>.txt   # must print 3
+   docker run --rm -d --name mt-restore-check -p 127.0.0.1:27018:27017 mongo:<db.version() major.minor>
+   mongorestore --uri="mongodb://127.0.0.1:27018" --gzip --archive=FILE
+   mongosh "mongodb://127.0.0.1:27018/<DB>" --quiet --eval '<COUNTS>' > restored-counts.txt
+   diff prod-counts-<YYYYMMDD-HHMM>.txt restored-counts.txt && echo backup restores
+   docker rm -f mt-restore-check
+   ```
+   (The scratch database is local and holds no secret, so its URL may be an
+   argument.) It passes only if the `grep` prints 3 (prod has teams, players
+   and matches, so the counts came from the app's database and are not two
+   empty files) and `diff` prints nothing. Stop here, with web still at 0 and
+   nothing migrated, if FILE is empty, `gzip -t` fails, the `grep` prints
+   less than 3, `mongorestore` reports an error or `diff` prints anything.
+   If prod really has no teams or no players (no team-tagging build ever used
+   it), confirm that against `db.getName()` before going on. Check for Ben:
+   that `mongo:export` writes a gzipped
+   `mongodump --archive` (the restore above fails clearly if not).
+5. **Build the new image without serving:** from a checkout of `master`,
    `git push dokku master:main` (section 4). With web at 0 it builds and
    releases but starts nothing.
-5. **Run data steps 1–5 below**, the Python ones with `dokku run`.
-6. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
+6. **Run data steps 1–5 below**, the Python ones with `dokku run`, each after
+   its preview.
+7. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
 
 **Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
-the migrated rows (strict models, above). Roll back by scaling web to 0
-(`dokku ps:scale match-tracks web=0`), restoring the backup, deploying
-`30c7e11`, then scaling web back to 1. dokku's `main` is then ahead of
-`30c7e11`, so the deploy is a force-push of that branch on the **dokku**
-remote (never force-push GitHub `master`):
-```
-git push -f dokku 30c7e11:refs/heads/main
-```
-Restore with `mongorestore` from the same machine as the dump:
-```
-mongorestore --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz --drop
-```
-or, with the plugin, `dokku mongo:import <service> < match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`
-(check that it replaces existing collections rather than merging into them;
-if not, drop the migrated collections first).
+the migrated rows (strict models, above). Roll back in this order:
+1. `dokku ps:scale match-tracks web=0`.
+2. **Empty the database.** A restore replaces only the collections in the
+   backup (`mongorestore --drop` drops just those), so anything the new build
+   created would otherwise survive into PR #14's database: its own collections
+   (`device_secrets`, `join_requests`, …) and the rows and indexes of any PR #14
+   collection that didn't exist at backup time (e.g. `entitlements` rows
+   PR #14's strict model rejects). In a prod shell (check `db.getName()` first,
+   as above), on both routes:
+   ```
+   db.getCollectionNames().filter(c => !c.startsWith("system.")).forEach(c => db[c].drop())
+   ```
+3. **Restore the backup** into the empty database:
+   - no plugin:
+     `mongorestore --config="$HOME/.match-tracks-mongo-tools.yaml" --nsInclude="<DB>.*" --gzip --archive=FILE`
+     (only the app's database, which step 2 emptied; it must report no
+     failed documents);
+   - plugin: `dokku mongo:import <service> < FILE`. Whether `mongo:import`
+     merges into or replaces existing collections is not checked (check for
+     Ben: `dokku mongo:help import` or the plugin README); into an empty
+     database it doesn't matter.
+4. Run COUNTS in a prod shell; it must match `prod-counts-<YYYYMMDD-HHMM>.txt`
+   exactly.
+5. Deploy `30c7e11` and scale web back to 1. dokku's `main` is then ahead of
+   `30c7e11`, so the deploy is a force-push of that branch on the **dokku**
+   remote (never force-push GitHub `master`):
+   ```
+   git push -f dokku 30c7e11:refs/heads/main
+   dokku ps:scale match-tracks web=1
+   ```
 Anything written after the window (new teams, joins, purchases) is lost by the
 restore; App Store purchases come back when the app re-posts receipts.
+**Devices that registered a device secret get `401` after a rollback:** PR #14
+authenticates only `Authorization: APIKey` (its built-in `hi-bob`), which the
+registering iOS build no longer sends. Their `device_secrets` rows are gone
+too, so if the new build is deployed again they are refused until they
+register again (check for iOS: that the app re-registers when its secret is
+refused). PR #14 does not read the section 1 config, so that can stay.
 
 1. **Entitlements migration:** `dokku run match-tracks env PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
    `kind`/`status`, so the new code never has to run against the old index.
-   Re-runnable.
+   Re-runnable. **Preview first** in a prod shell and note both answers:
+   ```
+   db.entitlements.getIndexes().map(i => i.name)
+   db.entitlements.countDocuments({original_transaction_id: {$exists: false}})
+   ```
+   The first lists `device_id_1_product_id_1` if the drop is still to do; the
+   second is the most legacy rows it can backfill. The script must print at
+   most that many backfilled, and afterwards the index is gone from the list.
 2. **Grandfathered teams:** `dokku run match-tracks env PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
    only after step 1. It refuses to run (exit 1) while the old
    `device_id_1_product_id_1` index exists, which would otherwise fail its
    second team with E11000. Details under "Grandfathered teams" below. Re-runnable.
 3. **`join_requests` dedupe and TTL:** run both steps of section 3a (dedupe on
    `(device_id, team_code)`, keeping the oldest request per pair, then the
-   `collMod` to the 30-day TTL). PR #14 has no join requests, so on prod the
-   collection normally doesn't exist yet; then skip this step.
+   `collMod` to the 30-day TTL). First check, in a prod shell,
+   `db.getCollectionNames().includes("join_requests")`. Skip this step only if
+   it prints `false`. PR #14 creates no join requests, but a second attempt
+   (after a build that does served, without the rollback's drop) finds the
+   collection, and then the step is required.
 4. **`device_secrets.attest_key_id` must be unique** (new sparse unique index: one
-   attested key, one device id). PR #14 has no device secrets, so on prod the
-   collection normally doesn't exist yet; then skip this step. Otherwise clear
-   explicit nulls, then confirm no key backs two device ids; the second
-   command must print nothing:
+   attested key, one device id). First check
+   `db.getCollectionNames().includes("device_secrets")`, and skip this step
+   only if it prints `false` (as for step 3, a second attempt may find it).
+   Otherwise clear explicit nulls, then confirm no key backs two device ids;
+   the second command must print nothing:
    ```
    db.device_secrets.updateMany({attest_key_id:null},{$unset:{attest_key_id:""}})
    db.device_secrets.aggregate([{$match:{attest_key_id:{$type:"string"}}},{$group:{_id:"$attest_key_id",n:{$sum:1}}},{$match:{n:{$gt:1}}}])
@@ -119,27 +208,68 @@ restore; App Store purchases come back when the app re-posts receipts.
    ```
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
-5. **V3 teams migration:** `dokku run match-tracks python -m match_tracks.migrate_v3`.
-   It prints the memberships it created per team; check that they look like
-   real rosters. **Default:** it turns default-team players
-   (`Player.team_code`) into members. That only restores access PR #14 already
-   grants through its `Player.team_code` fallback (including to devices that
-   "left" under PR #14, whose leave kept that link), so it widens nothing. For
-   a stricter cut, add `--skip-first-run-backfill`: those players get no
+5. **V3 teams migration**, in exactly this sequence:
+   1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_v3 --dry-run`.
+      It writes nothing (no documents and no indexes) and prints, per team,
+      its existing rows (flagged when their `joined_at` values fall within
+      seconds, as one `scripts/migrate_v2.py` run would leave them), each
+      backfill candidate (a default-team player with no row: its tagged match
+      count, first and last match, and how many other devices have rows on
+      the team) with what will happen to it, the memberships it would create,
+      the captain it would elect, owner hand-overs, the move to approval and
+      the default teams it would clear (step (d) below, which only the backup
+      undoes), then the totals and a `plan_hash`.
+   2. **Review each team** against the roster you know. By default every
+      candidate becomes a member: that is exactly the access PR #14 grants
+      through its `Player.team_code` fallback, so it widens nothing. PR #14
+      data can't tell a device that left (leave deleted the row and kept
+      `Player.team_code`) from one that only uploaded with the shared key
+      (no row either), so the evidence lines are for you to judge; the
+      migration decides nothing from them. For each device that left, add
+      `--exclude-device <device hash>`; for a team none of whose row-less
+      players should come back, `--exclude-team-backfill <team hash>` (both
+      repeatable). Their default team is cleared instead. An unknown hash
+      is an error and nothing is written. If you exclude anything, run the
+      dry run again with those flags and review its table and `plan_hash`.
+   3. **Real run** with the same flags and that hash:
+      `dokku run match-tracks python -m match_tracks.migrate_v3 --confirm-plan <plan_hash> [the same flags]`.
+      It recomputes the plan, prints the same table for the record and
+      applies it only if the hash matches; otherwise it exits 2 and writes
+      nothing (the data or the flags changed since the dry run: go back to
+      1). The hash is keyed like the labels below, covers every planned
+      write and the flags, and reveals no code.
+   Teams are printed as `'<name>' [<hash>]` (the name as a Python string
+   literal, so control characters in it show as escapes) and devices as
+   `device <hash>`, never by code: `Team.code` is the primary key (the Mongo
+   `_id`) and a legacy team's join code. `<hash>` is the first 8 hex digits
+   of an HMAC-SHA-256 of the code or device id keyed with the app's
+   `MONGO_URL` (it carries the database password, so the hash of a short
+   legacy code can't be reversed without it; a URL with no password gives
+   unkeyed hashes and a warning, and then the output must stay on your
+   terminal). To find a team from its hash (this prints that team's code; do
+   it only when you need it; it reads only):
+   `dokku run match-tracks python -m match_tracks.migrate_v3 --find-team <hash>`.
+   A backfilled row never outranks an active captain or an owner with a
+   row, and a departed owner who is excluded loses the team to the captain.
+   For the strictest cut, add `--skip-first-run-backfill` (excludes every
+   candidate): those players get no
    membership, their default team is cleared, and they must join again through
    captain approval. A team whose members were all default-team players then
    has no captain to approve anyone: the run lists these under
    `legacy_teams_without_members`, and each needs an operator (or the default
    backfill) before anyone can rejoin it.
-   It gives default-team players membership rows, elects a captain where none
-   exists, and moves every legacy team (no `join_policy`: its code predates
-   server-minted codes and may be guessable) to `approval`, recording its
-   members then as the only devices that may claim it or captain it when it is
-   memberless. On teams it has not migrated yet it turns default-team players
-   into members; afterwards it clears every `Player.team_code` left without a
-   membership row (devices that left), since membership is now the row alone.
+   It elects a captain where none is active: the owner if they have an active
+   row, else the earliest `joined_at` (for backfilled rows, the first tagged
+   match; ties by match uuid). It gives the captain each team whose owner has
+   no active row (the owner left under PR #14, which kept the owner), or
+   leaves it unowned if memberless, so the team can be claimed and its consent
+   gate raised. It moves every legacy team (no `join_policy`: its code
+   predates server-minted codes and may be guessable) to `approval`, recording
+   its members then as the only devices that may claim it or captain it when
+   it is memberless. Afterwards it clears every `Player.team_code` left
+   without a membership row, since membership is now the row alone.
    It needs nothing from steps 1–4 and they need nothing from it
-   (it touches only `teams`, `players` and `device_teams`; step 2 reads only
+   (it writes only `teams`, `players` and `device_teams`, and reads `matches`; step 2 reads only
    team codes, and it creates or deletes no team). With web at 0 the
    order doesn't matter, so it goes last, which keeps the existing step
    numbers that other sections cite. Re-runnable: if the window is interrupted
@@ -188,18 +318,33 @@ env, so set them with `dokku config:set`. Apply all of it **before** the
 pre-deploy window and always with `--no-restart`: `config:set` and
 `config:unset` otherwise restart the app, and a restart during or after the
 window would bring PR #14 back up against migrated rows. The new values take
-effect when the new build starts (window item 6).
+effect when the new build starts (window item 7).
 
+**`API_TOKENS` holds the operator key, a secret.** Create the key in your
+password manager (at least 32 characters, e.g. 32 random bytes URL-safe
+base64; prod refuses to boot on a shorter key) and paste it at a hidden
+prompt, so it is not in your shell history, on screen or in the commands
+you type. Preferred, in a shell on the dokku host (the key is then an
+argument only of that host's short-lived `dokku` process):
 ```
-ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
-  API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}'
+read -rs OPERATOR_KEY    # paste the key, press return; nothing is shown
+dokku config:set --no-restart match-tracks "API_TOKENS={\"$OPERATOR_KEY\":\"operator\"}"
+unset OPERATOR_KEY
 ```
+With only `ssh dokku@` access, run the same `read -rs` on your machine, then
+(base64, so no quoting has to survive ssh):
+```
+ssh dokku@service.nicemohawk.com config:set --no-restart --encoded match-tracks \
+  "API_TOKENS=$(printf '{"%s":"operator"}' "$OPERATOR_KEY" | base64 | tr -d '\n')"
+unset OPERATOR_KEY
+```
+That still puts the encoded key in the ssh command line (your machine's `ps`)
+and in the command dokku receives. Check for Ben: whether you have a shell on
+the host, and that `dokku config:help` lists `--encoded`.
 
 - `ENV=prod` and `MONGO_URL` are already set on the app (leave them).
 - The Apple keys in 1a (`ATTEST_APP_ID`, both root cert paths, `APPLE_APP_ID_PREFIX`,
   `APP_STORE_URL`) are **required**: the app will not boot without them.
-- Generate `<NEW_STRONG_KEY>` with e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"`.
-  Prod refuses to boot if any `API_TOKENS` key is shorter than 32 characters.
 - `DEVICE_API_KEYS` is optional (defaults to `{}`); app auth uses `X-Device-Secret`.
 - `LEGACY_SHARED_API_KEYS`: leave unset in prod (see the hard cut above).
 
@@ -284,11 +429,11 @@ needs `TRUSTED_PROXY_COUNT` set correctly, or every client shares nginx's IP.
 The rate limiter is in-process: with `--workers=4` each worker enforces its own
 budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.
 
-Full prod config in one command (fill the placeholders; before the window,
+Full prod config apart from `API_TOKENS`, which is set as section 1 shows
+(fill the placeholders, none of which is secret; before the window,
 `--no-restart`, see section 1):
 ```
 ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
-  API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}' \
   ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
   ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/app-attest' \
   ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/app-store' \
@@ -380,13 +525,24 @@ At boot mongoengine asks Mongo to create each declared index. A missing index
 is built; an existing index with the same keys but different options is **not**
 changed: Mongo raises `IndexOptionsConflict` (code 85) on the first access to
 that collection, so every query on it answers 500. Run both steps below in
-`mongosh` against prod **before** web is scaled up, as pre-deploy step 3.
-If `join_requests` does not exist yet, skip them.
+a prod shell **before** web is scaled up, as pre-deploy step 3.
+Skip them only if `db.getCollectionNames().includes("join_requests")` prints
+`false`; on a second attempt the collection may exist.
 
 1. **Remove duplicate join requests.** The new unique index on
    `(device_id, team_code)` fails to build (`DuplicateKeyError`, then 500s on
-   join, decide, list and leave) if racing joins left duplicates. Keep the
-   oldest request per pair:
+   join, decide, list and leave) if racing joins left duplicates. **Preview**
+   how many it deletes, and note `to_delete` and `db.join_requests.countDocuments({})`
+   (no output means no duplicates):
+   ```
+   db.join_requests.aggregate([
+     {$group: {_id: {device_id: "$device_id", team_code: "$team_code"}, count: {$sum: 1}}},
+     {$match: {count: {$gt: 1}}},
+     {$group: {_id: null, duplicated_pairs: {$sum: 1},
+               to_delete: {$sum: {$subtract: ["$count", 1]}}}}
+   ])
+   ```
+   Then keep the oldest request per pair:
    ```
    db.join_requests.aggregate([
      {$sort: {requested_at: 1}},
@@ -396,8 +552,10 @@ If `join_requests` does not exist yet, skip them.
    ]).forEach(group =>
      db.join_requests.deleteMany({_id: {$in: group.member_ids.slice(1)}}))
    ```
-   Re-run the aggregation without the `forEach`; it must return nothing.
-2. **Raise the join request TTL from 14 to 30 days**, if the index exists:
+   Re-run the aggregation without the `forEach`; it must return nothing, and
+   `db.join_requests.countDocuments({})` must have fallen by exactly `to_delete`.
+2. **Raise the join request TTL from 14 to 30 days**, if the index exists
+   (`db.join_requests.getIndexes().some(i => i.key.requested_at === 1)` prints `true`):
    ```
    db.runCommand({collMod: "join_requests",
      index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 2592000}})
@@ -414,7 +572,7 @@ The unique `(device_id, team_code)` index can stay: builds that declare it use
 the same options, and mongoengine leaves undeclared indexes alone.
 
 ## 4. Deploy + verify
-Push inside the pre-deploy window, with web scaled to 0 (window item 4):
+Push inside the pre-deploy window, with web scaled to 0 (window item 5):
 ```
 git push dokku master:main
 ```
@@ -425,9 +583,20 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
   redeploy).
 - A request with the new operator key is accepted on an operator route
   (e.g. `GET /reports`); an app route with no credentials is
-  `401 device_auth_required`; responses carry `X-Request-ID`.
+  `401 device_auth_required`; responses carry `X-Request-ID`. Send the key
+  from a 0600 header file, not as a `curl` argument:
+  ```
+  read -rs OPERATOR_KEY
+  (umask 077; printf 'Authorization: APIKey %s\n' "$OPERATOR_KEY" > ~/.match-tracks-operator-header); unset OPERATOR_KEY
+  curl -s -H @"$HOME/.match-tracks-operator-header" 'https://match-tracks.service.nicemohawk.com/reports?status=open'
+  rm ~/.match-tracks-operator-header
+  ```
 
 ## 5. After deploy — retire the shared key
 1. Confirm `LEGACY_SHARED_API_KEYS` is unset and `DEVICE_SECRET_DUAL_ACCEPT=0`
-   (`dokku config:show match-tracks`).
+   without printing the rest of the config:
+   ```
+   dokku config:get match-tracks LEGACY_SHARED_API_KEYS | wc -c    # must print 0
+   dokku config:get match-tracks DEVICE_SECRET_DUAL_ACCEPT          # 0 or nothing
+   ```
 2. Remove the shared key from CloudKit so old builds stop fetching it.
