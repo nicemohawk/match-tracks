@@ -36,6 +36,7 @@ def _build_fake_jws(product_id=TEAM_PRODUCT_ID, expires_at=None, environment='Sa
     payload = {
         'productId': product_id,
         'originalTransactionId': '1000000123456789',
+        'bundleId': 'com.nicemohawk.MatchTracker',
         'expiresDate': epoch_ms,
         'environment': environment,
     }

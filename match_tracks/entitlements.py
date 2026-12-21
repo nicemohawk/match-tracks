@@ -133,7 +133,7 @@ def entitlement_unverified_allowed():
     return bool(current_app.config.get('ENTITLEMENT_ALLOW_UNVERIFIED', False))
 
 
-def decode_verified_jws(jws_string):
+def decode_verified_jws(jws_string, require_bundle_id=True):
     """Decode a StoreKit/App Store JWS and verify it; return its claims dict.
 
     Security model: a JWS is only trusted when its x5c certificate chain
@@ -155,10 +155,15 @@ def decode_verified_jws(jws_string):
         raise InvalidReceipt(str(parse_error))
 
     # Bind the payload to THIS app: an Apple-signed receipt for another
-    # bundle must not be replayable here. (StoreKit 2 transactions carry
-    # bundleId; tolerate its absence only for injected test verifiers.)
+    # bundle must not be replayable here. StoreKit 2 transactions always carry
+    # bundleId, so a missing one is rejected too. Payloads that legitimately
+    # have none (the notification envelope, whose ``data`` carries it, and
+    # renewal info) pass ``require_bundle_id=False``.
     payload_bundle_id = payload.get('bundleId')
-    if payload_bundle_id is not None and payload_bundle_id != expected_bundle_id():
+    if payload_bundle_id is None:
+        if require_bundle_id:
+            raise InvalidReceipt('receipt has no bundleId')
+    elif payload_bundle_id != expected_bundle_id():
         raise InvalidReceipt(
             f'receipt is for bundle {payload_bundle_id!r}, not this app')
 
@@ -527,7 +532,8 @@ def entitlements_json(device_id):
                                                row.expires_at or datetime.min))
         plus = {'product_id': best.product_id,
                 'status': effective_status(best, now),
-                'expires_at': _format(best.expires_at)}
+                'expires_at': _format(best.expires_at),
+                'environment': best.environment}
 
     team_subscriptions = []
     for row in sorted(team_rows, key=lambda row: row.expires_at or datetime.min):
@@ -537,6 +543,7 @@ def entitlements_json(device_id):
             'product_id': row.product_id,
             'status': effective_status(row, now),
             'expires_at': _format(row.expires_at),
+            'environment': row.environment,
             'team_code': advertised_code(team) if team else row.team_code,
         })
 
@@ -1053,7 +1060,7 @@ def receive_appstore_notification():
         return jsonify({'reason': 'signed_payload_required'}), 400
 
     try:
-        payload = decode_verified_jws(signed_payload)
+        payload = decode_verified_jws(signed_payload, require_bundle_id=False)
         notification_uuid = payload.get('notificationUUID')
         notification_type = payload.get('notificationType')
         if not notification_uuid or not notification_type:
@@ -1061,14 +1068,14 @@ def receive_appstore_notification():
         subtype = payload.get('subtype')
         signed_at = _datetime_from_milliseconds(payload.get('signedDate'))
         data = payload.get('data') or {}
-        if data.get('bundleId') != expected_bundle_id() and (data or notification_type != 'TEST'):
+        if data.get('bundleId') != expected_bundle_id():
             return jsonify({'reason': 'wrong_bundle'}), 400
 
         transaction = None
         if data.get('signedTransactionInfo'):
             transaction = transaction_from_payload(
                 decode_verified_jws(data['signedTransactionInfo']))
-        renewal_info = (decode_verified_jws(data['signedRenewalInfo'])
+        renewal_info = (decode_verified_jws(data['signedRenewalInfo'], require_bundle_id=False)
                         if data.get('signedRenewalInfo') else None)
     except VerifierUnavailable:
         return jsonify({'reason': 'verifier_unavailable'}), 503  # Apple retries
