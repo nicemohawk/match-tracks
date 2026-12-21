@@ -415,7 +415,6 @@ class JoinRequest(db.Document):
     meta = {'collection': 'join_requests',
             'indexes': ['team_code',
                         {'fields': ['device_id', 'team_code'], 'unique': True},
-                        {'fields': ['member_id'], 'unique': True},
                         # Requests expire after 14 days (reads also filter lazily).
                         {'fields': ['requested_at'],
                          'expireAfterSeconds': 60 * 60 * 24 * 14}]}
