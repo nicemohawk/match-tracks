@@ -183,9 +183,10 @@ def _authenticate_device():
         if not device_id:
             return jsonify({'reason': 'device_auth_required'}), 401
         record = DeviceSecret.objects(device_id=device_id).first()
-        if record is None:  # unknown or erased device: not a guess at a secret
-            return jsonify({'reason': 'device_secret_invalid'}), 403
-        if not hmac.compare_digest(record.secret_hash, hash_device_secret(presented_secret)):
+        # An unknown or erased device spends the budget like a wrong secret, so
+        # the 403-vs-429 answer can't reveal which device ids have registered.
+        if record is None or not hmac.compare_digest(
+                record.secret_hash, hash_device_secret(presented_secret)):
             return wrong_credential_denial((jsonify({'reason': 'device_secret_invalid'}), 403))
         if record.revoked_at is not None:
             return jsonify({'reason': 'device_secret_revoked'}), 403

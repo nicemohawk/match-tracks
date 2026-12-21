@@ -34,11 +34,12 @@ def test_app_store_root_is_the_pinned_apple_certificate():
     assert 'Apple Root CA - G3' in certificate.subject.rfc4514_string()
 
 
-def test_verifiers_load_the_committed_roots(app):
+def test_verifiers_load_the_committed_roots(app, monkeypatch):
     from match_tracks import attest, entitlements
 
-    app.config['ATTEST_APPLE_ROOT_CERTS_PATH'] = str(CERTS_DIRECTORY / 'app-attest')
-    app.config['ENTITLEMENT_APPLE_ROOT_CERTS_PATH'] = str(CERTS_DIRECTORY / 'app-store')
+    monkeypatch.setitem(app.config, 'ATTEST_APPLE_ROOT_CERTS_PATH', str(CERTS_DIRECTORY / 'app-attest'))
+    monkeypatch.setitem(app.config, 'ENTITLEMENT_APPLE_ROOT_CERTS_PATH',
+                        str(CERTS_DIRECTORY / 'app-store'))
     with app.app_context():
         attest_roots = attest._load_pinned_roots()
         app_store_roots = entitlements._load_pinned_root_certificates()
