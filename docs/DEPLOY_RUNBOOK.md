@@ -269,10 +269,12 @@ rollout window in prod.
 | `TEAM_CODE_LENGTH` | `8` | default |
 
 **Failed-auth bucket.** Only a presented-but-wrong credential spends a token
-of a per-IP bucket: a wrong `X-Device-Secret` for a device that has a secret
-row, or a wrong operator key. Missing credentials (e.g. old builds after the
-hard cut), unknown or erased device ids and revoked devices answer 401/403 as
-before and spend nothing; successful requests spend nothing. Credentials are
+of a per-IP bucket: an `X-Device-Secret` that does not match, or a wrong
+operator key. That includes a secret presented for an unknown or erased device
+id, which spends exactly like a wrong secret for a registered one, so the
+403-vs-429 answer cannot reveal which device ids have registered. Missing
+credentials (e.g. old builds after the hard cut) and revoked devices answer
+401/403 as before and spend nothing; successful requests spend nothing. Credentials are
 always checked first: once the bucket is empty, wrong credentials from that IP
 get `429` instead of 401/403 until it refills (30/min by default), while valid
 ones keep working, so a noisy client on a shared NAT cannot lock others out.
