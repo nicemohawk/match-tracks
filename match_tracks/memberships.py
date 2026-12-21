@@ -20,6 +20,7 @@ from match_tracks import attest, join_rate
 from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
+from match_tracks.json_body import json_object
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, JoinDecline, JoinRequest,
                                  LiveStatus, Player, Team)
@@ -392,7 +393,7 @@ def join_team(identifier):
     if not join_rate.join_allowed(device_id, request.remote_addr):
         return jsonify({'reason': 'rate_limited'}), 429
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     presented_code = json_data.get('team_code')
     if not presented_code:
         return jsonify({'reason': 'team_code_required'}), 400
@@ -646,7 +647,7 @@ def issue_device_secret(identifier):
     if DeviceSecret.objects(device_id=device_id).first() is not None:
         return jsonify({'reason': 'secret_already_issued'}), 409
 
-    body = request.get_json(silent=True) or {}
+    body = json_object()
     key_id, verified, attestation_denial = _verified_attestation(device_id, body)
     if attestation_denial:
         return attestation_denial

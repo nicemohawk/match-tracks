@@ -10,6 +10,7 @@ from mongoengine import NotUniqueError
 
 from match_tracks import field_service, payload_limits, seeding
 from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.json_body import json_object
 from match_tracks.memberships import (active_membership, actor_denial, advertised_code,
                                        effective_join_policy,
                                        generate_unique_team_code, log_audit, team_code_pair)
@@ -64,7 +65,7 @@ def record_consent(identifier):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     if json_data.get('acknowledged') is not True:
         return jsonify({'reason': 'not_acknowledged'}), 400
 
@@ -84,7 +85,7 @@ def record_consent(identifier):
 @device_auth_required
 @rate_limited('write')
 def create_team():
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     idempotency_key = request.headers.get('Idempotency-Key')
     if idempotency_key is not None and not 1 <= len(idempotency_key) <= MAX_IDEMPOTENCY_KEY_LENGTH:
         return jsonify({'reason': 'invalid_idempotency_key'}), 400

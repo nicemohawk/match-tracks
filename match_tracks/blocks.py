@@ -5,10 +5,11 @@ the blocked device id is resolved and stored server-side only. Read paths that
 return teammates' content call ``blocked_device_ids`` to omit it for the blocker.
 """
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from mongoengine import NotUniqueError
 
 from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.json_body import json_object
 from match_tracks.memberships import actor_denial, active_membership, advertised_code
 from match_tracks.models import DeviceBlock, DeviceTeamMembership, Team
 from match_tracks.rate_limit import rate_limited
@@ -55,7 +56,7 @@ def create_block(identifier):
         return denial
 
     blocker_device_id = str(identifier).lower()
-    member_id = (request.get_json(silent=True) or {}).get('member_id')
+    member_id = json_object().get('member_id')
     if not isinstance(member_id, str) or not member_id:
         return jsonify({'reason': 'member_id_required'}), 400
 

@@ -50,6 +50,14 @@ A list, object or number where a route expects a string is refused with 400:
 (`POST /matches/<uuid>/comments` `id`), `invalid_member_id`
 (`POST /teams/<code>/captain`), `invalid_name` (`PATCH /teams/<code>`).
 
+A JSON body that is not an object (a list, string, number or boolean) sent to a
+route that reads named fields from its body is refused with
+`400 {"reason": "invalid_json_body"}` (it used to be a 500 on most of them). A
+missing or `null` body is still answered as an empty object, with the route's
+own missing-field 400. In `new_events` on `POST /devices/<id>/live`, an item that
+is not an event object is skipped (the rest are stored), and a `new_events` that
+is not a list is ignored.
+
 `POST /fields/seed-request` `radius_m` must be a positive number (a numeric
 string is still accepted) no larger than the server cap (5000 m by default):
 otherwise `400 {"reason": "invalid_radius"}`, or
@@ -220,6 +228,19 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   untagged and its uuid is listed in the response's `untagged_sessions`. A
   session whose uuid already belongs to another device is skipped and listed in
   `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
+  This also holds when another device stores the same uuid while the upload is
+  in flight: the upload no longer replaces that match, and the session is listed
+  as `uuid_taken` (and left out of `added_sessions`).
+- **Session shapes are checked.** A session upload is refused whole, nothing
+  stored, when any session's `stats` is not an object, or its `time_on_pitch_s`,
+  `total_distance_m`, `sprint_count`, `mean_x` or `mean_y` is neither a number
+  nor null (`400 {"reason": "invalid_stats"}`); when `events` is not a list of
+  objects (`invalid_events`); or when `track` is not an object whose `coordinates`
+  is a list of `[lat, lon]` number pairs (`invalid_track`). Keys starting with `$`
+  or containing `.` are refused the same way. Each of the three may be omitted or
+  `null`; other `stats` keys are kept as sent. These used to be a 500 on first
+  upload or, on a re-upload, stored and then broke the team's stats. Team stats,
+  matches and formation skip any match already stored in such a shape.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
   server-minted uuid, returned in `added_sessions` / `added_fields`.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions
@@ -346,6 +367,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   now come first. No app build calls either GET today (the 2019 app and
   MatchTrackerKit only POST to these routes), so no client change is needed; any
   new reader must follow `next_cursor`.
+- `GET /devices/<id>/matches?limit=N` returns 1 to 100 matches: `limit=0` or a
+  negative limit now means 1 (it used to return every match unpaged), larger
+  values are clamped to 100, and a non-numeric limit means the default 20. The
+  response's `limit` is the value applied.
 - Export includes `join_requests` and `join_declines`.
 - **Erasure reports shared-timeline deletions.** `DELETE /devices/<id>` still answers
   `202` and still deletes every event the device authored, including those on team
@@ -361,10 +386,27 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   ids), sets its payer and team to null and marks it erased; a row whose token is the
   erased id loses the token and is marked too. An erased row never stores a token
   again, from a notification or a receipt. Notifications still update its status. A
-  later receipt is still checked against the transaction's own token, so only the
-  erased device id (reinstalled) can restore it, and doing so links it again as the
-  user asked. Rows from before v4 (no `originalTransactionId`) are deleted as before.
-  `GET /devices/<id>/entitlements` and the export no longer list the rows, as before.
+  later receipt is judged by whether the transaction carries an `appAccountToken`:
+  - **With a token** (every purchase made by the app, which sets it to the device
+    id), only the erased device id (reinstalled) can restore it; any other device
+    id is refused `403 account_token_mismatch`. **This re-link is intended:** a
+    receipt is sent only when the app restores or buys, so the same device id
+    submitting one after erasure is the user asking for the purchase back. The row
+    is linked to that device again (its payer is set; it is listed again by
+    `GET /devices/<id>/entitlements` and the export), but it stays marked erased,
+    so the erased id is still never stored as its token; a Team subscription's
+    team is then decided as for any other receipt.
+  - **Without a token** (a purchase made outside the app's purchase flow), nothing
+    ties the erased row to a device, so no receipt can claim it, not even one from
+    the erased device id: every device gets `403 subscription_claimed`. Before
+    erasure the first device to submit it claimed it, as for legacy purchases. To
+    restore such a purchase, an operator sets its payer with
+    `POST /operator/entitlements/<otid>/payer`; receipts from that device are then
+    accepted again.
+
+  Rows from before v4 (no `originalTransactionId`) are deleted as before. Until a
+  restore, `GET /devices/<id>/entitlements` and the export no longer list the rows,
+  as before.
 - **Erasure deletes field outlines only the erased device observed.** A community
   field whose recorded contributors are only the erased device (or, for an old row
   with no contributors recorded, whose uploader it was) is deleted, with the alias

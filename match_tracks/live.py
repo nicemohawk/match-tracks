@@ -10,10 +10,11 @@ snapshot never clobbers a newer one.
 
 from datetime import datetime, timedelta
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 
 from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required
+from match_tracks.json_body import json_object
 from match_tracks.models import LiveStatus, Player, Team
 from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -70,7 +71,7 @@ def post_live_status(device_id):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     if not isinstance(json_data.get('team_code'), (str, type(None))):
         return jsonify({'reason': 'invalid_team_code'}), 400
     team_code = memberships.canonical_team_code(json_data.get('team_code')) \

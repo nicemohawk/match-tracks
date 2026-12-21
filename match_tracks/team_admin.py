@@ -9,11 +9,12 @@ Deletion is a reversible soft-archive that preserves all matches and stats.
 
 from datetime import datetime
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify
 
 from match_tracks import payload_limits
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id)
+from match_tracks.json_body import json_object
 from match_tracks.memberships import (canonical_team_code, is_legacy_team,
                                      is_original_member, log_audit, owner_denial,
                                      principal_owns_team, require_captain,
@@ -64,7 +65,7 @@ def patch_team(code):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     limit_denial = payload_limits.check_strings(json_data, ('name',))
     if limit_denial:
         return limit_denial
@@ -113,7 +114,7 @@ def operator_patch_team(code):
     if team is None:
         return jsonify({'reason': 'unknown_team'}), 404
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     limit_denial = payload_limits.check_strings(json_data, ('name', 'reason'))
     if limit_denial:
         return limit_denial

@@ -10,6 +10,7 @@ from mongoengine.queryset.visitor import Q
 
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal, device_auth_required
+from match_tracks.json_body import json_object
 from match_tracks.memberships import actor_denial, canonical_team_code, log_audit
 from match_tracks.models import ContentReport, MatchComment, MatchEvent
 from match_tracks.rate_limit import rate_limited
@@ -186,7 +187,7 @@ def review_report(report_id):
     if report is None:
         return jsonify({'reason': 'report_not_found'}), 404
 
-    action = (request.get_json(silent=True) or {}).get('action', 'dismiss')
+    action = json_object().get('action', 'dismiss')
     if action not in REVIEW_ACTIONS:
         return jsonify({'reason': 'invalid_action'}), 400
 

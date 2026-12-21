@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks import entitlements, memberships, privacy
+from match_tracks import entitlements, memberships, payload_limits, privacy
 from match_tracks.auth import device_auth_required
 from match_tracks.models import Match, Player, Team
 from match_tracks.rate_limit import rate_limited
@@ -330,6 +330,8 @@ def _collect_player_means(team_code, window_days, device_ids):
 
     for match in Match.objects(team_code=team_code, recorded_at__gte=cutoff,
                                device_id__in=list(device_ids)):
+        if payload_limits.shape_problem(match.stats):
+            continue  # stored before uploads were shape-checked
         stats = match.stats or {}
         mean_x = stats.get('mean_x')
         mean_y = stats.get('mean_y')

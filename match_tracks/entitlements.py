@@ -25,11 +25,12 @@ import hmac
 import os
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify
 
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id, hash_device_secret,
                                is_valid_device_id)
+from match_tracks.json_body import json_object
 from match_tracks.memberships import (actor_denial, advertised_code,
                                       canonical_team_code, device_owns_team,
                                       log_audit, principal_owns_team, role_of)
@@ -745,13 +746,16 @@ def _receipt_binding_denial(existing, token, device_id):
     transaction's lowercase ``appAccountToken`` (or None).
 
     A token already stored on the row also binds a token-less transaction, so
-    stripping the token never opens a claim.
+    stripping the token never opens a claim. A token-less row whose payer was
+    erased is not claimable at all (nothing ties it to a device any more); the
+    operator payer route restores it (S32-2).
     """
     stored_token = existing.app_account_token if existing is not None else None
     if token and stored_token and token != stored_token:
         return 'account_token_conflict', 409
     binding_token = token or stored_token
     payer = existing.device_id if existing is not None else None
+    existing_erased_at = existing.device_erased_at if existing is not None else None
     if binding_token:
         # The token's device may claim back a row an operator moved, but not
         # one its owner transferred away with proof (S12B-1).
@@ -759,7 +763,7 @@ def _receipt_binding_denial(existing, token, device_id):
         if payer == device_id or (binding_token == device_id and not moved_by_transfer):
             return None
         return 'account_token_mismatch', 403
-    if payer is None or payer == device_id:
+    if payer == device_id or (payer is None and existing_erased_at is None):
         return None  # legacy purchase: the first device to submit claims it
     return 'subscription_claimed', 403
 
@@ -870,7 +874,7 @@ def submit_receipt(identifier):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     jws_string = json_data.get('jws')
     if not jws_string:
         return jsonify({'reason': 'jws_required'}), 400
@@ -958,7 +962,7 @@ def attach_team_subscription(identifier, original_transaction_id):
     if _kind_of(entitlement) != 'team':
         return jsonify({'reason': 'not_a_team_subscription'}), 400
 
-    presented_code = (request.get_json(silent=True) or {}).get('team_code')
+    presented_code = json_object().get('team_code')
     if not presented_code or not isinstance(presented_code, str):
         return jsonify({'reason': 'team_code_required'}), 400
     team = Team.objects(code=canonical_team_code(presented_code)).first()
@@ -1004,7 +1008,7 @@ def transfer_subscription(identifier, original_transaction_id):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     from_device_id = json_data.get('from_device_id')
     from_device_secret = json_data.get('from_device_secret')
     if not (isinstance(from_device_id, str) and isinstance(from_device_secret, str)
@@ -1057,7 +1061,7 @@ def operator_reassign_payer(original_transaction_id):
     if entitlement is None:
         return jsonify({'reason': 'unknown_entitlement'}), 404
 
-    json_data = request.get_json(silent=True) or {}
+    json_data = json_object()
     limit_denial = payload_limits.check_strings(json_data, ('reason',))
     if limit_denial:
         return limit_denial
@@ -1208,7 +1212,7 @@ def _notification_environment_outcome(notification_uuid, environment, original_t
 @entitlements_blueprint.route('/appstore/notifications', methods=['POST'])
 @rate_limited('appstore', unauthenticated=True)
 def receive_appstore_notification():
-    signed_payload = (request.get_json(silent=True) or {}).get('signedPayload')
+    signed_payload = json_object().get('signedPayload')
     if not signed_payload or not isinstance(signed_payload, str):
         return jsonify({'reason': 'signed_payload_required'}), 400
 
