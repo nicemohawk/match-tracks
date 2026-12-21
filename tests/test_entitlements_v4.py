@@ -778,6 +778,23 @@ def test_receipt_for_an_earlier_period_keeps_the_current_period(client, revoked)
     assert team_features_active(code)
 
 
+def test_resubscribing_after_a_refund_applies_even_with_a_shorter_first_period(client):
+    """S22-1: a refunded row keeps the refunded transaction's future expiry; a
+    new purchase ending before it (offer code, monthly after yearly) must still
+    restore the subscription."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10),
+                   expires=NOW + timedelta(days=300))
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=5),
+                   expires=NOW + timedelta(days=300), revoked=True)
+    assert not team_features_active(code)
+    submit_receipt(client, captain, signed=NOW, transaction='otid-1-resubscribe',
+                   expires=NOW + timedelta(days=30))
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-resubscribe'
+    assert team_features_active(code)
+
+
 def test_receipt_for_a_newer_or_the_current_transaction_still_applies(client):
     """S20A-2 keeps Apple's semantics: a later period renews, and a revoked
     current transaction revokes."""

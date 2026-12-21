@@ -1157,10 +1157,13 @@ def _is_earlier_transaction(entitlement, transaction):
 
     When in doubt (no stored transaction id or expiry, or the transaction runs
     as long as the current one) it applies, so a newer transaction still
-    renews and a refund of the current one still revokes.
+    renews and a refund of the current one still revokes. A refunded or
+    revoked row grants nothing to protect, so a resubscription whose first
+    period ends before the refunded one's expiry still applies (S22-1).
     """
     transaction_id = transaction['transaction_id']
-    return (transaction_id is not None and entitlement.transaction_id is not None
+    return (entitlement.status not in (STATUS_REFUNDED, STATUS_REVOKED)
+            and transaction_id is not None and entitlement.transaction_id is not None
             and transaction_id != entitlement.transaction_id
             and entitlement.expires_at is not None
             and transaction['expires_at'] < entitlement.expires_at)
