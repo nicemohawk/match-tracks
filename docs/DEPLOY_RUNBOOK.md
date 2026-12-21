@@ -13,31 +13,58 @@ StoreKit receipts travel in request headers/bodies, and Apple only delivers App
 Store Server Notifications to `https://`. Do not deploy (or point a build at the
 backend) until the host terminates TLS; every verify step below uses `https://`.
 
-## Pre-deploy data steps (old code keeps working through steps 1–4; step 5 needs it stopped)
+## Pre-deploy data steps (one maintenance window, app stopped)
 Run these against prod Mongo **before** `git push`; the new code creates unique
 indexes on first use and would fail on existing duplicates.
 
+The running build (PR #14, `30c7e11`) must not serve traffic once any step has
+run. Its mongoengine models are strict and don't declare the fields these steps
+write (e.g. `Entitlement.kind`/`status`/`source`/`team_code`,
+`Team.current_code`/`join_policy`, `DeviceTeamMembership.member_id`/`role`), so
+it raises `FieldDoesNotExist` on every migrated row it reads. Do the whole list
+in one window:
+
+- **Stop the app:** `ssh dokku@service.nicemohawk.com ps:stop match-tracks`.
+- **Back up the database** (after stopping, so nothing writes after the dump);
+  keep the archive until the new build is verified:
+  ```
+  mongodump --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz
+  ```
+- Run steps 1–5, then push (section 4); the push starts the new build.
+
+**Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
+the migrated rows (strict models, above). Roll back by stopping the app,
+restoring the backup, then deploying `30c7e11`:
+```
+mongorestore --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz --drop
+```
+Anything written after the window (new teams, joins, purchases) is lost by the
+restore; App Store purchases come back when the app re-posts receipts.
+
 1. **Entitlements migration:** `ENV=prod PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
-   `kind`/`status`. Old code is unaffected by the index drop, so doing it first
-   is safe (and the new code never has to run against the old index). Re-runnable.
+   `kind`/`status`, so the new code never has to run against the old index.
+   Re-runnable.
 2. **Grandfathered teams:** `ENV=prod PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
    only after step 1. It refuses to run (exit 1) while the old
    `device_id_1_product_id_1` index exists, which would otherwise fail its
    second team with E11000. Details under "Grandfathered teams" below. Re-runnable.
-3. **Dedupe `join_requests`** on `(device_id, team_code)` (the new unique index);
-   keeps the newest request per pair:
-   ```
-   db.join_requests.aggregate([{$sort:{requested_at:-1}},{$group:{_id:{d:"$device_id",t:"$team_code"},keep:{$first:"$_id"},ids:{$push:"$_id"}}},{$match:{"ids.1":{$exists:true}}}]).forEach(g=>db.join_requests.deleteMany({_id:{$in:g.ids.filter(i=>i!==g.keep)}}))
-   ```
+3. **`join_requests` dedupe and TTL:** run both steps of section 3a (dedupe on
+   `(device_id, team_code)`, keeping the oldest request per pair, then the
+   `collMod` to the 30-day TTL). PR #14 has no join requests, so on prod the
+   collection normally doesn't exist yet; then skip this step.
 4. **`device_secrets.attest_key_id` must be unique** (new sparse unique index: one
-   attested key, one device id). Clear explicit nulls, then confirm no key backs
-   two device ids; the second command must print nothing:
+   attested key, one device id). PR #14 has no device secrets, so on prod the
+   collection normally doesn't exist yet; then skip this step. Otherwise clear
+   explicit nulls, then confirm no key backs two device ids; the second
+   command must print nothing:
    ```
    db.device_secrets.updateMany({attest_key_id:null},{$unset:{attest_key_id:""}})
    db.device_secrets.aggregate([{$match:{attest_key_id:{$type:"string"}}},{$group:{_id:"$attest_key_id",n:{$sum:1}}},{$match:{n:{$gt:1}}}])
    ```
-   If it lists a key, revoke or delete the stale device rows first.
+   If it lists a key, delete the stale `device_secrets` rows in `mongosh` (the
+   operator revoke route needs the app running, and it is stopped); the
+   affected device re-registers.
    New rows store the key id canonically (standard-alphabet, padded base64 of
    the decoded bytes), so URL-safe or unpadded spellings of one key collide.
    iOS already sends that form, so existing rows need no rewrite; this should
@@ -45,22 +72,20 @@ indexes on first use and would fail on existing duplicates.
    ```
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
-5. **V3 teams migration, with the app stopped:**
-   `ssh dokku@service.nicemohawk.com ps:stop match-tracks`, then
-   `ENV=prod PYTHONPATH=. python -m match_tracks.migrate_v3`, then deploy (the
-   push starts the new build). The old build's models don't declare the fields
-   it writes (`current_code`, `member_id`, `role`, `join_policy`,
-   `legacy_member_device_ids`) and refuse to load such rows, so it must not
-   serve traffic after this step. It gives default-team players membership
-   rows, elects a captain where none exists, and moves every legacy team (no
-   `join_policy`: its code predates server-minted codes and may be guessable)
-   to `approval`, recording its members then as the only devices that may
-   claim it or captain it when it is memberless. It needs nothing from steps
-   1–4 and they need nothing from it (it touches only `teams`, `players` and
-   `device_teams`; step 2 reads only team codes), so it goes last, closest to
-   the push. Re-runnable; re-run it once after deploy if the app served
-   traffic in between. Until it runs, the new build already refuses claims on
-   unowned teams and captaincy of memberless legacy teams to strangers.
+5. **V3 teams migration:** `ENV=prod PYTHONPATH=. python -m match_tracks.migrate_v3`.
+   It gives default-team players membership rows, elects a captain where none
+   exists, and moves every legacy team (no `join_policy`: its code predates
+   server-minted codes and may be guessable) to `approval`, recording its
+   members then as the only devices that may claim it or captain it when it is
+   memberless. It needs nothing from steps 1–4 and they need nothing from it
+   (it touches only `teams`, `players` and `device_teams`; step 2 reads only
+   team codes, and it creates or deletes no team). With the app stopped the
+   order doesn't matter, so it goes last, which keeps the existing step
+   numbers that other sections cite. Re-runnable: if the window is interrupted
+   and the old build serves traffic again, re-run it before (or right after)
+   the push to cover teams created meanwhile. Until it runs, the new build
+   already refuses claims on unowned teams and captaincy of memberless legacy
+   teams to strangers.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
@@ -280,8 +305,8 @@ At boot mongoengine asks Mongo to create each declared index. A missing index
 is built; an existing index with the same keys but different options is **not**
 changed: Mongo raises `IndexOptionsConflict` (code 85) on the first access to
 that collection, so every query on it answers 500. Run both steps below in
-`mongosh` against prod **before** pushing. If `join_requests` does not exist
-yet, skip them.
+`mongosh` against prod **before** pushing, as pre-deploy step 3 (app stopped).
+If `join_requests` does not exist yet, skip them.
 
 1. **Remove duplicate join requests.** The new unique index on
    `(device_id, team_code)` fails to build (`DuplicateKeyError`, then 500s on
@@ -303,7 +328,8 @@ yet, skip them.
      index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 2592000}})
    ```
 
-**Rollback:** a build that declares the 14-day TTL hits the same conflict
+**Rollback** (to a later build, not PR #14, which needs the backup restore under
+"Pre-deploy data steps"): a build that declares the 14-day TTL hits the same conflict
 after step 2. Before rolling back to it, set the TTL back:
 ```
 db.runCommand({collMod: "join_requests",
