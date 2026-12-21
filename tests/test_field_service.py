@@ -109,23 +109,23 @@ def test_source_upgrades_inferred_to_trained_to_community(app, linear_headings):
         observation_count=1,
         source='inferred',
         has_trained_observation=False,
-        contributing_device_ids=['device-1'],
+        contributing_device_ids=['1c2b3496-3fd2-5cfe-adb3-fdd35166be46'],
     )
     canonical.save()
 
     # Same device contributes a trained observation -> 'trained'.
     field_service.merge_observation_into_field(
-        canonical, make_rect(), device_id='device-1', observed_trained=True)
+        canonical, make_rect(), device_id='1c2b3496-3fd2-5cfe-adb3-fdd35166be46', observed_trained=True)
     assert canonical.source == 'trained'
 
     # A second device -> 'community'.
     field_service.merge_observation_into_field(
-        canonical, make_rect(), device_id='device-2', observed_trained=False)
+        canonical, make_rect(), device_id='f830ba20-b068-52a0-aedb-705ebfa91cd5', observed_trained=False)
     assert canonical.source == 'community'
 
     # Community is sticky even with a first-device, non-trained observation.
     field_service.merge_observation_into_field(
-        canonical, make_rect(), device_id='device-1', observed_trained=False)
+        canonical, make_rect(), device_id='1c2b3496-3fd2-5cfe-adb3-fdd35166be46', observed_trained=False)
     assert canonical.source == 'community'
 
 
@@ -162,13 +162,13 @@ def test_ingest_trained_field_is_idempotent(app, monkeypatch, linear_headings):
                         lambda coordinates: make_rect())
     outline = [[0, 0], [1, 1], [2, 2], [3, 3]]
 
-    first = field_service.ingest_trained_field('device-1', 'Field-ABC', outline)
+    first = field_service.ingest_trained_field('1c2b3496-3fd2-5cfe-adb3-fdd35166be46', 'Field-ABC', outline)
     assert first is not None
     assert first.uuid == 'field-abc'
     assert first.observation_count == 1
 
     # Same uuid again (client retry): no-op, count stays put.
-    second = field_service.ingest_trained_field('device-1', 'field-abc', outline)
+    second = field_service.ingest_trained_field('1c2b3496-3fd2-5cfe-adb3-fdd35166be46', 'field-abc', outline)
     assert second.uuid == 'field-abc'
     assert second.observation_count == 1
     assert CommunityField.objects.count() == 1
@@ -177,7 +177,7 @@ def test_ingest_trained_field_is_idempotent(app, monkeypatch, linear_headings):
 def test_ingest_trained_field_degenerate_outline_stores_nothing(app, monkeypatch):
     monkeypatch.setattr(field_service.geometry, 'fit_rect_to_coordinates',
                         lambda coordinates: None)
-    result = field_service.ingest_trained_field('device-1', 'field-x', [[0, 0]])
+    result = field_service.ingest_trained_field('1c2b3496-3fd2-5cfe-adb3-fdd35166be46', 'field-x', [[0, 0]])
     assert result is None
     assert CommunityField.objects.count() == 0
 
@@ -191,12 +191,12 @@ def test_ingest_trained_field_matching_creates_alias_stub(app, monkeypatch, line
                         lambda lat1, lon1, lat2, lon2: 0.0)
 
     first_outline = [[0, 0], [1, 1], [2, 2]]
-    canonical = field_service.ingest_trained_field('device-1', 'first-uuid', first_outline)
+    canonical = field_service.ingest_trained_field('1c2b3496-3fd2-5cfe-adb3-fdd35166be46', 'first-uuid', first_outline)
     assert canonical.uuid == 'first-uuid'
 
     # A second trained upload of the same physical field with a different uuid.
     second_outline = [[0, 0], [1, 1], [2, 2], [3, 3]]
-    result = field_service.ingest_trained_field('device-2', 'second-uuid', second_outline)
+    result = field_service.ingest_trained_field('f830ba20-b068-52a0-aedb-705ebfa91cd5', 'second-uuid', second_outline)
     assert result.uuid == 'first-uuid'          # merged into the original canonical
     assert result.observation_count == 2
     assert result.source == 'community'          # two contributing devices

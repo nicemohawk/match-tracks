@@ -100,14 +100,14 @@ def test_legacy_sessions_upload_tolerates_unknown_extra_keys(client, admin_heade
     assert 'added_sessions' in response.get_json()
 
 
-def test_legacy_sessions_upload_requires_authentication(client, admin_headers):
+def test_legacy_sessions_upload_requires_authentication(client, bare_client, admin_headers):
     """(2) An unauthenticated POST to the sessions endpoint is rejected with 401."""
     device_uuid = register_device(client, admin_headers)
     coordinates = make_match_track(BASE_LATITUDE, BASE_LONGITUDE + 4.0, num_points=10)
     session_uuid = "55555555-5555-5555-5555-555555555555"
     session_payload = make_session_payload(session_uuid, '2026-07-13T18:04:00Z', coordinates)
 
-    response = client.post(
+    response = bare_client.post(
         f'/devices/{device_uuid}/sessions/',
         json={'sessions': [session_payload]},
     )
@@ -170,8 +170,9 @@ def test_registration_is_idempotent_after_auto_provision(client, admin_headers):
         new_uuid(), '2026-07-14T02:00:00Z',
         make_match_track(BASE_LATITUDE, BASE_LONGITUDE, num_points=10))
     assert client.post(f'/devices/{upper}/sessions/',
-                       json={'sessions': [payload]}, headers=admin_headers).status_code == 200
+                       json={'sessions': [payload]},
+                       headers={'X-Device-ID': upper}).status_code == 200
     resp = client.post('/devices/',
                        json={'vendor_identifier': upper, 'name': 'Late Registration'},
-                       headers=admin_headers)
+                       headers={'X-Device-ID': upper})
     assert resp.status_code == 200

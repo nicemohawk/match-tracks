@@ -1,7 +1,7 @@
 """Tests for match_tracks.team_admin (proactive team lifecycle management).
 
 Covers the frozen contract in docs/team-management-contract.md: creator-owned
-teams, owner/admin-gated rename & consent toggles, reversible soft-archive
+teams, owner-gated rename & consent toggles, reversible soft-archive
 (DELETE), ownership claim of auto-created stubs, and the archived-team join
 guard. Identifiers are prefixed ``tadmin-`` to avoid colliding with fixtures
 from other test files sharing the process.
@@ -15,7 +15,7 @@ VENUE_LAT, VENUE_LON = 39.0, -82.0
 
 
 def _own_team(client, device_key, membership, name='Owners FC',
-              key='tadmin-owner-key', device='tadmin-owner'):
+              key='tadmin-owner-key', device='b082f1d9-4912-5186-901e-181f4983480f'):
     """Create a team owned by a device that is also a member; return (headers, code)."""
     headers = device_key(key, device)
     code = create_team(client, headers, name=name)
@@ -29,7 +29,7 @@ def test_create_sets_owner_and_get_returns_members(client, device_key, membershi
     owner_headers, code = _own_team(client, device_key, membership)
 
     team = Team.objects(code=code).first()
-    assert team.owner_device_id == 'tadmin-owner'
+    assert team.owner_device_id == 'b082f1d9-4912-5186-901e-181f4983480f'
     assert team.archived is False
 
     owner_view = client.get(f'/teams/{code}', headers=owner_headers)
@@ -40,8 +40,8 @@ def test_create_sets_owner_and_get_returns_members(client, device_key, membershi
     assert body['my_member_id'] is not None
     assert 'owner_device_id' not in body  # never exposed
 
-    member_headers = device_key('tadmin-m1-key', 'tadmin-m1')
-    membership('tadmin-m1', code)
+    member_headers = device_key('tadmin-m1-key', '73872185-6add-58cb-bfdf-7c6399909463')
+    membership('73872185-6add-58cb-bfdf-7c6399909463', code)
     member_view = client.get(f'/teams/{code}', headers=member_headers)
     assert member_view.status_code == 200
     assert len(member_view.get_json()['members']) == 2
@@ -51,8 +51,8 @@ def test_create_sets_owner_and_get_returns_members(client, device_key, membershi
 def test_patch_owner_only_and_renames(client, device_key, membership):
     owner_headers, code = _own_team(client, device_key, membership)
 
-    stranger_headers = device_key('tadmin-s2-key', 'tadmin-s2')
-    membership('tadmin-s2', code)
+    stranger_headers = device_key('tadmin-s2-key', '39049499-ff6d-58cd-be33-a3579c958f60')
+    membership('39049499-ff6d-58cd-be33-a3579c958f60', code)
     forbidden = client.patch(f'/teams/{code}', json={'name': 'Hijacked'},
                              headers=stranger_headers)
     assert forbidden.status_code == 403
@@ -86,7 +86,7 @@ def test_delete_archives_but_preserves_stats_and_blocks_join(client, admin_heade
     assert view.status_code == 200
 
     # Stats endpoint still serves an archived team (upload/read never blocked).
-    stats = client.get(f'/teams/{code}/stats', headers=admin_headers)
+    stats = client.get(f'/teams/{code}/stats', headers=owner_headers)
     assert stats.status_code == 200
 
     joiner_headers = device_key('tadmin-j3-key', '3c934172-764d-59d8-a4a1-933636f589c5')
@@ -146,48 +146,45 @@ def test_claim_unowned_then_second_claim_forbidden(client, device_key):
 def test_post_teams_with_existing_code_creates_new_team_and_leaves_existing(client, device_key, membership):
     owner_headers, code = _own_team(client, device_key, membership, name='Original')
 
-    other_headers = device_key('tadmin-o6-key', 'tadmin-o6')
+    other_headers = device_key('tadmin-o6-key', '42d0650e-ff83-5987-99ec-01d5e105b2e5')
     response = client.post('/teams', json={'code': code, 'name': 'Takeover'}, headers=other_headers)
     assert response.status_code == 201
     created = response.get_json()['team']
     assert created['code'] != code
     assert Team.objects(code=code).first().name == 'Original'
-    assert Team.objects(code=created['code']).first().owner_device_id == 'tadmin-o6'
+    assert Team.objects(code=created['code']).first().owner_device_id == '42d0650e-ff83-5987-99ec-01d5e105b2e5'
 
 
-# 7. Admin manages any team (PATCH/DELETE) regardless of owner.
-def test_admin_manages_any_team(client, admin_headers, device_key, membership):
+# 7. An admin key is not a device: it cannot PATCH/DELETE a team (app routes).
+def test_admin_key_cannot_manage_a_team(client, bare_client, admin_headers, device_key, membership):
     _, code = _own_team(client, device_key, membership, name='Owned')
 
-    renamed = client.patch(f'/teams/{code}', json={'name': 'Admin Renamed'},
-                           headers=admin_headers)
-    assert renamed.status_code == 200
-    assert renamed.get_json()['team']['name'] == 'Admin Renamed'
-
-    archived = client.delete(f'/teams/{code}', headers=admin_headers)
-    assert archived.status_code == 200
-    assert Team.objects(code=code).first().archived is True
+    assert bare_client.patch(f'/teams/{code}', json={'name': 'Admin Renamed'},
+                             headers=admin_headers).status_code == 401
+    assert bare_client.delete(f'/teams/{code}', headers=admin_headers).status_code == 401
+    team = Team.objects(code=code).first()
+    assert team.name == 'Owned' and team.archived is False
 
 
 # 8. GET: 404 unknown, 403 non-member, 200 member returns the members list
 #    (V3 §2 is device_teams-based; legacy default-team players appear once the
 #    migration backfills device_teams rows for them).
-def test_get_visibility_and_members(client, admin_headers, device_key):
-    unknown = client.get('/teams/tadmin-nonexistent', headers=admin_headers)
+def test_get_visibility_and_members(client, device_headers, device_key):
+    unknown = client.get('/teams/tadmin-nonexistent', headers=device_headers)
     assert unknown.status_code == 404
     assert unknown.get_json() == {'reason': 'unknown_team'}
 
     code = 'tadmin-count'
     Team(code=code, name='Counted', owner_device_id='tadmin-count-owner').save()
-    DeviceTeamMembership(device_id='tadmin-count-a', team_code=code).save()  # explicit member
+    DeviceTeamMembership(device_id='0b349312-187a-54c6-be2a-ec4af03afdbd', team_code=code).save()  # explicit member
     Player(device_id='tadmin-count-b', team_code=code).save()               # legacy default
 
-    stranger_headers = device_key('tadmin-x8-key', 'tadmin-x8')
+    stranger_headers = device_key('tadmin-x8-key', '13e0e30e-6ee0-55c7-97bc-9a86dc672e63')
     non_member = client.get(f'/teams/{code}', headers=stranger_headers)
     assert non_member.status_code == 403
     assert non_member.get_json() == {'reason': 'not_a_member'}
 
-    member_headers = device_key('tadmin-count-a-key', 'tadmin-count-a')
+    member_headers = device_key('tadmin-count-a-key', '0b349312-187a-54c6-be2a-ec4af03afdbd')
     view = client.get(f'/teams/{code}', headers=member_headers)
     assert view.status_code == 200
     member_ids = [member['member_id'] for member in view.get_json()['members']]

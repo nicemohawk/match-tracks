@@ -7,7 +7,7 @@ return teammates' content call ``blocked_device_ids`` to omit it for the blocker
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks.auth import auth, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import actor_denial
 from match_tracks.models import DeviceBlock, DeviceTeamMembership
 from match_tracks.rate_limit import rate_limited
@@ -26,7 +26,7 @@ def blocked_device_ids(blocker_device_id):
 
 
 def requesting_blocked_device_ids():
-    """Blocked device ids for the calling device (empty for admin/device-less callers)."""
+    """Blocked device ids for the calling device (empty for device-less callers)."""
     return blocked_device_ids(effective_device_id())
 
 
@@ -40,7 +40,7 @@ def _block_json(block):
 
 # BLOCK a teammate by member id (idempotent)
 @blocks_blueprint.route('/devices/<identifier>/blocks', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def create_block(identifier):
     denial = actor_denial(identifier)
@@ -73,7 +73,7 @@ def create_block(identifier):
 
 # UNBLOCK
 @blocks_blueprint.route('/devices/<identifier>/blocks/<member_id>', methods=['DELETE'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def delete_block(identifier, member_id):
     denial = actor_denial(identifier)
@@ -90,7 +90,7 @@ def delete_block(identifier, member_id):
 
 # LIST the device's blocks
 @blocks_blueprint.route('/devices/<identifier>/blocks', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def list_blocks(identifier):
     denial = actor_denial(identifier)

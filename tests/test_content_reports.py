@@ -74,14 +74,13 @@ def test_admin_lists_open_reports(client, device_headers, admin_headers):
 
 def test_non_admin_device_is_403_on_list(client, device_headers):
     response = client.get('/reports', headers=device_headers)
-    assert response.status_code == 403
-    assert response.get_json()['reason'] == 'admin_required'
+    assert response.status_code == 401  # operator route: device credentials never qualify
 
 
 def test_non_admin_cannot_review(client, device_headers):
     report_id = submit(client, device_headers).get_json()['report_id']
     response = client.post(f'/reports/{report_id}/review', headers=device_headers)
-    assert response.status_code == 403
+    assert response.status_code == 401
 
 
 def test_review_marks_reviewed_and_drops_from_open(client, device_headers, admin_headers):

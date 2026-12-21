@@ -3,7 +3,7 @@
 Read/rename/archive a team and claim ownership of an auto-created stub. See
 docs/team-management-contract.md for the frozen contract. Ownership is
 creator-owned: the first device to create/claim a team owns it, and only the
-owner (or an admin key) may rename, archive, or toggle its consent gate.
+owner may rename, archive, or toggle its consent gate.
 Deletion is a reversible soft-archive that preserves all matches and stats.
 """
 
@@ -11,7 +11,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks.auth import (auth, current_principal, effective_device_id)
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import (owner_denial, principal_owns_team,
                                      require_member)
 from match_tracks.models import DeviceTeamMembership, Player, Team
@@ -48,9 +48,9 @@ def _team_detail_json(team):
 # gone; PATCH/DELETE/claim below keep the V2 owner semantics.
 
 
-# RENAME / toggle consent / (un)archive a team (owner or admin)
+# RENAME / toggle consent / (un)archive a team (owner)
 @team_admin_blueprint.route('/teams/<code>', methods=['PATCH'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def patch_team(code):
     team = Team.objects(code=code).first()
@@ -73,9 +73,9 @@ def patch_team(code):
     return jsonify({'team': _team_detail_json(team)}), 200
 
 
-# DELETE a team → reversible soft-archive (owner or admin)
+# DELETE a team → reversible soft-archive (owner)
 @team_admin_blueprint.route('/teams/<code>', methods=['DELETE'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def delete_team(code):
     team = Team.objects(code=code).first()
@@ -93,9 +93,9 @@ def delete_team(code):
     return jsonify({'code': code, 'archived': True}), 200
 
 
-# CLAIM ownership of an (unowned) team (any member; admin may transfer)
+# CLAIM ownership of an (unowned) team (any member)
 @team_admin_blueprint.route('/teams/<code>/claim', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def claim_team(code):
     team = Team.objects(code=code).first()
@@ -105,21 +105,16 @@ def claim_team(code):
     if denial:
         return denial
 
-    principal = current_principal()
-    is_admin = bool(principal and principal.get('admin'))
     actor = effective_device_id()
 
     # Already the owner → idempotent no-op.
     if team.owner_device_id is not None and team.owner_device_id == actor:
         return jsonify({'claimed': False, 'is_owner': True}), 200
 
-    # Owned by another device: only an admin (with an X-Device-ID) may transfer.
-    if team.owner_device_id is not None and not is_admin:
+    if team.owner_device_id is not None:
         return jsonify({'reason': 'already_owned'}), 403
 
-    # Unowned, or an admin transferring: bind ownership to the acting device.
-    if actor is None:
-        return jsonify({'reason': 'device_required'}), 400
+    # Unowned: bind ownership to the acting device.
     team.owner_device_id = actor
     team.save()
     return jsonify({'claimed': True, 'is_owner': True}), 200

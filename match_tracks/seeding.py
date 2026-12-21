@@ -19,7 +19,7 @@ from uuid import uuid4
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from match_tracks import field_service, sports_config
-from match_tracks.auth import auth, current_principal, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.geometry import FittedRect
 from match_tracks.imagery import get_imagery_provider, grid_cell_center
 from match_tracks.models import CommunityField, SeedRequest
@@ -33,14 +33,13 @@ IMAGERY_CACHE_MAX_AGE_SECONDS = 2592000  # 30 days
 
 
 @seeding_blueprint.route('/fields/seed-request', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def create_seed_request():
     """Queue a satellite-imagery scan for pitches near a point.
 
     Body: ``{"lat", "lon", "radius_m"?}``. Limited to one request per 24
-    hours per identity (the requesting device, or the admin key string when
-    an admin principal supplies no ``X-Device-ID``).
+    hours per requesting device.
     """
     json_data = request.get_json(silent=True) or {}
     try:
@@ -72,7 +71,7 @@ def create_seed_request():
 
 
 @seeding_blueprint.route('/fields/<field_uuid>/imagery', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_field_imagery(field_uuid):
     """Return a cached (or freshly captured) satellite snapshot for a field."""
@@ -104,17 +103,9 @@ def get_field_imagery(field_uuid):
 def _requester_identity():
     """The rate-limiting/ownership identity for a seed request.
 
-    The requesting device (``effective_device_id()``), or — when an admin
-    principal supplied no ``X-Device-ID`` header — the admin's api key string.
+    The authenticated requesting device (``effective_device_id()``).
     """
-    identity = effective_device_id()
-    if identity is not None:
-        return identity
-
-    principal = current_principal()
-    if principal is not None:
-        return principal.get('key')
-    return None
+    return effective_device_id()
 
 
 def _imagery_response(png_bytes):

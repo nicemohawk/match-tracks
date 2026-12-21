@@ -8,7 +8,7 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import payload_limits
-from match_tracks.auth import auth, current_principal
+from match_tracks.auth import auth, current_principal, device_auth_required
 from match_tracks.memberships import actor_denial, log_audit
 from match_tracks.models import ContentReport, MatchComment, MatchEvent
 from match_tracks.rate_limit import rate_limited
@@ -47,7 +47,7 @@ def _admin_denial():
 
 # SUBMIT a report (device-authenticated)
 @reports_blueprint.route('/devices/<identifier>/reports', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def submit_report(identifier):
     denial = actor_denial(identifier)

@@ -111,9 +111,9 @@ def test_over_long_device_player_name_rejected(app, monkeypatch, client, admin_h
     assert response.get_json()['reason'] == 'string_too_long'
 
 
-def test_over_long_team_name_on_create_rejected(app, monkeypatch, client, admin_headers):
+def test_over_long_team_name_on_create_rejected(app, monkeypatch, client, device_headers):
     monkeypatch.setitem(app.config, 'MAX_STRING_LENGTH', 40)
-    response = client.post('/teams', headers=admin_headers,
+    response = client.post('/teams', headers=device_headers,
                            json={'code': 'LIMITS-TEAM', 'name': 'n' * 41})
     assert response.status_code == 400
     assert response.get_json() == {'reason': 'string_too_long', 'field': 'name'}

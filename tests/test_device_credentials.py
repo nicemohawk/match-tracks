@@ -102,7 +102,7 @@ def test_secret_required_when_dual_accept_off(bare_client, device_key):
     headers = device_key('k-enf', STANDARD_DEVICE_ID)
     response = bare_client.get(f'/devices/{STANDARD_DEVICE_ID}/teams', headers=headers)
     assert response.status_code == 401
-    assert response.get_json()['reason'] == 'device_secret_required'
+    assert response.get_json()['reason'] == 'device_auth_required'
 
 
 def test_secret_accepted_with_fixture_headers(bare_client, device_key, issue_device_secret):
@@ -113,7 +113,7 @@ def test_secret_accepted_with_fixture_headers(bare_client, device_key, issue_dev
 
 def test_missing_secret_allowed_when_dual_accept_on(app, bare_client, device_key):
     app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
-    headers = device_key('k-dual', STANDARD_DEVICE_ID)
+    headers = {**device_key('k-dual', STANDARD_DEVICE_ID), 'Authorization': 'APIKey k-dual'}
     assert bare_client.get(f'/devices/{STANDARD_DEVICE_ID}/teams', headers=headers).status_code == 200
 
 
@@ -121,7 +121,7 @@ def test_presented_secret_always_validated_under_dual_accept(app, bare_client, d
                                                                issue_device_secret):
     app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
     issue_device_secret(STANDARD_DEVICE_ID)
-    headers = device_key('k-dual2', STANDARD_DEVICE_ID)
+    headers = {**device_key('k-dual2', STANDARD_DEVICE_ID), 'Authorization': 'APIKey k-dual2'}
     headers['X-Device-Secret'] = 'wrong'
     response = bare_client.get(f'/devices/{STANDARD_DEVICE_ID}/teams', headers=headers)
     assert response.status_code == 403
@@ -184,7 +184,7 @@ def test_revoke_then_403(bare_client, device_key, admin_headers):
     device_headers = {**headers, 'X-Device-Secret': secret}
     assert bare_client.get(f'/devices/{DEVICE}/teams', headers=device_headers).status_code == 200
 
-    assert bare_client.delete(f'/devices/{DEVICE}/secret', headers=device_headers).status_code == 403
+    assert bare_client.delete(f'/devices/{DEVICE}/secret', headers=device_headers).status_code == 401
     assert bare_client.delete(f'/devices/{DEVICE}/secret', headers=admin_headers).status_code == 204
     assert DeviceSecret.objects(device_id=DEVICE).first().revoked_at is not None
 

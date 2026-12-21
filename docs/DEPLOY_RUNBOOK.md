@@ -1,40 +1,46 @@
-# Deploy runbook — launch security branch (`fix/claude_cli_launch-security-v3`)
+# Deploy runbook — backend launch stack
 
-This branch makes the backend **fail closed**: under `ENV=prod` it refuses to
-boot unless `API_TOKENS` and `MONGO_URL` are set, and the built-in `hi-bob`
-admin default is gone. Do the steps below **before** deploying, or the app will
-crash-loop on boot. Nothing here has been applied to prod — these are for Ben.
+Covers the stacked local branches up to `feature/claude_cli_ugc-export-observability`.
+The backend **fails closed**: under `ENV=prod` it refuses to boot unless
+`API_TOKENS` and `MONGO_URL` are set, and the built-in `hi-bob` admin default is
+gone. Do the steps below **before** deploying, or the app will crash-loop on
+boot. Nothing here has been applied to prod — these are for Ben.
 
-## 0. The one thing that will break current installs
-Prod today has no `API_TOKENS`, so it accepts only the built-in `hi-bob` admin
-key. Under `ENV=prod` that is the *only* key that works — therefore the shared
-key the iOS app fetches from CloudKit **is `hi-bob`**. The moment `API_TOKENS` is
-set to anything that does not include `hi-bob`, every shipped install gets `401`.
+## 0. Auth model and what breaks current installs
+- **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
+  App Attest registration). No `Authorization` header. Admin keys are rejected
+  there. See `BACKEND_DEVICE_REGISTRATION.md`.
+- **Operator routes** — only `GET /reports`, `POST /reports/<id>/review` and
+  `DELETE /devices/<id>/secret` — take `Authorization: APIKey <API_TOKENS key>`.
+  Team rename/archive/claim and field seed requests are app routes for the
+  owning/requesting device; operators have no team-edit path in the API.
 
-Two ways through:
-- **Zero-downtime transition (recommended):** include `hi-bob` in `API_TOKENS`
-  for now, alongside a new strong operator key. Current installs keep working.
-  Then migrate off the shared key (see `BACKEND_DEVICE_REGISTRATION.md`) and drop
-  `hi-bob` on a dated sunset. Caveat: while `hi-bob` stays in `API_TOKENS` it is
-  still an admin key — the hole is open until the device-credential migration
-  lands and CloudKit is updated.
-- **Hard cut:** set `API_TOKENS` without `hi-bob` and update the CloudKit shared
-  key in the same window. Simpler, but every install that hasn't refreshed its
-  CloudKit value 401s until it does.
+Prod today accepts only the built-in `hi-bob` admin key, so the shared key the
+current iOS build fetches from CloudKit **is `hi-bob`**. After this deploy, an
+install that has not registered a device secret gets `401` on every app route.
+
+- **Hard cut (recommended for 1.0 — only Ben's installs exist):**
+  `DEVICE_SECRET_DUAL_ACCEPT=0`, `LEGACY_SHARED_API_KEYS` unset. Ship the
+  registering iOS build in the same window.
+- **Rollout window:** `LEGACY_SHARED_API_KEYS=hi-bob` +
+  `DEVICE_SECRET_DUAL_ACCEPT=1`. Old builds keep working, scoped to the
+  `X-Device-ID` they send and never admin. Clear both once installs register.
+
+**Never put `hi-bob` in `API_TOKENS`** — that makes it an operator key.
 
 ## 1. Required dokku config (before deploy)
-`API_TOKENS` and `DEVICE_API_KEYS` are now read from the env as JSON (added in
-this branch, `config.py`), so set them with `dokku config:set`:
+`API_TOKENS`, `DEVICE_API_KEYS` and `LEGACY_SHARED_API_KEYS` are read from the
+env, so set them with `dokku config:set`:
 
 ```
 ssh dokku@service.nicemohawk.com config:set match-tracks \
-  API_TOKENS='{"hi-bob":"legacy-shared","<NEW_STRONG_KEY>":"operator"}'
+  API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}'
 ```
 
 - `ENV=prod` and `MONGO_URL` are already set on the app (leave them).
-- Generate `<NEW_STRONG_KEY>` with e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"`. Do not reuse `hi-bob` as the operator key.
-- `DEVICE_API_KEYS` is optional (defaults to `{}`); per-device auth uses the V3
-  `X-Device-Secret`, not this map.
+- Generate `<NEW_STRONG_KEY>` with e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"`.
+- `DEVICE_API_KEYS` is optional (defaults to `{}`); app auth uses `X-Device-Secret`.
+- `LEGACY_SHARED_API_KEYS` only for the rollout-window path above.
 
 ### 1a. Device credentials (App Attest) — required for secret issuance in prod
 | Key | Set to | If unset |
@@ -59,10 +65,11 @@ set it. There is no unattested registration path in production for 1.0.
 The root PEMs must be in the deployed image (commit them under e.g. `certs/`) or
 mounted with `dokku storage:mount`; dokku does not persist files written at runtime.
 
-**Rollout order:** deploy with `DEVICE_SECRET_DUAL_ACCEPT=1` → ship the iOS build
-that registers (`GET /devices/challenge` → attested `POST /devices/<id>/secret`)
-→ confirm installs have secrets → set `DEVICE_SECRET_DUAL_ACCEPT=0`. Hard cut =
-skip the `=1` step; every un-registered install 401s immediately.
+**Rollout order:** hard cut (default) = deploy with `DEVICE_SECRET_DUAL_ACCEPT=0`
+and ship the iOS build that registers (`GET /devices/challenge` → attested
+`POST /devices/<id>/secret`, no API key) in the same window. Rollout window =
+also set `LEGACY_SHARED_API_KEYS` + `DEVICE_SECRET_DUAL_ACCEPT=1`, confirm
+installs have secrets, then unset both.
 
 ### 1b. Abuse limits (defaults are fine; set the proxy count)
 | Key | Default | Prod |
@@ -85,7 +92,7 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
   ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/apple-app-attest-root.pem' \
   ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/apple-root.pem' \
-  DEVICE_SECRET_DUAL_ACCEPT=1 \
+  DEVICE_SECRET_DUAL_ACCEPT=0 \
   TRUSTED_PROXY_COUNT=1
 ```
 
@@ -95,6 +102,13 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   auto-create). The app must create teams via `POST /teams` and share the
   returned code. Existing teams keep their codes.
 - **Device ids must be UUIDs** (path and `X-Device-ID`), else `400 invalid_device_id`.
+- **App requests carry no API key.** `X-Device-ID` + `X-Device-Secret` only;
+  admin keys get `401` on app routes. Export (`GET /devices/<id>/export`) is
+  device-only.
+- **`POST /teams` accepts `Idempotency-Key`** so a retried create returns the
+  same team.
+- **Moderation:** operators can hide reported content on review
+  (`{"action":"hide"}`); devices can block teammates (`/devices/<id>/blocks`).
 - **Content reports:** operators triage with `GET /reports?status=open` and
   `POST /reports/<id>/review` using an `API_TOKENS` key.
 
@@ -113,7 +127,10 @@ no pipenv on the session host.)
 ## 3. Certs (so features stop 503ing)
 - Entitlement receipts need `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` pointing at
   Apple's root PEM in the deploy env; `cryptography` is now available for it.
-- Device registration (when built) needs Apple's **App Attest Root CA** PEM too.
+- Device registration needs Apple's **App Attest Root CA** PEM
+  (`ATTEST_APPLE_ROOT_CERTS_PATH`).
+- Optional: `SENTRY_DSN` enables error reporting, but only if `sentry-sdk` is
+  added to the Pipfile; unset = no-op.
 
 ## 4. Deploy + verify
 ```
@@ -123,12 +140,12 @@ Then verify:
 - `curl -s http://match-tracks.service.nicemohawk.com/health` → `{"status":"ok"}`.
 - `dokku logs match-tracks` shows no `RuntimeError: Refusing to start` (that
   means a required setting was missing — fix config, redeploy).
-- A request with the new operator key is accepted; a request with no key is 401.
+- A request with the new operator key is accepted on an operator route
+  (e.g. `GET /reports`); an app route with no credentials is
+  `401 device_auth_required`; responses carry `X-Request-ID`.
 
-## 5. After deploy — shared-key demotion & sunset (tracked follow-up)
-Keeping `hi-bob` in `API_TOKENS` keeps it an admin key. The durable fix:
-1. Code: demote the shared key from admin to a limited device-scoped principal
-   (not in `API_TOKENS`). *(Not in this branch.)*
-2. Ship device registration + secrets; update the CloudKit value.
-3. Drop `hi-bob` from `API_TOKENS` on a committed date; watch request logs by
-   build to confirm shared-key traffic has aged out first.
+## 5. After deploy — retire the shared key
+1. If you used the rollout window: once request logs show no legacy-key
+   traffic, `dokku config:unset match-tracks LEGACY_SHARED_API_KEYS` and set
+   `DEVICE_SECRET_DUAL_ACCEPT=0`.
+2. Remove the shared key from CloudKit so old builds stop fetching it.

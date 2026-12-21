@@ -125,7 +125,7 @@ def test_timeline_requires_membership(client, device_key, membership):
     client.post('/devices/ed3528e7-58d3-53b7-9a7b-79df69922ef2/live', headers=owner,
                 json=_live_body(team, new_events=[_event('e-m', 'flag', _recent(1))]))
 
-    outsider = device_key('k-evt5x', 'dev-evt5x')  # not a member of EVT-MEMBER
+    outsider = device_key('k-evt5x', '988556ff-0e69-5929-8817-a5f7aefd7f2a')  # not a member of EVT-MEMBER
     resp = client.get(f'/teams/{team}/events', headers=outsider)
     assert resp.status_code == 403
 
@@ -187,19 +187,19 @@ def test_annotation_requires_membership_and_entitlement(client, app, device_key,
                 json=_live_body(team, new_events=[_event('e-ent', 'flag', _recent(1))]))
 
     # Non-member of the event's team -> 403.
-    outsider = device_key('k-evt8x', 'dev-evt8x')
+    outsider = device_key('k-evt8x', 'c38daf38-a11c-5626-a1d2-6084d36e2277')
     assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=outsider,
                        json={'label': 'x'}).status_code == 403
 
     # Member but no active entitlement, with enforcement on -> 402.
     app.config['ENTITLEMENTS_ENFORCED'] = True
     try:
-        coach = device_key('k-evt8c', 'dev-evt8c')
-        membership('dev-evt8c', team)
+        coach = device_key('k-evt8c', '98cbe763-2d86-5c5d-a4fd-2739a00c19d1')
+        membership('98cbe763-2d86-5c5d-a4fd-2739a00c19d1', team)
         assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=coach,
                            json={'label': 'x'}).status_code == 402
 
-        grant_entitlement('dev-evt8c', datetime.utcnow() + timedelta(days=30))
+        grant_entitlement('98cbe763-2d86-5c5d-a4fd-2739a00c19d1', datetime.utcnow() + timedelta(days=30))
         assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=coach,
                            json={'label': 'now allowed'}).status_code == 204
     finally:

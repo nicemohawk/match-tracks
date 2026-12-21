@@ -93,42 +93,45 @@ def test_different_match_uuid_with_lower_sequence_overwrites(app, client, device
     assert stored.sequence == 1
 
 
-def test_stale_flag_reflects_snapshot_age(app, client, admin_headers):
+def test_stale_flag_reflects_snapshot_age(app, client, device_headers, membership):
     team_code = 'LIVE-STALE'
+    membership('11111111-1111-4111-8111-111111111111', team_code)
     old_when = datetime.utcnow() - timedelta(seconds=31)
     LiveStatus(device_id='dev-old', team_code=team_code, match_uuid='m-old',
                sequence=1, updated_at=old_when, x=0.1, y=0.2).save()
     LiveStatus(device_id='dev-fresh', team_code=team_code, match_uuid='m-fresh',
                sequence=1, updated_at=datetime.utcnow(), x=0.3, y=0.4).save()
 
-    listing = client.get(f'/teams/{team_code}/live', headers=admin_headers)
+    listing = client.get(f'/teams/{team_code}/live', headers=device_headers)
     assert listing.status_code == 200
     stale_by_x = {entry['x']: entry['stale'] for entry in listing.get_json()['players']}
     assert stale_by_x[0.1] is True
     assert stale_by_x[0.3] is False
 
 
-def test_initials_only_player_name_is_rendered(app, client, admin_headers):
+def test_initials_only_player_name_is_rendered(app, client, device_headers, membership):
     team_code = 'LIVE-INITIALS'
+    membership('11111111-1111-4111-8111-111111111111', team_code)
     Player(device_id='dev-initials', name='Ben Lachman', initials_only=True,
            team_code=team_code).save()
     LiveStatus(device_id='dev-initials', team_code=team_code, match_uuid='m1',
                sequence=1, updated_at=datetime.utcnow()).save()
 
-    listing = client.get(f'/teams/{team_code}/live', headers=admin_headers)
+    listing = client.get(f'/teams/{team_code}/live', headers=device_headers)
     players = listing.get_json()['players']
     assert len(players) == 1
     assert players[0]['player_name'] == 'B. L.'
 
 
-def test_consent_gated_player_is_excluded(app, client, admin_headers):
+def test_consent_gated_player_is_excluded(app, client, device_headers, membership):
     team_code = 'LIVE-CONSENT'
+    membership('11111111-1111-4111-8111-111111111111', team_code)
     Team(code=team_code, requires_consent=True).save()
     Player(device_id='dev-noconsent', name='Kid Player', team_code=team_code).save()
     LiveStatus(device_id='dev-noconsent', team_code=team_code, match_uuid='m1',
                sequence=1, updated_at=datetime.utcnow()).save()
 
-    listing = client.get(f'/teams/{team_code}/live', headers=admin_headers)
+    listing = client.get(f'/teams/{team_code}/live', headers=device_headers)
     assert listing.status_code == 200
     assert listing.get_json()['players'] == []
 
@@ -143,8 +146,8 @@ def test_non_member_device_cannot_post_live(app, client, device_key):
 
 def test_device_cannot_post_for_a_different_device(app, client, device_key, membership):
     team_code = 'LIVE-WRONGDEV'
-    device_headers = device_key('key-devx', 'dev-x')
-    membership('dev-x', team_code)
+    device_headers = device_key('key-devx', 'dc9fabe2-b1e1-5ff0-9357-71cfa43c4ad8')
+    membership('dc9fabe2-b1e1-5ff0-9357-71cfa43c4ad8', team_code)
     membership('f1625dba-28ac-54f5-9921-d0eff77f0b5d', team_code)
 
     response = client.post('/devices/f1625dba-28ac-54f5-9921-d0eff77f0b5d/live', headers=device_headers,

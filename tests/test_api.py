@@ -214,7 +214,7 @@ def test_team_stats_reports_exact_per_player_aggregates(client, admin_headers, d
             f'/devices/{device_uuid}/sessions/', json={'sessions': [payload]}, headers=headers)
         assert response.status_code == 200
 
-    stats_response = client.get('/teams/red/stats', headers=admin_headers)
+    stats_response = client.get('/teams/red/stats', headers=alice_headers)
     assert stats_response.status_code == 200
     stats_body = stats_response.get_json()
     assert stats_body['team_code'] == 'red'
@@ -271,9 +271,9 @@ def test_team_stats_endpoint_scopes_access_by_team_membership(client, admin_head
     assert same_team_response.status_code == 200
 
     admin_response = client.get('/teams/red/stats', headers=admin_headers)
-    assert admin_response.status_code == 200
+    assert admin_response.status_code == 401  # admin keys do not authenticate app routes
 
-    unknown_team_response = client.get('/teams/does-not-exist/stats', headers=admin_headers)
+    unknown_team_response = client.get('/teams/does-not-exist/stats', headers=red_headers)
     assert unknown_team_response.status_code == 404
 
 
@@ -317,7 +317,7 @@ def test_health_endpoint_reports_ok_without_authentication(client):
 
 # (10) Rate limiting on writes.
 def test_rate_limit_returns_429_after_burst_of_writes(client, admin_headers, app, device_key):
-    app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 3
+    app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 4  # registering the device spends one
     device_uuid = register_device(client, admin_headers)
     device_headers = device_key('device-key-rate-limit', device_uuid)
     latitude, longitude = _venue(7)

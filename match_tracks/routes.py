@@ -7,7 +7,7 @@ from mongoengine.connection import get_connection
 
 from match_tracks import app
 from match_tracks import field_service, geometry, payload_limits
-from match_tracks.auth import auth, current_principal
+from match_tracks.auth import device_auth_required
 from match_tracks.db import first_or_404
 from match_tracks.models import (Device, DeviceSchema, SessionSchema, FieldSchema,
                                  Match, Team, Player, CommunityField)
@@ -160,7 +160,7 @@ def health():
 
 # CREATE single device
 @app.route('/devices/', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def create_device():
     json_data = request.get_json()
@@ -194,7 +194,7 @@ def create_device():
 
 # READ single device
 @app.route('/devices/<uuid:identifier>/', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_device(identifier):
     from match_tracks.memberships import actor_denial
@@ -211,7 +211,7 @@ def get_device(identifier):
 
 # UPDATE single device by vendor_identifier
 @app.route('/devices/<uuid:identifier>/', methods=['PUT'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def update_device(identifier):
     from match_tracks.memberships import actor_denial
@@ -252,7 +252,7 @@ def update_device(identifier):
 
 # READ device sessions
 @app.route('/devices/<identifier>/sessions/', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_device_sessions(identifier):
     from match_tracks.memberships import actor_denial
@@ -270,7 +270,7 @@ def get_device_sessions(identifier):
 
 # CREATE device sessions (legacy embedded write + extended Match dual-write)
 @app.route('/devices/<identifier>/sessions/', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def add_session(identifier):
     json_data = request.get_json()['sessions']
@@ -278,8 +278,7 @@ def add_session(identifier):
     if not json_data:
         return jsonify({'result': 'No input data provided.'}), 400
 
-    # V2 hardening: a device key may only upload sessions as itself (admin
-    # keys may act for any device) — otherwise one device could fabricate
+    # V2 hardening: a device may only upload sessions as itself — otherwise one device could fabricate
     # matches, player state, and team auto-joins for another.
     from match_tracks.memberships import actor_denial
     denial = actor_denial(identifier)
@@ -332,7 +331,7 @@ def add_session(identifier):
 def _validate_session_team_memberships(device_id, session_dicts):
     """400 when the device tags a team it doesn't belong to (V2 §6).
 
-    Admin keys bypass. A device with no memberships anywhere (no rows, no
+    A device with no memberships anywhere (no rows, no
     legacy default team) is auto-joined to the tagged team — smooth V1→V2
     migration for solo users.
     """
@@ -340,10 +339,6 @@ def _validate_session_team_memberships(device_id, session_dicts):
 
     from match_tracks.memberships import is_member
     from match_tracks.models import DeviceTeamMembership
-
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
 
     # Evaluate the whole batch against the pre-request state first, so a
     # denial partway through never leaves an auto-join half-applied.
@@ -435,7 +430,7 @@ def _upsert_match_from_session(device_id, session_dict):
 
 # READ device fields
 @app.route('/devices/<identifier>/fields/', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_device_fields(identifier):
     from match_tracks.memberships import actor_denial
@@ -453,7 +448,7 @@ def get_device_fields(identifier):
 
 # CREATE device fields (legacy embedded write + community field ingest)
 @app.route('/devices/<identifier>/fields/', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def add_fields(identifier):
     json_data = request.get_json()['fields']
@@ -539,11 +534,11 @@ def _match_detail(match):
 
 # LIST matches for a device (paginated, newest first)
 @app.route('/devices/<identifier>/matches', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_device_matches(identifier):
     # V2 hardening: raw match data (full tracks) is the device's own; only the
-    # device itself or an admin may read it.
+    # device itself may read it.
     from match_tracks.memberships import actor_denial
     denial = actor_denial(identifier)
     if denial:
@@ -574,7 +569,7 @@ def get_device_matches(identifier):
 
 # READ single match by uuid
 @app.route('/devices/<identifier>/matches/<match_uuid>', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_device_match(identifier, match_uuid):
     from match_tracks.memberships import actor_denial
@@ -591,7 +586,7 @@ def get_device_match(identifier, match_uuid):
 
 # TEAM stats: per-player aggregates across all of a team's matches
 @app.route('/teams/<code>/stats', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_team_stats(code):
     from match_tracks import memberships
@@ -684,7 +679,7 @@ def get_team_stats(code):
 
 # NEARBY community fields
 @app.route('/fields/nearby', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_nearby_fields():
     latitude = request.args.get('lat', type=float)

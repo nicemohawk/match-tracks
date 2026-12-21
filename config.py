@@ -18,6 +18,19 @@ def _json_env(name):
     return value
 
 
+def _list_env(name):
+    """Parse an env var holding a JSON list or comma-separated values into a set."""
+    raw = (os.environ.get(name) or '').strip()
+    if not raw:
+        return set()
+    if raw.startswith('['):
+        value = json.loads(raw)
+        if not isinstance(value, list):
+            raise ValueError('%s must be a JSON list' % name)
+        return {str(item) for item in value if str(item)}
+    return {item.strip() for item in raw.split(',') if item.strip()}
+
+
 class Config(object):
     DEBUG = False
     TESTING = False
@@ -39,6 +52,10 @@ class Config(object):
     # Migration window: accept device-route calls with no X-Device-Secret. A
     # presented secret is always validated. Leave off once clients send it.
     DEVICE_SECRET_DUAL_ACCEPT = os.environ.get('DEVICE_SECRET_DUAL_ACCEPT', '0') in ('1', 'true', 'True')
+    # Shared API keys shipped in older app builds. Only honored while
+    # DEVICE_SECRET_DUAL_ACCEPT is on, only on app routes (with X-Device-ID),
+    # and never grant operator/admin access. JSON list or comma-separated.
+    LEGACY_SHARED_API_KEYS = _list_env('LEGACY_SHARED_API_KEYS')
 
 
     # --- Request-abuse limits ---

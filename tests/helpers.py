@@ -115,9 +115,11 @@ def new_uuid():
 
 
 def register_device(client, admin_headers, vendor_identifier=None, name='Test Device'):
-    """Create a Device row via ``POST /devices/`` using the admin API key.
+    """Create a Device row via ``POST /devices/`` as that device itself.
 
-    Returns the ``vendor_identifier`` (generating one if not given), which is
+    ``admin_headers`` is accepted for call-site compatibility but unused: app
+    routes authenticate by ``X-Device-ID`` + ``X-Device-Secret`` (the test client
+    supplies the secret), never by an admin key. Returns the ``vendor_identifier`` (generating one if not given), which is
     the identifier used in every ``/devices/{uuid}/...`` route.
     """
     if vendor_identifier is None:
@@ -126,7 +128,7 @@ def register_device(client, admin_headers, vendor_identifier=None, name='Test De
     response = client.post(
         '/devices/',
         json={'vendor_identifier': vendor_identifier, 'name': name},
-        headers=admin_headers,
+        headers={'X-Device-ID': vendor_identifier},
     )
     assert response.status_code in (200, 201), (
         f"failed to create device {vendor_identifier}: "
@@ -237,10 +239,15 @@ def make_match_stats(total_distance_m=0.0, time_on_pitch_s=0.0, sprint_count=0,
 def create_team(client, headers=None, name=None, **body):
     """Create a team via POST /teams and return its server-generated code.
 
-    Defaults to the admin test key (an unowned team); pass device headers to make
-    that device the owner.
+    Defaults to an unowned team: it is created by a throwaway device whose
+    ownership is then cleared. Pass device headers to make that device the owner.
     """
-    headers = headers or {'Authorization': 'APIKey hi-bob'}
-    response = client.post('/teams', json={'name': name, **body}, headers=headers)
+    unowned = headers is None
+    response = client.post('/teams', json={'name': name, **body},
+                           headers=headers or {'X-Device-ID': new_uuid()})
     assert response.status_code == 201, response.get_data(as_text=True)
-    return response.get_json()['team']['code']
+    code = response.get_json()['team']['code']
+    if unowned:
+        from match_tracks.models import Team
+        Team.objects(code=code).update_one(unset__owner_device_id=True)
+    return code

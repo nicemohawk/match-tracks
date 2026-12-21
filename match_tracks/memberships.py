@@ -17,8 +17,9 @@ from flask import Blueprint, current_app, g, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import attest, join_rate
-from match_tracks.auth import (auth, current_principal, effective_device_id,
-                              hash_device_secret, require_device_secret)
+from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
+                              device_auth_required, effective_device_id,
+                              hash_device_secret)
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, JoinRequest, Player, Team)
 from match_tracks.rate_limit import rate_limited
@@ -188,7 +189,7 @@ def reassign_captain(team_code):
     ensure_team_roles(team_code)
 
 
-# --- authorization gates (all bypass admin, like the rest of the codebase) --
+# --- authorization gates (app routes only; admin keys never reach these) ----
 
 def require_member(team_code):
     """None when the caller may read/act on the team; else (response, 403).
@@ -196,9 +197,6 @@ def require_member(team_code):
     A soft-removed device gets ``removed``; an unknown device-less caller (old
     build with no X-Device-ID) is allowed — membership unknown (V3 §0).
     """
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
     device_id = effective_device_id()
     if device_id is None:
         return None  # membership unknown → allow the read (V3 §0)
@@ -210,10 +208,7 @@ def require_member(team_code):
 
 
 def require_captain(team_code):
-    """None when the caller is the captain (or admin); else (response, 403)."""
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
+    """None when the caller is the captain; else (response, 403)."""
     if role_of(effective_device_id(), team_code) == 'captain':
         return None
     return jsonify({'reason': 'not_captain'}), 403
@@ -221,40 +216,28 @@ def require_captain(team_code):
 
 def require_coach_or_captain(team_code):
     """None when the caller may set formation/who's-in; else (response, 403)."""
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
     if role_of(effective_device_id(), team_code) in ('coach', 'captain'):
         return None
     return jsonify({'reason': 'not_allowed'}), 403
 
 
-def actor_denial(identifier, require_secret=True):
-    """None when the caller may act as device `identifier`; else (response, 4xx).
+def actor_denial(identifier):
+    """None when the authenticated device is `identifier`; else (response, 403).
 
-    Two factors: the key/``X-Device-ID`` must name the device (admin keys pass
-    this step), and — unless `require_secret` is False (secret bootstrap routes
-    only) — the device's ``X-Device-Secret`` must validate. An admin key alone
-    never satisfies the secret check.
+    The credential (secret, or legacy key in the dual-accept window) was
+    already verified by ``device_auth_required``; this only checks the path.
     """
-    principal = current_principal()
-    if not (principal and principal.get('admin')) \
-            and effective_device_id() != str(identifier).lower():
+    if effective_device_id() != str(identifier).lower():
         return jsonify({'reason': 'not_your_device'}), 403
-    if require_secret:
-        return require_device_secret(str(identifier).lower())
     return None
 
 
 def principal_owns_team(team):
-    """True when the caller may manage `team` (admin, or the owning device).
+    """True when the caller may manage `team` (it is the owning device).
 
-    Admin keys manage any team. A device owns a team only when the team has a
-    resolved owner that matches the caller's effective device id.
+    A device owns a team only when the team has a resolved owner that matches
+    the caller's effective device id.
     """
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return True
     return (team.owner_device_id is not None
             and effective_device_id() == team.owner_device_id)
 
@@ -281,7 +264,7 @@ def log_audit(team_code, action, subject_member_id=None, detail=None,
 
 # JOIN a team
 @memberships_blueprint.route('/devices/<identifier>/teams', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def join_team(identifier):
     denial = actor_denial(identifier)
@@ -344,7 +327,7 @@ def join_team(identifier):
 
 # LEAVE a team
 @memberships_blueprint.route('/devices/<identifier>/teams/<code>', methods=['DELETE'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def leave_team(identifier, code):
     denial = actor_denial(identifier)
@@ -361,7 +344,7 @@ def leave_team(identifier, code):
 
 # LIST memberships
 @memberships_blueprint.route('/devices/<identifier>/teams', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def list_teams(identifier):
     denial = actor_denial(identifier)
@@ -436,10 +419,10 @@ def _verified_attestation(identifier_device_id, body):
 
 # ISSUE a fresh App Attest challenge for this device
 @memberships_blueprint.route('/devices/challenge', methods=['GET'])
-@auth.login_required
-@rate_limited('read')
+@rate_limited('read', unauthenticated=True)
 def issue_device_challenge():
-    device_id = effective_device_id()
+    # Bootstrap route: no credential exists yet, only a (UUID) claimed device id.
+    device_id = (request.headers.get('X-Device-ID') or '').lower()
     if not device_id:
         return jsonify({'reason': 'device_id_required'}), 400
     challenge = secrets.token_urlsafe(32)
@@ -451,11 +434,10 @@ def issue_device_challenge():
 
 # ISSUE the per-device secret, once (V3 §1) — gated by App Attest
 @memberships_blueprint.route('/devices/<identifier>/secret', methods=['POST'])
-@auth.login_required
-@rate_limited('write')
+@rate_limited('write', unauthenticated=True)
 def issue_device_secret(identifier):
-    # Bootstrap route: the secret does not exist yet, so only the actor check applies.
-    denial = actor_denial(identifier, require_secret=False)
+    # Bootstrap route: no credential exists yet; attestation is the proof.
+    denial = bootstrap_device_denial(identifier)
     if denial:
         return denial
 
@@ -479,10 +461,10 @@ def issue_device_secret(identifier):
 
 # ROTATE the per-device secret (current secret, or a fresh attestation)
 @memberships_blueprint.route('/devices/<identifier>/secret/rotate', methods=['POST'])
-@auth.login_required
-@rate_limited('write')
+@rate_limited('write', unauthenticated=True)
 def rotate_device_secret(identifier):
-    denial = actor_denial(identifier, require_secret=False)
+    # Authenticated by the current secret, or (no secret) by a fresh attestation.
+    denial = bootstrap_device_denial(identifier)
     if denial:
         return denial
 
@@ -495,9 +477,12 @@ def rotate_device_secret(identifier):
 
     key_id = public_key_pem = None
     if request.headers.get('X-Device-Secret'):
-        secret_denial = require_device_secret(device_id)
+        # Verified inline (not via the decorator) so the attestation path stays open.
+        secret_denial = device_auth_required(lambda: None)()
         if secret_denial:
             return secret_denial
+        if effective_device_id() != device_id:
+            return jsonify({'reason': 'not_your_device'}), 403
     else:
         body = request.get_json(silent=True) or {}
         if not body.get('attestation'):

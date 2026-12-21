@@ -69,7 +69,7 @@ def test_write_requires_device_secret(client, bare_client, device_key):
     # PUT name without the X-Device-Secret header → 401.
     resp = bare_client.put(f'/teams/{code}', json={'name': 'X'}, headers=headers)
     assert resp.status_code == 401
-    assert resp.get_json() == {'reason': 'device_secret_required'}
+    assert resp.get_json() == {'reason': 'device_auth_required'}
 
     # Wrong secret → 403.
     client.post('/devices/f007338e-6c7f-5198-899b-c22bc53413dc/secret', headers=headers)
@@ -308,8 +308,8 @@ def test_initials_only_enforced_everywhere(client, device_key):
     assert lineup['updated_by'] == 'B. L.'
 
 
-def test_requires_consent_holds_joins_pending_and_hides_members(client, admin_headers, device_key):
-    code = create_team(client, admin_headers, requires_consent=True)
+def test_requires_consent_holds_joins_pending_and_hides_members(client, device_headers, device_key):
+    code = create_team(client, device_headers, requires_consent=True)
 
     cap = _secret_headers(client, device_key, 'v3-cc-key', '42b4ca09-8315-5c46-8333-b09d4976a176')
     kid = _secret_headers(client, device_key, 'v3-kid-key', '0ebf78cf-179d-5661-9544-0408cfe4eb2f')
@@ -335,7 +335,7 @@ def test_requires_consent_holds_joins_pending_and_hides_members(client, admin_he
         device_id='0ebf78cf-179d-5661-9544-0408cfe4eb2f', team_code=code, removed_at=None).first() is not None
 
 
-def test_consent_gated_member_hidden_from_members_for_others(client, admin_headers, device_key):
+def test_consent_gated_member_hidden_from_members_for_others(client, device_key, membership):
     code = 'v3-consent-hide'
     Team(code=code, requires_consent=True).save()
     # Two accepted members, one without acknowledged consent.
@@ -345,7 +345,10 @@ def test_consent_gated_member_hidden_from_members_for_others(client, admin_heade
     Player(device_id='v3-ch-a', name='Adult', consent_acknowledged_at=datetime.utcnow()).save()
     Player(device_id='v3-ch-b', name='Kid').save()  # no consent
 
-    view = client.get(f'/teams/{code}', headers=admin_headers).get_json()
+    viewer_device = '9d0a5b1e-2c3f-4a6b-8c7d-0e1f2a3b4c5d'
+    membership(viewer_device, code)
+    view = client.get(f'/teams/{code}',
+                      headers=device_key('v3-ch-viewer-key', viewer_device)).get_json()
     member_ids = {m['member_id'] for m in view['members']}
     assert 'mid-a' in member_ids
     assert 'mid-b' not in member_ids  # hidden until consent acknowledged

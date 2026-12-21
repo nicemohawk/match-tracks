@@ -76,13 +76,16 @@ def test_replay_after_team_deleted_is_409(client, headers):
     assert response.get_json()['reason'] == 'idempotency_key_reused'
 
 
-def test_admin_scope_is_the_key_label(client, admin_headers):
-    first = create_team(client, admin_headers, 'admin-key')
-    second = create_team(client, admin_headers, 'admin-key')
+def test_idempotency_scope_is_the_acting_device(client, headers):
+    first = create_team(client, headers['a'], 'scope-key')
+    second = create_team(client, headers['a'], 'scope-key')
     assert second.status_code == 200
-    assert first.get_json() == second.get_json() or \
-        first.get_json()['team']['code'] == second.get_json()['team']['code']
-    assert IdempotencyRecord.objects.first().scope == 'admin:bob'
+    assert first.get_json()['team']['code'] == second.get_json()['team']['code']
+    assert IdempotencyRecord.objects.first().scope == f'device:{DEVICE_A}'
+
+
+def test_admin_key_cannot_create_teams(bare_client, admin_headers):
+    assert create_team(bare_client, admin_headers, 'admin-key').status_code == 401
 
 
 def test_create_race_returns_the_winning_team(client, headers, monkeypatch):
@@ -179,9 +182,15 @@ def test_export_denied_for_another_device(client, headers):
     assert response.status_code == 403
 
 
-def test_admin_can_export_any_device(client, admin_headers):
+def test_admin_key_cannot_export_a_device(bare_client, admin_headers):
     seed(DEVICE_B, 'B')
-    response = client.get(f'/devices/{DEVICE_B}/export', headers=admin_headers)
+    response = bare_client.get(f'/devices/{DEVICE_B}/export', headers=admin_headers)
+    assert response.status_code == 401
+
+
+def test_device_exports_its_own_data(client, headers):
+    seed(DEVICE_B, 'B')
+    response = client.get(f'/devices/{DEVICE_B}/export', headers=headers['b'])
     assert response.status_code == 200
     assert [match['id'] for match in response.get_json()['matches']] == ['match-B']
 

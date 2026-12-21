@@ -48,11 +48,12 @@ def ensure_device_secret(device_id):
 
 
 class DeviceSecretClient(FlaskClient):
-    """Test client that, like the apps, presents the acting device's secret.
+    """Test client that, like the apps, presents the acting device's identity.
 
-    The server still enforces the secret on every device route; this client only
-    supplies it (when the test did not set ``X-Device-Secret`` itself) for the
-    device named by the path, the ``X-Device-ID`` header or the device API key.
+    The server authenticates app routes by ``X-Device-ID`` + ``X-Device-Secret``
+    alone; this client supplies both (when the test did not set them itself) for
+    the device named by the path, the ``X-Device-ID`` header or the device API
+    key. Admin ``Authorization`` headers are passed through untouched.
     Use the ``bare_client`` fixture to exercise requests with no secret.
     """
 
@@ -62,17 +63,19 @@ class DeviceSecretClient(FlaskClient):
         path = args[0] if args and isinstance(args[0], str) else ''
         path = path.split('?', 1)[0]
         if 'x-device-secret' not in lowered and not _NO_AUTO_SECRET.match(path):
-            device_id = None
-            path_match = _DEVICE_PATH.match(path)
-            if path_match:
-                device_id = path_match.group(1)
-            device_id = device_id or lowered.get('x-device-id')
+            # The acting device: X-Device-ID, else the device API key, else the path.
+            device_id = lowered.get('x-device-id')
             if not device_id:
                 authorization = lowered.get('authorization', '')
                 key = authorization.split(' ', 1)[-1]
                 device_id = flask_app.config.get('DEVICE_API_KEYS', {}).get(key)
+            path_match = _DEVICE_PATH.match(path)
+            if not device_id and path_match:
+                device_id = path_match.group(1)
             if device_id:
                 headers['X-Device-Secret'] = ensure_device_secret(device_id)
+                if 'x-device-id' not in lowered:
+                    headers['X-Device-ID'] = device_id
                 kwargs['headers'] = headers
         return super().open(*args, **kwargs)
 
@@ -103,6 +106,7 @@ def app():
     # secret is enforced on every device route (no dual-accept window).
     flask_app.config['ATTEST_ALLOW_UNVERIFIED'] = True
     flask_app.config['DEVICE_SECRET_DUAL_ACCEPT'] = False
+    flask_app.config['LEGACY_SHARED_API_KEYS'] = set()
     flask_app.test_client_class = DeviceSecretClient
     yield flask_app
     # Isolate tests: wipe every collection and any rate-limiter state.
@@ -152,12 +156,24 @@ def admin_headers():
 
 
 @pytest.fixture()
+def device_headers(app):
+    """Headers for the standard test device (``X-Device-ID``; the client adds the secret)."""
+    return {'X-Device-ID': STANDARD_DEVICE_ID}
+
+
+@pytest.fixture()
 def device_key(app):
-    """Register a device-scoped API key; returns (key, device_uuid, headers)."""
+    """``register(key, device_uuid)`` -> headers identifying that device.
+
+    Returns ``X-Device-ID`` only (``DeviceSecretClient`` adds the matching
+    ``X-Device-Secret``); app routes take no ``Authorization``. The key is still
+    registered in ``DEVICE_API_KEYS`` for tests of the legacy dual-accept path,
+    which build their own ``Authorization`` header.
+    """
 
     def register(key, device_uuid):
         app.config['DEVICE_API_KEYS'][key] = device_uuid
-        return {'Authorization': f'APIKey {key}'}
+        return {'X-Device-ID': device_uuid}
 
     return register
 

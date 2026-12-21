@@ -14,7 +14,7 @@ from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks.auth import auth, current_principal, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import actor_denial
 from match_tracks.models import Entitlement
 from match_tracks.rate_limit import rate_limited
@@ -272,9 +272,6 @@ def require_team_entitlement():
     """None when the caller may use team write features; else (response, 402)."""
     if not current_app.config.get('ENTITLEMENTS_ENFORCED', True):
         return None
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
     if has_active_team_entitlement(effective_device_id()):
         return None
     return jsonify({'reason': 'entitlement_required'}), 402
@@ -297,7 +294,7 @@ def _team_entitlement_json(device_id):
 
 # SUBMIT a StoreKit receipt
 @entitlements_blueprint.route('/devices/<identifier>/receipt', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def submit_receipt(identifier):
     denial = actor_denial(identifier)
@@ -334,7 +331,7 @@ def submit_receipt(identifier):
 
 # READ entitlements
 @entitlements_blueprint.route('/devices/<identifier>/entitlements', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_entitlements(identifier):
     denial = actor_denial(identifier)
