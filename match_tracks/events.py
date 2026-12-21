@@ -69,6 +69,11 @@ def _apply_live_fields(row, event):
     row.source = event.get('source')
 
 
+def _taken(event_id):
+    """Rejection entry for an event id another device already owns."""
+    return {'id': event_id, 'reason': 'uuid_taken'}
+
+
 def ingest_live_events(team_code, match_uuid, device_id, new_events):
     """Upsert live-tagged events into the team log (provisional), latest-wins.
 
@@ -78,12 +83,19 @@ def ingest_live_events(team_code, match_uuid, device_id, new_events):
     An event already reconciled from an authoritative upload (provisional=False)
     is left alone — the upload wins. Called only after the live POST's sequence
     guard passes.
+
+    An id already owned by another device is never touched; the rejections are
+    returned as ``[{id, reason: "uuid_taken"}]``.
     """
+    rejected = []
     for event in new_events or []:
         event_id = _event_id(event)
         if not event_id:
             continue
         row = MatchEvent.objects(event_uuid=event_id).first()
+        if row is not None and row.device_id != device_id:
+            rejected.append(_taken(event_id))
+            continue
         if row is not None and not row.provisional:
             continue  # authoritative upload already won
         if row is None:
@@ -99,9 +111,12 @@ def ingest_live_events(team_code, match_uuid, device_id, new_events):
             # Concurrent insert of the same id won the race — reload and update
             # (latest wins) unless it has since been reconciled.
             row = MatchEvent.objects(event_uuid=event_id).first()
-            if row is not None and row.provisional:
+            if row is not None and row.device_id != device_id:
+                rejected.append(_taken(event_id))
+            elif row is not None and row.provisional:
                 _apply_live_fields(row, event)
                 row.save()
+    return rejected
 
 
 def _match_window(recorded_at, duration_s, uploaded_dates):
@@ -141,18 +156,26 @@ def reconcile_session_events(match_uuid, team_code, device_id, events,
     Scope is device + time, NEVER the live ``match_uuid`` (an unreliable
     per-launch id, shared across matches in one app launch). Idempotent on
     re-upload: reconciled rows (provisional=False) are never dropped.
+
+    An id already owned by another device is skipped and returned as
+    ``[{id, reason: "uuid_taken"}]``.
     """
+    rejected = []
     uploaded_ids = set()
     uploaded_dates = []
     for event in events or []:
         event_id = _event_id(event)
         if not event_id:
             continue
+        row = MatchEvent.objects(event_uuid=event_id).first()
+        if row is not None and row.device_id != device_id:
+            rejected.append(_taken(event_id))
+            continue
+        row = row or MatchEvent(event_uuid=event_id)
         uploaded_ids.add(event_id)
         date = _parse_timestamp(event.get('date'))
         if date is not None:
             uploaded_dates.append(date)
-        row = MatchEvent.objects(event_uuid=event_id).first() or MatchEvent(event_uuid=event_id)
         row.match_uuid = match_uuid
         row.team_code = team_code
         row.device_id = device_id
@@ -166,12 +189,13 @@ def reconcile_session_events(match_uuid, team_code, device_id, events,
 
     window = _match_window(recorded_at, duration_s, uploaded_dates)
     if window is None or not device_id:
-        return
+        return rejected
     start, end = window
     for row in MatchEvent.objects(device_id=device_id, provisional=True,
                                   date__gte=start, date__lte=end):
         if row.event_uuid not in uploaded_ids:
             row.delete()  # undone on the watch — never made it into the upload
+    return rejected
 
 
 # GET the unified team event timeline

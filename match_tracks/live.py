@@ -124,9 +124,12 @@ def post_live_status(device_id):
 
     # §11: append any live-tagged events to the team event log (provisional),
     # only now that the sequence guard has passed (a stale POST never appends).
+    # An event id another device owns is refused and reported (200), never moved.
     from match_tracks.events import ingest_live_events
-    ingest_live_events(team_code, normalized_match_uuid, normalized_device_id,
-                       json_data.get('new_events'))
+    rejected_events = ingest_live_events(team_code, normalized_match_uuid,
+                                         normalized_device_id, json_data.get('new_events'))
+    if rejected_events:
+        return jsonify({'rejected_events': rejected_events}), 200
 
     return '', 204
 

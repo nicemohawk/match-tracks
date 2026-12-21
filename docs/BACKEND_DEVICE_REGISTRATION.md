@@ -183,7 +183,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   refused device never learns a rotated code. A declined row disappears when the 7-day cooldown ends; joining again replaces
   an expired request with a fresh `pending` one. Removed memberships are not listed.
 - Session uploads (`POST /devices/<id>/sessions/`) answer
-  `{added_sessions, untagged_sessions, rejected_sessions}` and never create teams or
+  `{added_sessions, untagged_sessions, rejected_sessions, rejected_events}` and never create teams or
   memberships. A session's `team_code` is kept (stored as the team's canonical
   code) only when the device is an active member; otherwise the match is stored
   untagged and its uuid is listed in the response's `untagged_sessions`. A
@@ -206,6 +206,13 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   the request still gets `200`, and re-uploads of already-stored matches still
   update. Do not retry a `device_match_limit` session; it will be refused again.
   The ceiling is soft: uploads racing at the limit may store a few more.
+- **Event ids belong to the device that first sent them.** An event in a
+  session's `events[]` or in `new_events` on `POST /devices/<id>/live` whose id
+  another device already owns is skipped (that event is left unchanged) and
+  listed as `{id, reason: "uuid_taken"}`: in the session response's
+  `rejected_events` (always present, usually `[]`), and on the live POST as
+  `200 {"rejected_events": [...]}` instead of `204`. The rest are stored as
+  before. Annotations and operator moderation still act on any team event.
 - Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
   An outline no rectangle can be fitted to is not stored and is listed in
   `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`.
