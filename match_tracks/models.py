@@ -382,6 +382,7 @@ class DeviceChallenge(db.Document):
             'indexes': [{'fields': ['created_at'], 'expireAfterSeconds': 900}]}
     challenge = db.StringField(primary_key=True)
     device_id = db.StringField(required=True)
+    client_ip = db.StringField()  # requester; the outstanding cap is per (device id, IP)
     created_at = db.DateTimeField(default=datetime.utcnow)
 
 

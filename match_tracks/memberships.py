@@ -29,7 +29,7 @@ memberships_blueprint = Blueprint('memberships', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 CHALLENGE_LIFETIME = timedelta(minutes=5)
-MAX_OUTSTANDING_CHALLENGES = 5  # per claimed device id
+MAX_OUTSTANDING_CHALLENGES = 5  # per (claimed device id, client IP)
 JOIN_REQUEST_LIFETIME = timedelta(days=14)
 JOIN_DECLINE_COOLDOWN = timedelta(days=7)
 JOIN_POLICIES = ('approval', 'open')
@@ -561,11 +561,14 @@ def issue_device_challenge():
     device_id = (request.headers.get('X-Device-ID') or '').lower()
     if not device_id:
         return jsonify({'reason': 'device_id_required'}), 400
-    # Bound the live challenges per claimed id. The 6th is refused rather than
-    # evicting the oldest, so a caller who knows a device id can't destroy a
-    # challenge that device is about to use. Expired ones don't count.
+    # Bound the live challenges per (claimed id, client IP). The 6th is refused
+    # rather than evicting the oldest, so a caller who knows a device id can't
+    # destroy a challenge that device is about to use, and keying on the IP too
+    # means such a caller only fills its own quota, not the device's. Expired
+    # ones don't count; the per-IP bootstrap limit bounds the total.
     live_cutoff = datetime.utcnow() - CHALLENGE_LIFETIME
-    live_challenges = DeviceChallenge.objects(device_id=device_id, created_at__gte=live_cutoff)
+    live_challenges = DeviceChallenge.objects(device_id=device_id, client_ip=request.remote_addr,
+                                              created_at__gte=live_cutoff)
     if live_challenges.count() >= MAX_OUTSTANDING_CHALLENGES:
         oldest_live = live_challenges.order_by('created_at').first()
         retry_after = int((oldest_live.created_at - live_cutoff).total_seconds()) + 1
@@ -574,7 +577,8 @@ def issue_device_challenge():
         response.headers['Retry-After'] = str(retry_after)
         return response, 429
     challenge = secrets.token_urlsafe(32)
-    DeviceChallenge(challenge=challenge, device_id=device_id).save()
+    DeviceChallenge(challenge=challenge, device_id=device_id,
+                    client_ip=request.remote_addr).save()
     expires_at = datetime.utcnow() + CHALLENGE_LIFETIME
     return jsonify({'challenge': challenge,
                     'expires_at': expires_at.strftime(TIMESTAMP_FORMAT)})

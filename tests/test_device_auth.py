@@ -325,6 +325,18 @@ def test_outstanding_challenges_are_capped_per_device(bare_client):
     assert DeviceChallenge.objects(device_id=OTHER_DEVICE).count() == 1
 
 
+def test_challenge_cap_is_per_client_ip(bare_client):
+    """S17-1: filling a device id's cap from one IP does not block the device elsewhere."""
+    attacker = {'REMOTE_ADDR': '198.51.100.7'}
+    for _ in range(5):
+        assert bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
+                               environ_overrides=attacker).status_code == 200
+    assert bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
+                           environ_overrides={'REMOTE_ADDR': '203.0.113.20'}).status_code == 200
+    assert bare_client.get('/devices/challenge', headers={'X-Device-ID': DEVICE},
+                           environ_overrides=attacker).status_code == 429
+
+
 def test_authenticated_requests_are_limited_per_device(app, bare_client, device_secret_headers):
     app.config['RATE_LIMIT_READ_PER_MINUTE'] = 2
     headers = device_secret_headers(DEVICE)
