@@ -26,6 +26,16 @@ class Config(object):
     # Off everywhere by default; turned on only in DevelopmentConfig below.
     # match_tracks.auth additionally hard-disables it whenever ENV=prod.
     DEV_ACCEPT_ANY_API_KEY = False
+    # Device credentials (App Attest + per-device secret). See match_tracks/attest.py.
+    # TODO(Ben): ATTEST_APP_ID is "<10-char Apple Team ID>.com.nicemohawk.MatchTracker";
+    # unset => secret issuance fails closed in prod.
+    ATTEST_APP_ID = os.environ.get('ATTEST_APP_ID')
+    ATTEST_APPLE_ROOT_CERTS_PATH = os.environ.get('ATTEST_APPLE_ROOT_CERTS_PATH')
+    # Test/dev only; match_tracks.attest hard-disables it whenever ENV=prod.
+    ATTEST_ALLOW_UNVERIFIED = False
+    # Migration window: accept device-route calls with no X-Device-Secret. A
+    # presented secret is always validated. Leave off once clients send it.
+    DEVICE_SECRET_DUAL_ACCEPT = os.environ.get('DEVICE_SECRET_DUAL_ACCEPT', '0') in ('1', 'true', 'True')
 
 
 class ProductionConfig(Config):

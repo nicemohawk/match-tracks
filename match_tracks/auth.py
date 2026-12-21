@@ -113,28 +113,41 @@ def hash_device_secret(secret):
     return hashlib.sha256(str(secret).encode('utf-8')).hexdigest()
 
 
+def dual_accept_enabled():
+    """True during the migration window where a missing secret is tolerated."""
+    return bool(current_app.config.get('DEVICE_SECRET_DUAL_ACCEPT'))
+
+
 def require_device_secret(device_id):
-    """None when the caller may perform a §2–§6 write as `device_id`; else a
+    """None when the caller may act as `device_id` on an app route; else a
     ``(response, status)`` tuple.
 
-    A device id alone is not a credential (V3 §0/§1): a device principal must
-    present the matching ``X-Device-Secret``. Admin keys (operators, tests)
-    bypass, consistent with every other gate in this codebase.
+    A device id alone is not a credential: the caller must present the matching
+    ``X-Device-Secret``. An admin key does NOT satisfy this check — operator
+    routes simply do not call it. With ``DEVICE_SECRET_DUAL_ACCEPT`` on, a
+    request presenting no secret is allowed (legacy window), but a presented
+    secret is always validated and a revoked record is always refused.
     """
     from match_tracks.models import DeviceSecret
 
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
-
     presented = request.headers.get('X-Device-Secret')
-    if not presented:
+    if not device_id:
+        if dual_accept_enabled() and not presented:
+            return None
         return jsonify({'reason': 'device_secret_required'}), 401
 
     record = DeviceSecret.objects(device_id=str(device_id).lower()).first()
+
+    if not presented:
+        if dual_accept_enabled() and (record is None or record.revoked_at is None):
+            return None
+        return jsonify({'reason': 'device_secret_required'}), 401
+
     if record is None or not hmac.compare_digest(
             record.secret_hash, hash_device_secret(presented)):
         return jsonify({'reason': 'device_secret_invalid'}), 403
+    if record.revoked_at is not None:
+        return jsonify({'reason': 'device_secret_revoked'}), 403
     return None
 
 

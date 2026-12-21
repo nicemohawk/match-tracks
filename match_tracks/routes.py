@@ -211,6 +211,11 @@ def get_device(identifier):
 @app.route('/devices/<uuid:identifier>/', methods=['PUT'])
 @auth.login_required
 def update_device(identifier):
+    from match_tracks.memberships import actor_denial
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
     device = first_or_404(Device.objects(vendor_identifier=str(identifier)))
 
     json_data = request.get_json()

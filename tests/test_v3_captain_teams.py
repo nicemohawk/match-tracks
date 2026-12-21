@@ -61,11 +61,11 @@ def test_device_secret_issued_once(client, device_key):
     assert second.status_code == 409
 
 
-def test_write_requires_device_secret(client, device_key):
+def test_write_requires_device_secret(client, bare_client, device_key):
     headers = device_key('v3-nosec-key', 'v3-nosec-dev')
     _join(client, headers, 'v3-nosec-dev', 'v3-nosec-team')  # captain, no secret yet
     # PUT name without the X-Device-Secret header → 401.
-    resp = client.put('/teams/v3-nosec-team', json={'name': 'X'}, headers=headers)
+    resp = bare_client.put('/teams/v3-nosec-team', json={'name': 'X'}, headers=headers)
     assert resp.status_code == 401
     assert resp.get_json() == {'reason': 'device_secret_required'}
 

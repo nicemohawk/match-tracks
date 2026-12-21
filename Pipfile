@@ -12,6 +12,7 @@ marshmallow = ">=3.20,<4"
 gunicorn = ">=23"
 flask-httpauth = "*"
 cryptography = ">=43"
+cbor2 = "*"
 
 [dev-packages]
 pytest = "*"
