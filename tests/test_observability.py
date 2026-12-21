@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import types
 
 import pytest
 
@@ -136,9 +137,32 @@ def test_init_error_reporting_warns_when_sdk_missing(app, monkeypatch, caplog):
     assert 'sentry_sdk is not installed' in caplog.text
 
 
-def test_sentry_before_send_strips_sensitive_headers():
+def test_init_error_reporting_sends_no_locals_or_request_bodies(app, monkeypatch):
+    init_calls = []
+    fake_sdk = types.ModuleType('sentry_sdk')
+    fake_sdk.init = lambda **options: init_calls.append(options)
+    fake_integrations = types.ModuleType('sentry_sdk.integrations')
+    fake_flask_integration = types.ModuleType('sentry_sdk.integrations.flask')
+    fake_flask_integration.FlaskIntegration = lambda: 'flask-integration'
+    monkeypatch.setitem(sys.modules, 'sentry_sdk', fake_sdk)
+    monkeypatch.setitem(sys.modules, 'sentry_sdk.integrations', fake_integrations)
+    monkeypatch.setitem(sys.modules, 'sentry_sdk.integrations.flask', fake_flask_integration)
+    app.config['SENTRY_DSN'] = 'https://public@example.invalid/1'
+    try:
+        assert observability.init_error_reporting(app) is True
+    finally:
+        app.config['SENTRY_DSN'] = None
+    [options] = init_calls
+    assert options['include_local_variables'] is False
+    assert options['max_request_body_size'] == 'never'
+    assert options['send_default_pii'] is False
+
+
+def test_sentry_before_send_strips_sensitive_headers_body_and_query():
     event = {'request': {'headers': {'Authorization': 'APIKey k', 'X-Device-Secret': 's',
-                                     'Cookie': 'c', 'Accept': 'json'}, 'cookies': {'a': 'b'}}}
+                                     'Cookie': 'c', 'Accept': 'json'}, 'cookies': {'a': 'b'},
+                         'data': {'attestation': 'x'}, 'query_string': 'token=q',
+                         'url': 'https://example.invalid/x'}}
     cleaned = observability._scrub_sentry_event(event, {})
     assert cleaned['request']['headers'] == {'Accept': 'json'}
-    assert 'cookies' not in cleaned['request']
+    assert set(cleaned['request']) == {'headers', 'url'}

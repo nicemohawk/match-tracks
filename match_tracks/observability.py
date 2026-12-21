@@ -84,7 +84,8 @@ def _scrub_sentry_event(event, hint):
     elif isinstance(headers, list):
         request_data['headers'] = [pair for pair in headers
                                    if str(pair[0]).lower() not in SENSITIVE_HEADER_NAMES]
-    request_data.pop('cookies', None)
+    for sensitive_key in ('cookies', 'data', 'query_string'):
+        request_data.pop(sensitive_key, None)
     return event
 
 
@@ -101,7 +102,10 @@ def init_error_reporting(app):
                            'error reporting disabled')
         return False
     import os
+    # No frame locals (they can hold a freshly minted device secret) and no
+    # request bodies (attestations, names) ever leave the server.
     sentry_sdk.init(dsn=dsn, integrations=[FlaskIntegration()],
                     send_default_pii=False, environment=os.environ.get('ENV'),
+                    include_local_variables=False, max_request_body_size='never',
                     before_send=_scrub_sentry_event)
     return True
