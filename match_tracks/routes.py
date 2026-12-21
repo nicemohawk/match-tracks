@@ -1,4 +1,5 @@
 import math
+import uuid as uuid_module
 from datetime import datetime
 
 from flask import jsonify, request, abort, render_template
@@ -124,6 +125,17 @@ def _json_body_value(key):
     malformed or non-object body (answered with the routes' 400)."""
     body = request.get_json(silent=True)
     return body.get(key) if isinstance(body, dict) else None
+
+
+def _mint_missing_uuids(entry_dicts):
+    """Give each uploaded entry that has no ``uuid`` a server-minted one, in place.
+
+    Pre-V2 clients send sessions and fields without a uuid; uploads are stored
+    only as uuid-keyed rows, so without one they would be acknowledged but lost.
+    """
+    for entry_dict in entry_dicts if isinstance(entry_dicts, list) else []:
+        if isinstance(entry_dict, dict) and not entry_dict.get('uuid'):
+            entry_dict['uuid'] = str(uuid_module.uuid4())
 
 
 def _format_timestamp(value):
@@ -337,6 +349,7 @@ def add_session(identifier):
 
     device = _get_or_create_device(identifier)
     device_id = device.vendor_identifier.lower()
+    _mint_missing_uuids(json_data)
 
     # A match uuid already stored for another device is never overwritten: skip it.
     json_data, rejected_sessions = _split_off_taken_sessions(device_id, json_data)
@@ -518,29 +531,30 @@ def add_fields(identifier):
         return limit_denial
 
     device = _get_or_create_device(identifier)
+    _mint_missing_uuids(json_data)
 
     # The legacy embedded ``Device.fields`` list is no longer written (16 MB
-    # document cap); the response shape is unchanged.
+    # document cap), so a field is reported as added only once it is stored.
     try:
         new_fields = FieldSchema().load(json_data, many=True, unknown=EXCLUDE)
     except ValidationError as err:
         return jsonify(err.messages), 422
 
-    for field in new_fields:
-        field.uuid = (field.uuid or '').lower() or None
-    result = FieldSchema().dump(new_fields, many=True)
-
     # --- Community field database ingest (dedup/merge/alias inside service) ---
     device_id = device.vendor_identifier.lower()
-    for field_dict in json_data:
-        field_uuid = field_dict.get('uuid')
-        if not field_uuid:
-            continue
-        field_service.ingest_trained_field(
-            device_id, str(field_uuid), _track_coordinates(field_dict.get('track')),
+    stored_fields, rejected_fields = [], []
+    for field_dict, field in zip(json_data, new_fields):
+        field.uuid = str(field.uuid).lower()
+        stored_field = field_service.ingest_trained_field(
+            device_id, field.uuid, _track_coordinates(field_dict.get('track')),
             sport_id=field_dict.get('sport_id'))
+        if stored_field is None:
+            rejected_fields.append({'uuid': field.uuid, 'reason': 'outline_not_fittable'})
+        else:
+            stored_fields.append(field)
 
-    return jsonify({'added_fields': result})
+    return jsonify({'added_fields': FieldSchema().dump(stored_fields, many=True),
+                    'rejected_fields': rejected_fields})
 
 
 def _match_summary(match):

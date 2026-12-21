@@ -163,6 +163,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   untagged and its uuid is listed in the response's `untagged_sessions`. A
   session whose uuid already belongs to another device is skipped and listed in
   `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
+  A session or field sent without a `uuid` (pre-V2 clients) is stored under a
+  server-minted uuid, returned in `added_sessions` / `added_fields`.
+- Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
+  An outline no rectangle can be fitted to is not stored and is listed in
+  `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.
 - Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's
