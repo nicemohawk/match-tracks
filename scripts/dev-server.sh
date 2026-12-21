@@ -51,9 +51,10 @@ PY
 
 # --- 1. venv ---------------------------------------------------------------
 if [[ ! -x "$VENV_PY" ]]; then
-  log "No venv found — creating $VENV_DIR from the Pipfile (one-time)…"
+  log "No venv found — creating $VENV_DIR from Pipfile.lock (one-time)…"
   command -v pipenv >/dev/null || die "pipenv not found (brew install pipenv)"
-  PIPENV_VENV_IN_PROJECT=1 pipenv install --dev
+  # sync installs exactly the committed lock and never rewrites it.
+  PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev
   log "venv ready."
 fi
 

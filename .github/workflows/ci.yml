@@ -23,6 +23,8 @@ jobs:
           python-version: "3.13"
       - name: Install pipenv
         run: python -m pip install --upgrade pip pipenv
+      - name: Fail if Pipfile.lock is out of date with the Pipfile
+        run: pipenv verify
       - name: Install locked dependencies
         run: pipenv sync --dev
       - name: Run tests
@@ -68,8 +70,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install ruff
-        run: python -m pip install --upgrade pip ruff
+      - name: Install ruff at the version in Pipfile.lock
+        run: |
+          ruff_version=$(python -c 'import json; print(json.load(open("Pipfile.lock"))["develop"]["ruff"]["version"])')
+          python -m pip install "ruff${ruff_version}"
       - name: Lint (rules in ruff.toml)
         run: ruff check .
 
