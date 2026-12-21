@@ -760,6 +760,18 @@ def _apply_receipt(transaction, device_id, now):
     entitlement = _entitlement_for(transaction['product_id'], kind,
                                    transaction['original_transaction_id'],
                                    transaction['environment'], token)
+    if entitlement.device_id is None:
+        # Claim the payer atomically: of two racing first submissions only one
+        # links, and the other is judged again against the winner (S12B-3).
+        claim = {'set__device_id': device_id}
+        if not (token or entitlement.app_account_token):
+            claim['set__claimed_without_token'] = True
+        claimed = Entitlement.objects(pk=entitlement.pk, device_id=None).update_one(**claim)
+        entitlement.reload()
+        if not claimed:
+            denial = _receipt_binding_denial(entitlement, token, device_id)
+            if denial:
+                return None, denial
 
     if not _is_stale(entitlement, transaction['signed_at']):
         if transaction['revoked']:
@@ -787,12 +799,10 @@ def _apply_receipt(transaction, device_id, now):
 
     if token and not entitlement.app_account_token:
         entitlement.app_account_token = token
-    if entitlement.device_id is None and not (token or entitlement.app_account_token):
-        entitlement.claimed_without_token = True
     if entitlement.device_id != device_id:
-        # Only reached when the binding rules allowed it: a first link, or the
-        # original purchaser (token == device) claiming back a row an operator
-        # moved away. The team stays attached only if the new payer manages it.
+        # Only reached when the binding rules allowed it: the original
+        # purchaser (token == device) claiming back a row an operator moved
+        # away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
     _absorb_legacy_rows(entitlement, now)

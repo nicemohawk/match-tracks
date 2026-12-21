@@ -108,6 +108,26 @@ def test_legacy_first_claim_wins_and_second_device_gets_403(client):
                           signed=NOW + timedelta(minutes=2)).status_code == 200
 
 
+def test_racing_token_less_claims_link_only_the_first(client, monkeypatch):
+    """S12B-3: the other submitter claimed the row after this request read it."""
+    from match_tracks import entitlements
+    from match_tracks.models import Entitlement
+    winner, loser = new_uuid(), new_uuid()
+    read_row = entitlements._entitlement_for
+
+    def read_then_winner_claims(*arguments, **options):
+        row = read_row(*arguments, **options)
+        Entitlement.objects(pk=row.pk).update_one(set__device_id=winner,
+                                                  set__claimed_without_token=True)
+        return row
+
+    monkeypatch.setattr(entitlements, '_entitlement_for', read_then_winner_claims)
+    response = submit_receipt(client, loser, token='')
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'subscription_claimed'}
+    assert entitlement_for().device_id == winner
+
+
 def test_legacy_denied_claim_keeps_team_attachment(client):
     captain, code = captain_of_new_team(client)
     submit_receipt(client, captain, token='')
