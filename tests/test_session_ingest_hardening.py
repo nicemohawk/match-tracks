@@ -177,3 +177,28 @@ def test_device_registration_is_bound_to_the_authenticated_device(client):
     assert rekey.get_json() == {'reason': 'not_your_device'}
     assert client.put(f'/devices/{me}/', json={'vendor_identifier': me.upper(), 'name': 'Renamed'},
                       headers=headers).status_code == 200
+
+
+# --- M-17: malformed input is a 400, never a 500 ---------------------------
+
+def test_malformed_session_and_field_bodies_are_400(client):
+    device_id = new_uuid()
+    headers = {'X-Device-ID': device_id}
+    for path in (f'/devices/{device_id}/sessions/', f'/devices/{device_id}/fields/'):
+        for body in ({'json': {}}, {'json': []}, {'json': None},
+                     {'data': 'not json', 'content_type': 'application/json'}):
+            response = client.post(path, headers=headers, **body)
+            assert response.status_code == 400, (path, body)
+            assert response.get_json() == {'result': 'No input data provided.'}
+
+
+def test_team_stats_rejects_an_unparseable_since(client, membership):
+    captain = new_uuid()
+    code = create_team(client, headers={'X-Device-ID': captain})
+    membership(captain, code)
+    response = client.get(f'/teams/{code}/stats?since=garbage',
+                          headers={'X-Device-ID': captain})
+    assert response.status_code == 400
+    assert response.get_json() == {'reason': 'invalid_since'}
+    assert client.get(f'/teams/{code}/stats?since=2026-01-01T00:00:00Z',
+                      headers={'X-Device-ID': captain}).status_code == 200

@@ -106,14 +106,24 @@ def _parse_timestamp(value):
     """Parse an incoming ISO-8601 timestamp string into a datetime.
 
     Python 3.9's ``datetime.fromisoformat`` does not accept a trailing 'Z', so
-    strip it before parsing. Returns ``None`` for empty input.
+    strip it before parsing. Returns ``None`` for empty or unparseable input.
     """
     if not value:
         return None
     text = str(value).strip()
     if text.endswith('Z'):
         text = text[:-1]
-    return datetime.fromisoformat(text)
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _json_body_value(key):
+    """The value under ``key`` in the JSON body, or None for a missing,
+    malformed or non-object body (answered with the routes' 400)."""
+    body = request.get_json(silent=True)
+    return body.get(key) if isinstance(body, dict) else None
 
 
 def _format_timestamp(value):
@@ -309,7 +319,7 @@ def get_device_sessions(identifier):
 @device_auth_required
 @rate_limited('write')
 def add_session(identifier):
-    json_data = request.get_json()['sessions']
+    json_data = _json_body_value('sessions')
 
     if not json_data:
         return jsonify({'result': 'No input data provided.'}), 400
@@ -493,7 +503,7 @@ def get_device_fields(identifier):
 @device_auth_required
 @rate_limited('write')
 def add_fields(identifier):
-    json_data = request.get_json()['fields']
+    json_data = _json_body_value('fields')
 
     if not json_data:
         return jsonify({'result': 'No input data provided.'}), 400
@@ -644,6 +654,8 @@ def get_team_stats(code):
         for row in DeviceTeamMembership.objects(team_code=canonical, removed_at__ne=None)}
 
     since = _parse_timestamp(request.args.get('since'))
+    if request.args.get('since') and since is None:
+        return jsonify({'reason': 'invalid_since'}), 400
 
     matches = Match.objects(team_code=canonical)
     if since is not None:
