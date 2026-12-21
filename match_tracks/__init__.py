@@ -52,6 +52,10 @@ if env == "prod":
             f"ENV=prod requires every LEGACY_SHARED_API_KEYS key to be at least "
             f"{MINIMUM_OPERATOR_KEY_LENGTH} characters and not hi-bob "
             f"(unset it to hard-cut); refusing to start")
+    # Dual-accept admits unregistered devices without attestation; hard cut.
+    if app.config.get('DEVICE_SECRET_DUAL_ACCEPT'):
+        raise RuntimeError(
+            "ENV=prod requires DEVICE_SECRET_DUAL_ACCEPT to be off; refusing to start")
 
 if env == "prod":
     missing_apple_settings = [name for name in (

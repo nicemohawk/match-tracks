@@ -187,6 +187,20 @@ def test_prod_refuses_to_boot_with_a_weak_legacy_shared_key(prod_environment, le
     assert 'RuntimeError' in result.stderr and 'LEGACY_SHARED_API_KEYS' in result.stderr
 
 
+@pytest.mark.parametrize('dual_accept', ('1', 'true', 'True'))
+def test_prod_refuses_to_boot_with_dual_accept_on(prod_environment, dual_accept):
+    prod_environment['DEVICE_SECRET_DUAL_ACCEPT'] = dual_accept
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'RuntimeError' in result.stderr and 'DEVICE_SECRET_DUAL_ACCEPT' in result.stderr
+
+
+def test_prod_boots_with_dual_accept_off(prod_environment):
+    prod_environment['DEVICE_SECRET_DUAL_ACCEPT'] = '0'
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
+
+
 def test_prod_boots_with_a_long_legacy_shared_key(prod_environment):
     prod_environment['LEGACY_SHARED_API_KEYS'] = 'z' * 32
     result = _boot(prod_environment)

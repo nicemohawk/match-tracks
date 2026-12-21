@@ -70,6 +70,8 @@ key) is not supported in prod: it lets any unregistered device id in without
 attestation, and prod refuses to boot if any `LEGACY_SHARED_API_KEYS` entry is
 `hi-bob` or shorter than 32 characters.
 
+Prod refuses to boot if `DEVICE_SECRET_DUAL_ACCEPT` is on.
+
 **Never put `hi-bob` in `API_TOKENS`** — that makes it an operator key.
 
 ## 1. Required dokku config (before deploy)
