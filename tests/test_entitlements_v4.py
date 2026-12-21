@@ -199,6 +199,38 @@ def test_receipt_absorbs_the_payers_legacy_row_and_carries_its_team(client):
     assert team_features_active(code_y) and not team_features_active(code_x)
 
 
+def test_absorbing_a_legacy_row_of_another_team_audits_the_detach(client):
+    """S14-5: team X loses its legacy coverage; that must leave an audit entry."""
+    device_id, code_x = captain_of_new_team(client)
+    code_y = create_team(client, headers=headers_for(device_id))
+    Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    Entitlement(original_transaction_id='otid-1', product_id=TEAM_YEARLY, kind='team',
+                status='active', team_code=code_y, device_id=device_id,
+                app_account_token=device_id,
+                expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    assert submit_receipt(client, device_id).status_code == 200
+    assert AuditLog.objects(team_code=code_x, action='team_subscription_detached').count() == 1
+
+
+@pytest.mark.parametrize('receipt', [
+    {'expires': NOW - timedelta(days=1)},                   # expired transaction
+    {'signed': NOW - timedelta(days=1), 'stale': True},     # older than the row
+])
+def test_expired_or_stale_receipt_keeps_the_legacy_row(client, receipt):
+    """S14-5: only an applied, active receipt may delete a working legacy row."""
+    device_id, code_x = captain_of_new_team(client)
+    legacy = Entitlement(device_id=device_id, product_id=TEAM_YEARLY, team_code=code_x,
+                         expires_at=datetime.utcnow() + timedelta(days=5)).save()
+    if receipt.pop('stale', False):
+        Entitlement(original_transaction_id='otid-1', product_id=TEAM_YEARLY, kind='team',
+                    status='expired', device_id=device_id, app_account_token=device_id,
+                    last_signed_at=NOW, expires_at=NOW - timedelta(days=1)).save()
+    assert submit_receipt(client, device_id, **receipt).status_code == 200
+    assert Entitlement.objects(pk=legacy.pk).first() is not None
+    assert team_features_active(code_x)
+
+
 def test_receipt_keeps_its_own_team_when_absorbing_a_legacy_row(client):
     device_id, code_x = captain_of_new_team(client)
     code_y = create_team(client, headers=headers_for(device_id))

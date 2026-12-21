@@ -743,6 +743,10 @@ def _absorb_legacy_rows(entitlement, now):
             log_audit(legacy_row.team_code, 'team_subscription_attached',
                       detail=(f'original_transaction_id={entitlement.original_transaction_id} '
                               f'absorbed={entitlement_reference(legacy_row)}'))
+        elif legacy_row.team_code and legacy_row.team_code != entitlement.team_code:
+            log_audit(legacy_row.team_code, 'team_subscription_detached',
+                      detail=(f'original_transaction_id={entitlement_reference(legacy_row)} '
+                              f'absorbed_into={entitlement.original_transaction_id}'))
         legacy_row.delete()
 
 
@@ -773,6 +777,7 @@ def _apply_receipt(transaction, device_id, now):
             if denial:
                 return None, denial
 
+    applied = False
     if not _is_stale(entitlement, transaction['signed_at']):
         if transaction['revoked']:
             status = STATUS_REVOKED
@@ -795,7 +800,7 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.kind = kind
         entitlement.product_id = transaction['product_id']
         entitlement.updated_at = now
-        _save_if_newer(entitlement, transaction['signed_at'])
+        applied = _save_if_newer(entitlement, transaction['signed_at'])
 
     if token and not entitlement.app_account_token:
         entitlement.app_account_token = token
@@ -805,7 +810,9 @@ def _apply_receipt(transaction, device_id, now):
         # away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
-    _absorb_legacy_rows(entitlement, now)
+    if applied and is_active(entitlement, now):
+        # A stale or lapsed receipt must not delete a working legacy row (S14-5).
+        _absorb_legacy_rows(entitlement, now)
     entitlement.updated_at = now
     entitlement.save()
 
