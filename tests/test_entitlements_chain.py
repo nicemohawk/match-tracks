@@ -110,6 +110,21 @@ def test_non_app_store_chains_are_rejected(strict, tmp_path, options):
         _verify(strict, Pki(tmp_path, **options), PAYLOAD)
 
 
+@pytest.mark.parametrize('x5c', [
+    ['ZmFrZQ=='] * 4,
+    ['A' * 20_000, 'ZmFrZQ=='],
+    ['ZmFrZQ==', {'not': 'a string'}],
+], ids=['too-many-entries', 'oversized-entry', 'non-string-entry'])
+def test_bad_x5c_is_rejected_before_any_certificate_is_parsed(strict, tmp_path,
+                                                              monkeypatch, x5c):
+    pki = Pki(tmp_path)
+    pki.x5c = x5c
+    monkeypatch.setattr(x509, 'load_der_x509_certificate',
+                        lambda *args: pytest.fail('x5c entry parsed before the cap'))
+    with pytest.raises(InvalidReceipt):
+        _verify(strict, pki, PAYLOAD)
+
+
 def test_receipt_endpoint_rejects_a_chain_lacking_the_leaf_oid(client, strict, tmp_path):
     pki = Pki(tmp_path, leaf_oid=None)
     strict.config['ENTITLEMENT_APPLE_ROOT_CERTS_PATH'] = str(pki.roots_path)

@@ -73,6 +73,8 @@ DEFAULT_SANDBOX_MAX_DAYS = 7
 # Apple's marker extensions on StoreKit/App Store signing certificates.
 APPLE_STOREKIT_LEAF_OID = '1.2.840.113635.100.6.11.1'
 APPLE_STOREKIT_INTERMEDIATE_OID = '1.2.840.113635.100.6.2.1'
+# Apple's StoreKit certificates are 1-2 KB of DER (under 3 KB of base64).
+MAX_X5C_ENTRY_LENGTH = 8192
 
 
 def product_kinds():
@@ -298,11 +300,16 @@ def _verify_jws_signature(header, header_segment, payload_segment,
     if header.get('alg') != 'ES256':
         raise InvalidReceipt(f"unsupported JWS alg {header.get('alg')!r}")
 
+    # Shape first, so an unauthenticated caller cannot make us decode and parse
+    # an arbitrary number or size of certificates.
+    x5c = header.get('x5c')
+    if not (isinstance(x5c, list) and len(x5c) in (2, 3)
+            and all(isinstance(entry, str) and len(entry) <= MAX_X5C_ENTRY_LENGTH
+                    for entry in x5c)):
+        raise InvalidReceipt('x5c chain must be leaf + intermediate (+ root)')
     try:
         chain = [x509.load_der_x509_certificate(base64_module.b64decode(entry))
-                 for entry in header['x5c']]
-        if not chain:
-            raise InvalidReceipt('empty x5c chain')
+                 for entry in x5c]
     except InvalidReceipt:
         raise
     except Exception as parse_error:
