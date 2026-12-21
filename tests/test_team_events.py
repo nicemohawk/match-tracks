@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from match_tracks.models import MatchEvent, Player
+from match_tracks.models import DeviceTeamMembership, MatchEvent, Player
 from tests.helpers import grant_team_features
 
 
@@ -29,6 +29,11 @@ def _event(event_id, kind, date, note=None, source=None):
     if source is not None:
         event['source'] = source
     return event
+
+
+def _set_role(device_id, team_code, role):
+    """Give an existing member a role (annotation is coach or captain only)."""
+    DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).update(set__role=role)
 
 
 def _live_body(team_code, match_uuid='match-evt-1', sequence=1, new_events=None):
@@ -138,6 +143,7 @@ def test_annotation_sets_coach_label_separate_from_note_idempotent_and_clearable
     team = 'EVT-ANNO'
     headers = device_key('k-evt6', 'd51a6ee0-463d-541c-ad0d-bc8f61d7fe87')
     membership('d51a6ee0-463d-541c-ad0d-bc8f61d7fe87', team)
+    _set_role('d51a6ee0-463d-541c-ad0d-bc8f61d7fe87', team, 'coach')
     client.post('/devices/d51a6ee0-463d-541c-ad0d-bc8f61d7fe87/live', headers=headers, json=_live_body(
         team, new_events=[_event('e-anno', 'goalMine', _recent(1), note='player note')]))
 
@@ -167,6 +173,7 @@ def test_annotation_resolves_by_event_id_regardless_of_match_uuid(client, device
     team = 'EVT-404'
     headers = device_key('k-evt7', 'f75e4c56-e553-5475-bcd3-1564ec0e3ccb')
     membership('f75e4c56-e553-5475-bcd3-1564ec0e3ccb', team)
+    _set_role('f75e4c56-e553-5475-bcd3-1564ec0e3ccb', team, 'coach')
     client.post('/devices/f75e4c56-e553-5475-bcd3-1564ec0e3ccb/live', headers=headers,
                 json=_live_body(team, new_events=[_event('e-known', 'flag', _recent(1))]))
 
@@ -198,6 +205,7 @@ def test_annotation_requires_membership_and_team_features(client, app, device_ke
     try:
         coach = device_key('k-evt8c', '98cbe763-2d86-5c5d-a4fd-2739a00c19d1')
         membership('98cbe763-2d86-5c5d-a4fd-2739a00c19d1', team)
+        _set_role('98cbe763-2d86-5c5d-a4fd-2739a00c19d1', team, 'coach')
         assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=coach,
                            json={'label': 'x'}).status_code == 402
 
@@ -212,6 +220,7 @@ def test_session_upload_reconciles_across_unreliable_live_match_uuid(client, dev
     team = 'EVT-RECON'
     headers = device_key('k-evt9', 'b47135f7-f36f-5140-8860-5a5fb538edb3')
     membership('b47135f7-f36f-5140-8860-5a5fb538edb3', team)
+    _set_role('b47135f7-f36f-5140-8860-5a5fb538edb3', team, 'coach')
 
     # Live: provisional event under the per-launch live match id (NOT the session uuid).
     client.post('/devices/b47135f7-f36f-5140-8860-5a5fb538edb3/live', headers=headers, json=_live_body(
@@ -443,13 +452,28 @@ def test_racing_write_of_my_event_id_is_rejected(
     assert MatchEvent.objects(event_uuid='e-mine').first().coach_label == 'keep'
 
 
-def test_teammate_may_still_annotate_my_event(client, device_key, membership):
+def test_only_a_coach_or_the_captain_may_annotate_my_event(client, device_key, membership):
     team = 'EVT-OWN-ANNO'
-    _, teammate = _owner_and_teammate(client, device_key, membership, team)
+    owner, teammate = _owner_and_teammate(client, device_key, membership, team)
 
+    # A plain member may not label a teammate's event (nor their own).
+    for player in (teammate, owner):
+        response = client.post('/matches/m-owner/events/e-mine/annotation', headers=player,
+                               json={'label': 'mine now'})
+        assert response.status_code == 403
+        assert response.get_json() == {'reason': 'not_allowed'}
+    assert MatchEvent.objects(event_uuid='e-mine').first().coach_label is None
+
+    _set_role(TEAMMATE_ID, team, 'coach')
     response = client.post('/matches/m-owner/events/e-mine/annotation', headers=teammate,
                            json={'label': 'great finish'})
     assert response.status_code == 204
-    row = MatchEvent.objects(event_uuid='e-mine').first()
-    assert row.coach_label == 'great finish'
-    _assert_still_owned(team)
+    assert MatchEvent.objects(event_uuid='e-mine').first().coach_label == 'great finish'
+
+    _set_role(TEAMMATE_ID, team, 'player')
+    _set_role(OWNER_ID, team, 'captain')
+    response = client.post('/matches/m-owner/events/e-mine/annotation', headers=owner,
+                           json={'label': 'captain says'})
+    assert response.status_code == 204
+    assert MatchEvent.objects(event_uuid='e-mine').first().coach_label == 'captain says'
+    _assert_still_owned(team)  # the player's own note is untouched throughout

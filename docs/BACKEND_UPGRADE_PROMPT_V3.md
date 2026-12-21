@@ -64,6 +64,7 @@ Role matrix:
 | share the invite | ✓ | ✓ | ✓ |
 | take/drop the coach role for oneself | ✓ | ✓ | ✓ |
 | set formation, who's in | ✗ | ✓ | ✓ |
+| annotate an event (`coach_label`, §11; `403 not_allowed` otherwise) | ✗ | ✓ | ✓ |
 | rename, remove a player, give/take coach, new code, hand over | ✗ | ✗ | ✓ |
 
 If the captain leaves or deletes their data without handing over, the
@@ -121,7 +122,8 @@ team at once (name is per-device). Stored exactly as typed. Requires secret +
 - `POST /teams/{code}/members/{member_id}/restore` — captain only (clears
   `removed_at`).
 - `POST /teams/{code}/captain {"member_id"}` — captain only; the old captain
-  becomes a player. `204`.
+  becomes a player. `204`. A non-string `member_id` → `400
+  {"reason":"invalid_member_id"}`.
 - `PUT /teams/{code}/members/{member_id}/role {"role": "coach"|"player"}` —
   captain for anyone, or anyone for themselves. `captain` is refused (`400
   {"reason":"use_handover"}`): use the handover endpoint.

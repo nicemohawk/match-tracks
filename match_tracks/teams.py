@@ -54,6 +54,12 @@ def _resolve_team_or_404(code):
     return Team.objects(code=canonical).first(), canonical
 
 
+def _missing_team_denial(reason):
+    """A code naming no team gets the route's non-member 403 (`reason`), so
+    probing codes cannot tell which teams exist. Joining still answers 404."""
+    return jsonify({'reason': reason}), 403
+
+
 # --- §2 the team -----------------------------------------------------------
 
 def _members_payload(team, canonical, viewer_device_id):
@@ -95,7 +101,7 @@ def _etag_for(body):
 def get_team(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
     denial = memberships.require_member(canonical)
     if denial:
         return denial
@@ -138,7 +144,7 @@ def _valid_team_name(name):
 def put_team(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
 
     denial = memberships.require_member(canonical)
     if denial:
@@ -172,7 +178,7 @@ def put_team(code):
 def put_join_policy(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
     denial = memberships.require_member(canonical)
     if denial:
         return denial
@@ -228,7 +234,7 @@ def put_device_player(identifier):
 def remove_member(code, member_id):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_captain')
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
@@ -253,7 +259,7 @@ def remove_member(code, member_id):
 def restore_member(code, member_id):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_captain')
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
@@ -276,12 +282,14 @@ def restore_member(code, member_id):
 def hand_over_captain(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_captain')
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
 
     json_data = request.get_json(silent=True) or {}
+    if not isinstance(json_data.get('member_id'), (str, type(None))):
+        return jsonify({'reason': 'invalid_member_id'}), 400
     new_captain = memberships.membership_by_member_id(canonical, json_data.get('member_id'))
     if new_captain is None or new_captain.removed_at is not None:
         return jsonify({'reason': 'unknown_member'}), 404
@@ -303,7 +311,7 @@ def hand_over_captain(code):
 def set_member_role(code, member_id):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
     denial = memberships.require_member(canonical)
     if denial:
         return denial
@@ -342,7 +350,7 @@ def set_member_role(code, member_id):
 def rotate_code(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_captain')
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
@@ -393,7 +401,7 @@ def _if_match_conflict(existing_updated_at):
 def get_lineup(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
     denial = memberships.require_member(canonical)
     if denial:
         return denial
@@ -447,7 +455,7 @@ def _is_unit(value):
 def put_lineup(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_allowed')
     role_denial = memberships.require_coach_or_captain(canonical)
     if role_denial:
         return role_denial
@@ -481,7 +489,7 @@ def put_lineup(code):
 def get_next(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
     denial = memberships.require_member(canonical)
     if denial:
         return denial
@@ -525,7 +533,7 @@ def _clean_next_entries(raw_entries):
 def put_next(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_allowed')
     role_denial = memberships.require_coach_or_captain(canonical)
     if role_denial:
         return role_denial
@@ -580,7 +588,7 @@ def _match_player_row(match, member_id, player_name):
 def get_team_matches(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_a_member')
     denial = (memberships.require_member(canonical)
               or entitlements.require_team_features(canonical))
     if denial:
@@ -689,7 +697,7 @@ def apple_app_site_association():
 def list_join_requests(code):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_captain')
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
@@ -712,7 +720,7 @@ def list_join_requests(code):
 def decide_join_request(code, member_id):
     team, canonical = _resolve_team_or_404(code)
     if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+        return _missing_team_denial('not_captain')
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial

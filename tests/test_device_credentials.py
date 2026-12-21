@@ -456,15 +456,19 @@ def test_a_respelled_key_id_cannot_back_a_second_device(bare_client, device_key)
     assert response.get_json()['reason'] == 'attest_key_already_registered'
 
 
-def test_issue_endpoint_rejects_bad_attestation(app, pinned_app, bare_client, device_key):
+def test_issue_endpoint_rejects_bad_attestation(app, pinned_app, bare_client, device_key, caplog):
     headers = device_key('k-bad', DEVICE)
     challenge = bare_client.get('/devices/challenge', headers=headers).get_json()['challenge']
     key_id, attestation, root_pem, _ = _build_attestation(challenge, tamper_nonce=True)
     pinned_app(root_pem)
-    response = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
-                                json={'key_id': key_id, 'attestation': attestation,
-                                      'challenge': challenge})
+    with caplog.at_level('WARNING'):
+        response = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
+                                    json={'key_id': key_id, 'attestation': attestation,
+                                          'challenge': challenge})
     assert response.status_code == 403
+    # The verifier's reason is logged server-side, never returned to the client.
+    assert response.get_json() == {'reason': 'attestation_invalid'}
+    assert 'nonce_mismatch' in caplog.text
     assert DeviceSecret.objects(device_id=DEVICE).first() is None
 
 

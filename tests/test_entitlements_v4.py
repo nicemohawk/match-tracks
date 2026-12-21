@@ -380,7 +380,8 @@ def test_attach_rules_and_errors(client):
     # Missing team_code / unknown team.
     assert client.put(f'/devices/{payer}/entitlements/otid-1/team', json={},
                       headers=headers_for(payer)).status_code == 400
-    assert put_team(client, payer, 'otid-1', 'NOSUCHTEAM').status_code == 404
+    # Answered as for a team the payer does not captain (no existence oracle).
+    assert put_team(client, payer, 'otid-1', 'NOSUCHTEAM').status_code == 403
 
     # Happy path, idempotent.
     assert put_team(client, payer, 'otid-1', team_a).status_code == 200
@@ -476,8 +477,11 @@ def _seed_match(code, device_id):
 
 
 def test_every_member_of_attached_team_passes_gates_and_other_teams_get_402(client):
+    from match_tracks.models import DeviceTeamMembership
     captain, code = captain_of_new_team(client)
     teammate = join(client, new_uuid(), code)
+    # A coach, so the annotation write (coach or captain only) reaches the paywall.
+    DeviceTeamMembership.objects(device_id=teammate, team_code=code).update(set__role='coach')
     other_captain, other_code = captain_of_new_team(client)
     match_uuid, event_id = _seed_match(code, captain)
     other_match, other_event = _seed_match(other_code, other_captain)
@@ -548,6 +552,7 @@ def test_live_post_without_team_in_body_is_unchanged(client):
     response = client.post(f'/devices/{device_id}/live', headers=headers_for(device_id),
                            json={'match_uuid': new_uuid(), 'sequence': 1})
     assert response.status_code == 403  # as before: no team, no membership
+    assert response.get_json() == {'reason': 'not_a_member'}
 
 
 # --- App Store Server Notifications V2 ---------------------------------------------------

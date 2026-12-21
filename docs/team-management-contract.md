@@ -41,8 +41,9 @@ for an admin without `X-Device-ID`).
   still pass.
 
 ### `GET /teams/<code>` (new match_tracks/team_admin.py) — auth + membership
-404 `{'reason': 'unknown_team'}` if absent; `require_member(code)` (admin bypass)
-else 403. Returns:
+`require_member(code)` (admin bypass) else 403; an absent team gets the same 403
+`{'reason': 'not_a_member'}` (superseded, was 404 `unknown_team`: see "No
+team-existence oracle" in docs/BACKEND_DEVICE_REGISTRATION.md). Returns:
 ```
 {"team": {"code","name","requires_consent","archived","created_at" (…Z),
           "member_count","is_owner"}}
@@ -52,19 +53,22 @@ else 403. Returns:
 raw `owner_device_id` (privacy) — only `is_owner`.
 
 ### `PATCH /teams/<code>` (team_admin.py) — auth + ownership
-Body `{name?, requires_consent?, archived?}`. 404 if absent; `owner_denial` else 403.
+Body `{name?, requires_consent?, archived?}`. `owner_denial` else 403; an absent team
+gets the same 403 `not_team_owner`.
 Apply provided fields; `archived` True→stamp `archived_at`, False→clear it. Return
-**200** `{'team': <same shape as GET>}`. (Since superseded: owner powers need current
+**200** `{'team': <same shape as GET>}`. A non-string `name` (list, object, number)
+→ 400 `{"reason":"invalid_name"}`. (Since superseded: owner powers need current
 membership, and `requires_consent` only goes false→true, by the captain; see
 docs/BACKEND_DEVICE_REGISTRATION.md.)
 
 ### `DELETE /teams/<code>` (team_admin.py) — auth + ownership → ARCHIVE
-404 if absent; `owner_denial` else 403. Sets `archived=True`, `archived_at=now`
+`owner_denial` else 403 (absent team: the same 403). Sets `archived=True`, `archived_at=now`
 (idempotent — already archived still 200). Keeps matches/memberships/stats. Return
 **200** `{'code': code, 'archived': true}`.
 
 ### `POST /teams/<code>/claim` (team_admin.py) — auth + membership
-404 if absent; `require_member` else 403.
+`require_member` else 403; an absent team gets the same 403 `not_a_member`
+(superseded, was 404).
 - owner None → set owner = `effective_device_id()`; **200** `{'claimed': true, 'is_owner': true}`.
   (If the caller has no resolvable device id — admin without `X-Device-ID` — 400 `{'reason':'device_required'}`.)
 - owner == caller → idempotent **200** `{'claimed': false, 'is_owner': true}`.
@@ -101,7 +105,7 @@ following the existing V2 blueprint pattern.
    claiming → 403 `already_owned`.
 6. POST /teams for a team owned by another device → 409; by the owner → 200 (updates name).
 7. Admin manages any team (PATCH/DELETE) regardless of owner.
-8. GET /teams/<code>: 404 unknown, 403 non-member, 200 member with correct
+8. GET /teams/<code>: 403 unknown and non-member alike, 200 member with correct
    `member_count` (2 devices: one membership + one legacy default).
 9. Auto-create intact: a session tagging a brand-new team still 200 and creates an
    unowned, unarchived team.

@@ -134,6 +134,8 @@ def post_comment(match_uuid):
     comment_id = json_data.get('id')
     if not comment_id:
         return jsonify({'reason': 'id_required'}), 400
+    if not isinstance(comment_id, str):
+        return jsonify({'reason': 'invalid_id'}), 400
 
     existing = MatchComment.objects(uuid=comment_id).first()
     if existing is not None:

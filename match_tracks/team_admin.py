@@ -58,8 +58,8 @@ def _team_detail_json(team):
 @rate_limited('write')
 def patch_team(code):
     team = Team.objects(code=canonical_team_code(code) or code).first()
-    if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+    if team is None:  # answered as for a non-owner: no team-existence oracle
+        return jsonify({'reason': 'not_team_owner'}), 403
     denial = owner_denial(team)
     if denial:
         return denial
@@ -68,6 +68,8 @@ def patch_team(code):
     limit_denial = payload_limits.check_strings(json_data, ('name',))
     if limit_denial:
         return limit_denial
+    if not isinstance(json_data.get('name'), (str, type(None))):
+        return jsonify({'reason': 'invalid_name'}), 400
     if 'name' in json_data and team.name_locked_by_operator:
         return jsonify({'reason': 'name_locked_by_operator'}), 403
     if ('archived' in json_data and not bool(json_data.get('archived'))
@@ -159,8 +161,8 @@ def operator_patch_team(code):
 @rate_limited('write')
 def delete_team(code):
     team = Team.objects(code=canonical_team_code(code) or code).first()
-    if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+    if team is None:  # answered as for a non-owner: no team-existence oracle
+        return jsonify({'reason': 'not_team_owner'}), 403
     denial = owner_denial(team)
     if denial:
         return denial
@@ -179,8 +181,8 @@ def delete_team(code):
 @rate_limited('write')
 def claim_team(code):
     team = Team.objects(code=canonical_team_code(code) or code).first()
-    if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+    if team is None:  # answered as for a non-member: no team-existence oracle
+        return jsonify({'reason': 'not_a_member'}), 403
     denial = require_member(team.code)
     if denial:
         return denial

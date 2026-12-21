@@ -306,3 +306,32 @@ def test_field_uuid_that_is_not_a_uuid_is_rejected(client, admin_headers):
         {'uuid': '/tmp/victim', 'reason': 'invalid_uuid'}]
     assert [added['uuid'] for added in body['added_fields']] == [uppercase_uuid.lower()]
     assert CommunityField.objects(uuid='../../static/logo').count() == 0
+
+
+def test_registration_ignores_nested_sessions_and_fields(client):
+    """POST /devices/ never writes the retired embedded lists: sessions and
+    fields belong on the upload routes, and the response names what it ignored."""
+    from match_tracks.models import Device
+    device_uuid = new_uuid()
+    session = make_session_payload(new_uuid(), '2026-07-14T01:00:00Z',
+                                   make_match_track(BASE_LATITUDE, BASE_LONGITUDE, num_points=10))
+    field = make_field_payload(new_uuid(), '2026-07-14T02:00:00Z',
+                               make_field_outline(BASE_LATITUDE, BASE_LONGITUDE))
+    response = client.post('/devices/', headers={'X-Device-ID': device_uuid},
+                           json={'vendor_identifier': device_uuid, 'name': 'Nested',
+                                 'sessions': [session], 'fields': [field]})
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['ignored_keys'] == ['sessions', 'fields']
+    assert 'sessions' not in body['device'] and 'fields' not in body['device']
+    stored = Device.objects(vendor_identifier=device_uuid).first()
+    assert stored.name == 'Nested'
+    assert list(stored.sessions) == [] and list(stored.fields) == []
+
+
+def test_registration_without_nested_lists_has_no_ignored_keys(client):
+    device_uuid = new_uuid()
+    response = client.post('/devices/', headers={'X-Device-ID': device_uuid},
+                           json={'vendor_identifier': device_uuid, 'name': 'Plain'})
+    assert response.status_code == 200
+    assert 'ignored_keys' not in response.get_json()

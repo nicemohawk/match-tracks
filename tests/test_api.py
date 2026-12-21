@@ -278,8 +278,10 @@ def test_team_stats_endpoint_scopes_access_by_team_membership(client, admin_head
     admin_response = client.get('/teams/red/stats', headers=admin_headers)
     assert admin_response.status_code == 401  # admin keys do not authenticate app routes
 
+    # A missing team looks like a team the caller is not in (no existence oracle).
     unknown_team_response = client.get('/teams/does-not-exist/stats', headers=red_headers)
-    assert unknown_team_response.status_code == 404
+    assert unknown_team_response.status_code == 403
+    assert unknown_team_response.get_json() == {'reason': 'not_a_member'}
 
 
 # (8) Matches list pagination.
@@ -583,7 +585,8 @@ def test_fields_nearby_filters_by_radius_min_confidence_and_sorts_by_distance(cl
 
 
 # (16) A device that has never uploaded anything can still see fields
-# trained by other devices ("community" visibility).
+# trained by other devices ("community" visibility) once a second device has
+# confirmed them: a single trainer's raw outline could be a private place.
 def test_new_devices_can_see_fields_trained_by_other_devices(client, admin_headers, device_key):
     trainer_device_uuid = register_device(client, admin_headers, name='Trainer Device')
     trainer_device_headers = device_key('device-key-trainer', trainer_device_uuid)
@@ -600,9 +603,54 @@ def test_new_devices_can_see_fields_trained_by_other_devices(client, admin_heade
     fresh_device_uuid = register_device(client, admin_headers, name='Fresh Observer Device')
     fresh_device_headers = device_key('device-key-fresh-observer', fresh_device_uuid)
 
-    nearby_response = client.get(
-        f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000', headers=fresh_device_headers)
-    assert nearby_response.status_code == 200
-    fields = nearby_response.get_json()['fields']
+    def nearby_for(headers):
+        response = client.get(
+            f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000', headers=headers)
+        assert response.status_code == 200
+        return response.get_json()['fields']
+
+    # One trainer only: the trainer sees it, nobody else does.
+    assert len(nearby_for(trainer_device_headers)) == 1
+    assert nearby_for(fresh_device_headers) == []
+
+    # A second device trains the same pitch: now it is shared, outline included.
+    second_device_uuid = register_device(client, admin_headers, name='Second Trainer')
+    second_device_headers = device_key('device-key-second-trainer', second_device_uuid)
+    assert client.post(
+        f'/devices/{second_device_uuid}/fields/',
+        json={'fields': [make_field_payload(new_uuid(), '2026-07-13T08:00:00Z',
+                                            make_field_outline(latitude, longitude))]},
+        headers=second_device_headers).status_code == 200
+    fields = nearby_for(fresh_device_headers)
     assert len(fields) == 1
-    assert fields[0]['observation_count'] == 1
+    assert fields[0]['observation_count'] == 2
+    assert fields[0]['outline']
+
+
+def test_seeded_fields_are_shown_to_every_device(client, admin_headers, device_key):
+    from match_tracks.models import CommunityField
+    latitude, longitude = _venue(16)
+    CommunityField(uuid=new_uuid(), rect_center_lat=latitude, rect_center_lon=longitude,
+                   rect_length_m=100.0, rect_width_m=64.0, rect_heading_deg=0.0,
+                   source='seeded', observation_count=0, confidence=0.2, seeded=True,
+                   seeded_origin=True, contributing_device_ids=[]).save()
+    viewer_uuid = register_device(client, admin_headers, name='Viewer')
+    viewer_headers = device_key('device-key-viewer', viewer_uuid)
+
+    def nearby_count():
+        response = client.get(f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000',
+                              headers=viewer_headers)
+        return len(response.get_json()['fields'])
+
+    assert nearby_count() == 1
+
+    # One device confirms the public pitch (S29-1): it stays public to strangers.
+    trainer_uuid = register_device(client, admin_headers, name='Trainer')
+    assert client.post(
+        f'/devices/{trainer_uuid}/fields/',
+        json={'fields': [make_field_payload(new_uuid(), '2026-07-13T09:00:00Z',
+                                            make_field_outline(latitude, longitude))]},
+        headers=device_key('device-key-seed-trainer', trainer_uuid)).status_code == 200
+    confirmed = CommunityField.objects(merged_into=None).get()
+    assert confirmed.seeded is False and confirmed.contributing_device_ids == [trainer_uuid]
+    assert nearby_count() == 1

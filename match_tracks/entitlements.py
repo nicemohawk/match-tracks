@@ -962,9 +962,7 @@ def attach_team_subscription(identifier, original_transaction_id):
     if not presented_code or not isinstance(presented_code, str):
         return jsonify({'reason': 'team_code_required'}), 400
     team = Team.objects(code=canonical_team_code(presented_code)).first()
-    if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
-    if not _caller_manages(team):
+    if team is None or not _caller_manages(team):  # no team-existence oracle
         return jsonify({'reason': 'not_team_captain'}), 403
 
     now = datetime.utcnow()

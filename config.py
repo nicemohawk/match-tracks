@@ -80,6 +80,8 @@ class Config(object):
     MAX_MATCHES_PER_DEVICE = int(os.environ.get('MAX_MATCHES_PER_DEVICE', 20000))
     # Default and maximum page size of the legacy GET /devices/<id>/sessions/ and /fields/.
     LEGACY_LIST_PAGE_SIZE = int(os.environ.get('LEGACY_LIST_PAGE_SIZE', 200))
+    # Largest radius_m a POST /fields/seed-request may ask for (meters); more is a 400.
+    SEED_REQUEST_MAX_RADIUS_M = int(os.environ.get('SEED_REQUEST_MAX_RADIUS_M', 5000))
     # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
 

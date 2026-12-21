@@ -197,6 +197,14 @@ def create_device():
     except ValidationError as err:
         return jsonify(err.messages), 422
 
+    # The embedded Device.sessions/fields lists are retired (16 MB document
+    # cap): nested lists are never stored here. Uploads go to
+    # /devices/<id>/sessions/ and /fields/; the response names what it ignored.
+    ignored_keys = [key for key in ('sessions', 'fields') if json_data.get(key)]
+    created_device.sessions = []
+    created_device.fields = []
+    extra = {'ignored_keys': ignored_keys} if ignored_keys else {}
+
     # Normalize the client-generated id to lowercase (see _normalized_device_id).
     if created_device.vendor_identifier:
         created_device.vendor_identifier = created_device.vendor_identifier.lower()
@@ -211,11 +219,11 @@ def create_device():
         if created_device.name is not None:
             existing.name = created_device.name
             existing.save()
-        return jsonify({'device': device_schema.dump(existing)})
+        return jsonify({'device': device_schema.dump(existing), **extra})
 
     created_device.save()
 
-    return jsonify({'device': device_schema.dump(created_device)})
+    return jsonify({'device': device_schema.dump(created_device), **extra})
 
 
 # READ single device
@@ -751,8 +759,8 @@ def get_team_stats(code):
 
     canonical = memberships.canonical_team_code(code) or code
     team = Team.objects(code=canonical).first()
-    if team is None:
-        abort(404)
+    if team is None:  # answered as for a non-member: no team-existence oracle
+        return jsonify({'reason': 'not_a_member'}), 403
 
     # V3 §3: a removed member gets {"reason":"removed"}; non-members not_a_member.
     member_denial = memberships.require_member(canonical)
@@ -836,6 +844,20 @@ def get_team_stats(code):
     })
 
 
+def _field_shareable_with(field, device_id):
+    """True when `field` may be listed to `device_id` by /fields/nearby.
+
+    A field's outline is the raw perimeter one device walked, so a field only
+    one device has observed could be a private place (a back garden). Such a
+    field is shown to its own contributor only; everyone else sees it once a
+    second device has observed it, or when it came from public imagery
+    (``seeded_origin`` stays set once a device confirms it; ``seeded`` does not).
+    """
+    contributors = set(field.contributing_device_ids or [])
+    return bool(field.seeded or field.seeded_origin
+                or len(contributors) > 1 or device_id in contributors)
+
+
 # NEARBY community fields
 @app.route('/fields/nearby', methods=['GET'])
 @device_auth_required
@@ -868,9 +890,12 @@ def get_nearby_fields():
         rect_center_lon__lte=longitude + longitude_delta,
     )
 
+    caller_device_id = effective_device_id()
     nearby = []
     for field in candidates:
         if field.rect_center_lat is None or field.rect_center_lon is None:
+            continue
+        if not _field_shareable_with(field, caller_device_id):
             continue
         if sport_filter_given and not sports_match(field.sport_id, sport_filter):
             continue

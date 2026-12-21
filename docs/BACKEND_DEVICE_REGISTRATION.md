@@ -26,7 +26,9 @@ else `400 invalid_device_id`.
    `201 {secret}`. Store the secret in the Keychain; it is returned once.
 5. Send `X-Device-ID` + `X-Device-Secret` on every later request.
 
-Errors: `400 attestation_required`, `403 attestation_invalid` (+`detail`),
+Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
+`{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
+only, so there is no `detail` key any more),
 `409 challenge_invalid_or_used` (expired/replayed/other device),
 `409 secret_already_issued`, `503 attestation_unconfigured` (server missing
 `ATTEST_APP_ID`). Development-signed (Xcode) builds attest in Apple's sandbox
@@ -41,6 +43,18 @@ per IP and per device id.
 | 403 | `device_secret_invalid` | Wrong secret |
 | 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
+
+A list, object or number where a route expects a string is refused with 400:
+`invalid_team_code` (`POST /devices/<id>/live` `team_code`; a live POST with no
+`team_code` at all is `403 not_a_member`, as it always was), `invalid_id`
+(`POST /matches/<uuid>/comments` `id`), `invalid_member_id`
+(`POST /teams/<code>/captain`), `invalid_name` (`PATCH /teams/<code>`).
+
+`POST /fields/seed-request` `radius_m` must be a positive number (a numeric
+string is still accepted) no larger than the server cap (5000 m by default):
+otherwise `400 {"reason": "invalid_radius"}`, or
+`400 {"reason": "radius_too_large", "max_radius_m": 5000}`. Omitted or `0` still
+means the 1500 m default.
 
 ## Rotation and revocation
 - `POST /devices/<id>/secret/rotate` with the current, valid secret →
@@ -165,6 +179,17 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   decline cooldown (`429`) applies on open teams too.
 - `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get
   `403 not_a_member` on every team read.
+- **No team-existence oracle.** A code that names no team now gets exactly what a
+  non-member of an existing team gets, instead of `404 unknown_team`:
+  `403 not_a_member` on member routes (`GET`/`PUT /teams/<code>`, join-policy,
+  member role, `GET` lineup/next, `GET /teams/<code>/matches`, `/stats`,
+  `POST /teams/<code>/claim`; events,
+  live and formation already did this), `403 not_captain` on captain routes
+  (remove/restore member, captain handover, new code, requests list/decision),
+  `403 not_allowed` on `PUT` lineup/next, `403 not_team_owner` on
+  `PATCH`/`DELETE /teams/<code>`, and `403 not_team_captain` on
+  `PUT /devices/<id>/entitlements/<otid>/team`. Joining is unchanged: an unknown
+  code still gets `404 team_not_found` from `POST /devices/<id>/teams`.
 - **One code pair everywhere.** Every team row and join response carries
   `team_code` (canonical, immutable id; use it as the key) and `join_code` (the
   code currently advertised for sharing; omitted on `declined`/`expired` rows). `team_code` resolves for members on
@@ -219,12 +244,30 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `rejected_events` (always present, usually `[]`), and on the live POST as
   `200 {"rejected_events": [...]}` instead of `204`. The rest are stored as
   before. Annotations and operator moderation still act on any team event.
+- **Only a coach or the captain may annotate.**
+  `POST /matches/<uuid>/events/<id>/annotation` now answers
+  `403 {"reason": "not_allowed"}` to a plain member (after the membership check,
+  before the Team-subscription `402`). Previously any member could set
+  `coach_label` on any team event. The route only sets `coach_label`; the
+  player's own `note` still comes only from their upload or live post.
 - Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
   An outline no rectangle can be fitted to is not stored and is listed in
   `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`. A field whose `uuid`
   is not a canonical UUID (any case) is not stored either and is listed as
   `{uuid, reason: "invalid_uuid"}`; a field sent without a `uuid` still gets a
   server-minted one.
+- **`GET /fields/nearby` hides single-contributor fields from other devices.**
+  A field's `outline` is the raw `[[lat, lon], ...]` perimeter one device walked
+  (or traced), at GPS precision, and `rectangle`/`created_at` say where and when
+  it was first trained, so a field only one device has observed could expose a
+  private place (a back garden) and the person who trains there. A field is now
+  listed to a device only when it came from satellite imagery (it stays public
+  after a device confirms it), when at
+  least two distinct devices have observed it (trained outline or match track),
+  or when the caller is one of its contributors. Previously every device saw
+  every field. The response shape is unchanged; such fields are simply absent
+  until a second device plays or trains there. A contributor who erases their
+  data (`DELETE /devices/<id>`) stops counting, so a field can drop back out.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.
 - Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's
@@ -271,6 +314,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
   embedded entries plus the device's matches/fields in the same
   `{uuid, track, recorded_at}` shape.
+- `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
+  either: they are ignored, and the response gains an additive
+  `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped
+  (absent when nothing was dropped). Upload them to
+  `POST /devices/<id>/sessions/` and `/fields/` instead.
 - **The legacy GETs are paginated.** `GET /devices/<id>/sessions/` and `/fields/`
   return at most 200 matches/fields per call, plus an additive `next_cursor` key:
   `{"sessions": [...], "next_cursor": "<opaque>" | null}` (`"fields"` for fields).

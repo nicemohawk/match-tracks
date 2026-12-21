@@ -11,6 +11,7 @@ for pitch-shaped connected components in it, and inserts new canonical
 them (see ``docs/backend-v2-architecture.md`` §8).
 """
 
+import math
 import os
 from collections import deque
 from datetime import datetime, timedelta
@@ -28,6 +29,7 @@ from match_tracks.rate_limit import rate_limited
 seeding_blueprint = Blueprint('seeding', __name__)
 
 SEED_REQUEST_DEFAULT_RADIUS_M = 1500.0
+SEED_REQUEST_DEFAULT_MAX_RADIUS_M = 5000
 SEED_REQUEST_MINIMUM_INTERVAL = timedelta(hours=24)
 IMAGERY_CACHE_MAX_AGE_SECONDS = 2592000  # 30 days
 
@@ -48,7 +50,17 @@ def create_seed_request():
     except (KeyError, TypeError, ValueError):
         return jsonify({'reason': 'lat_lon_required'}), 400
 
-    radius_m = float(json_data.get('radius_m') or SEED_REQUEST_DEFAULT_RADIUS_M)
+    try:
+        radius_m = float(json_data.get('radius_m') or SEED_REQUEST_DEFAULT_RADIUS_M)
+    except (TypeError, ValueError):
+        return jsonify({'reason': 'invalid_radius'}), 400
+    if not math.isfinite(radius_m) or radius_m <= 0:
+        return jsonify({'reason': 'invalid_radius'}), 400
+    # The radius sizes the imagery scan the job pays for, so it is capped.
+    max_radius_m = current_app.config.get('SEED_REQUEST_MAX_RADIUS_M',
+                                          SEED_REQUEST_DEFAULT_MAX_RADIUS_M)
+    if radius_m > max_radius_m:
+        return jsonify({'reason': 'radius_too_large', 'max_radius_m': max_radius_m}), 400
 
     identity = _requester_identity()
 

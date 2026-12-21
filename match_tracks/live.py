@@ -60,15 +60,19 @@ def post_live_status(device_id):
     device's entire row (204). A new match_uuid is always accepted regardless
     of the previously stored sequence.
 
-    Live is a Team feature: once the caller is a member of the body's team,
-    that team needs an active Team subscription (402 otherwise). A body with no
-    team is accepted as before.
+    The caller must be a member of the body's ``team_code`` (403 otherwise).
+    A body with no ``team_code`` names no team the caller belongs to, so it is
+    refused ``403 not_a_member``: a team-less snapshot has no reader. Live is a
+    Team feature: once the caller is a member, that team needs an active Team
+    subscription (402 otherwise).
     """
     denial = memberships.actor_denial(device_id)
     if denial:
         return denial
 
     json_data = request.get_json(silent=True) or {}
+    if not isinstance(json_data.get('team_code'), (str, type(None))):
+        return jsonify({'reason': 'invalid_team_code'}), 400
     team_code = memberships.canonical_team_code(json_data.get('team_code')) \
         or json_data.get('team_code')
 

@@ -164,13 +164,13 @@ def test_admin_key_cannot_manage_a_team(client, bare_client, admin_headers, devi
     assert team.name == 'Owned' and team.archived is False
 
 
-# 8. GET: 404 unknown, 403 non-member, 200 member returns the members list
-#    (V3 §2 is device_teams-based; legacy default-team players appear once the
-#    migration backfills device_teams rows for them).
+# 8. GET: 403 unknown (as for a non-member: no existence oracle), 403 non-member,
+#    200 member returns the members list (V3 §2 is device_teams-based; legacy
+#    default-team players appear once the migration backfills device_teams rows).
 def test_get_visibility_and_members(client, device_headers, device_key):
     unknown = client.get('/teams/tadmin-nonexistent', headers=device_headers)
-    assert unknown.status_code == 404
-    assert unknown.get_json() == {'reason': 'unknown_team'}
+    assert unknown.status_code == 403
+    assert unknown.get_json() == {'reason': 'not_a_member'}
 
     code = 'tadmin-count'
     Team(code=code, name='Counted', owner_device_id='tadmin-count-owner').save()

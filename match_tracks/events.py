@@ -260,7 +260,8 @@ def get_team_events(code):
 def annotate_event(match_uuid, event_id):
     """Set an event's ``coach_label`` (separate from the player's note).
     Idempotent overwrite; an empty/absent label clears it. Requires team
-    membership AND the team's active Team subscription (a coach write)."""
+    membership, the coach or captain role (403 ``not_allowed`` otherwise) AND
+    the team's active Team subscription."""
     # Resolve by event id alone. The path match_uuid may be the client's
     # unreliable per-launch live id (never the session uuid), so a coach_label
     # written against it must still land — and survive reconciliation, which
@@ -273,6 +274,11 @@ def annotate_event(match_uuid, event_id):
     member_denial = memberships.require_member(row.team_code)
     if member_denial:
         return member_denial
+    # The label is the coach's: only a coach or the captain sets it. The
+    # player's own ``note`` comes from their upload and is never touched here.
+    role_denial = memberships.require_coach_or_captain(row.team_code)
+    if role_denial:
+        return role_denial
 
     features_denial = entitlements.require_team_features(row.team_code)
     if features_denial:
