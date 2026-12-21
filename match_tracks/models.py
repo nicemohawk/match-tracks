@@ -415,10 +415,10 @@ class JoinRequest(db.Document):
     meta = {'collection': 'join_requests',
             'indexes': ['team_code',
                         {'fields': ['device_id', 'team_code'], 'unique': True},
-                        {'fields': ['member_id'], 'unique': True},
-                        # Requests expire after 14 days (reads also filter lazily).
+                        # Requests are live for 14 days (reads filter lazily); the
+                        # row lingers to 30 days so the app can show 'expired'.
                         {'fields': ['requested_at'],
-                         'expireAfterSeconds': 60 * 60 * 24 * 14}]}
+                         'expireAfterSeconds': 60 * 60 * 24 * 30}]}
     member_id = db.StringField(primary_key=True)
     team_code = db.StringField(required=True)
     device_id = db.StringField(required=True)

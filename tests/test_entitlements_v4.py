@@ -427,6 +427,9 @@ def test_every_member_of_attached_team_passes_gates_and_other_teams_get_402(clie
 
     # Before any subscription everything team-scoped is paywalled.
     for name, response in _gated_requests(client, teammate, code, match_uuid, event_id).items():
+        if name == 'events':  # free for members; note/coach_label are gated instead
+            assert response.status_code == 200
+            continue
         assert response.status_code == 402, name
         assert response.get_json() == {'reason': 'team_subscription_required', 'paywall': 'team'}, name
 
@@ -441,7 +444,7 @@ def test_every_member_of_attached_team_passes_gates_and_other_teams_get_402(clie
     # The other team is unaffected.
     for name, response in _gated_requests(client, other_captain, other_code,
                                           other_match, other_event).items():
-        assert response.status_code == 402, name
+        assert response.status_code == (200 if name == 'events' else 402), name
 
 
 def test_gate_order_non_member_gets_403_not_402(client):
@@ -765,7 +768,8 @@ def test_device_deletion_removes_plus_and_detaches_team_subscription(client):
     assert Entitlement.objects(device_id=captain).count() == 0
     assert entitlement_for() is None and entitlement_for('plus-1') is None
     assert not team_features_active(code)
-    assert client.get(f'/teams/{code}/events', headers=headers_for(teammate)).status_code == 402
+    assert client.get(f'/teams/{code}/events', headers=headers_for(teammate)).status_code == 200
+    assert client.get(f'/teams/{code}/live', headers=headers_for(teammate)).status_code == 402
     assert AuditLog.objects(action='team_subscription_detached', team_code=code).count() == 1
 
 

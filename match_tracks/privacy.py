@@ -12,7 +12,7 @@ from match_tracks import field_service, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import (active_membership, actor_denial, advertised_code,
                                        effective_join_policy,
-                                       generate_unique_team_code, log_audit)
+                                       generate_unique_team_code, log_audit, team_code_pair)
 from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
                                  DeviceSchema, DeviceSecret, DeviceTeamMembership,
                                  Entitlement, IdempotencyRecord, JoinDecline,
@@ -163,6 +163,7 @@ def _replay_idempotent_team(record):
 def _team_json(team):
     return {
         'code': team.code,
+        **team_code_pair(team),
         'name': team.name,
         'requires_consent': bool(team.requires_consent),
         'join_policy': effective_join_policy(team),

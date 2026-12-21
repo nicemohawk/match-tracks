@@ -116,7 +116,7 @@ def test_second_joiner_is_pending_with_202(client):
     code, _, _ = _approval_team(client)
     device_id, _, response = _request_join(client, code)
     assert response.status_code == 202
-    assert response.get_json() == {'pending': True, 'team_code': code}
+    assert response.get_json() == {'pending': True, 'team_code': code, 'join_code': code}
     assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
     assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
 
@@ -227,7 +227,7 @@ def test_request_older_than_14_days_is_ignored_and_replaceable(client):
     assert _decide(client, code, old_member_id, captain, True).status_code == 404
     assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
     devices_teams = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
-    assert devices_teams == []
+    assert [entry['status'] for entry in devices_teams] == ['expired']
 
     assert _join(client, device_id, headers, code).status_code == 202
     new_member_id = _pending_member_id(device_id, code)
@@ -264,7 +264,8 @@ def test_captain_switches_policy_with_audit_and_does_not_admit_pending(client):
     response = client.put(f'/teams/{code}/join-policy', json={'join_policy': 'open'},
                           headers=captain)
     assert response.status_code == 200
-    assert response.get_json() == {'code': code, 'join_policy': 'open'}
+    assert response.get_json() == {'code': code, 'team_code': code, 'join_code': code,
+                                   'join_policy': 'open'}
     assert 'join_policy_changed' in _audit_actions(code)
     assert DeviceTeamMembership.objects(device_id=device_id, team_code=code).first() is None
     assert JoinRequest.objects(device_id=device_id, team_code=code).count() == 1
@@ -337,13 +338,13 @@ def test_device_teams_list_shows_pending_and_active(client):
     device_id, headers, _ = _request_join(client, code)
 
     pending_entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
-    assert set(pending_entry) == {'team_code', 'status', 'requested_at'}
+    assert set(pending_entry) == {'team_code', 'join_code', 'status', 'requested_at'}
     assert pending_entry['status'] == 'pending'
     assert pending_entry['team_code'] == code
 
     active_entry, = client.get(f'/devices/{captain_id}/teams', headers=captain).get_json()['teams']
     assert active_entry['status'] == 'active'
-    assert {'team_code', 'team_name', 'archived', 'joined_at'} <= set(active_entry)
+    assert {'team_code', 'join_code', 'team_name', 'archived', 'joined_at'} <= set(active_entry)
 
     _decide(client, code, _pending_member_id(device_id, code), captain, True)
     entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
@@ -358,7 +359,8 @@ def test_device_teams_list_advertises_current_code_for_pending(client):
     new_code = Team.objects(code=code).first().current_code
     _join(client, device_id, headers, new_code)
     entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
-    assert entry['team_code'] == new_code
+    assert entry['team_code'] == code
+    assert entry['join_code'] == new_code
 
 
 # --- cascade ---------------------------------------------------------------
@@ -382,3 +384,77 @@ def test_export_includes_own_pending_requests(client):
     assert [row['team_code'] for row in body['join_requests']] == [code]
     assert body['join_declines'] == []
     assert 'device_id' not in body['join_requests'][0]
+
+
+# --- one code pair everywhere, declined / expired statuses -----------------
+
+def test_every_row_and_join_response_carries_canonical_and_advertised_code(client):
+    code, captain_id, captain = _approval_team(client)
+    client.post(f'/teams/{code}/code', headers=captain)
+    new_code = Team.objects(code=code).first().current_code
+
+    device_id, headers, response = _request_join(client, new_code)
+    assert response.get_json() == {'pending': True, 'team_code': code, 'join_code': new_code}
+    pending_entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert (pending_entry['team_code'], pending_entry['join_code']) == (code, new_code)
+
+    _decide(client, code, _pending_member_id(device_id, code), captain, True)
+    active_entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert (active_entry['team_code'], active_entry['join_code']) == (code, new_code)
+    again = _join(client, device_id, headers, new_code).get_json()
+    assert again == {'joined': False, 'team_code': code, 'join_code': new_code}
+
+    open_id, open_headers = _headers()
+    open_code = create_team(client, open_headers, join_policy='open')
+    joiner_id, joiner_headers, joined = _request_join(client, open_code)
+    assert joined.get_json() == {'joined': True, 'team_code': open_code, 'join_code': open_code}
+
+    team_view = client.get(f'/teams/{code}', headers=captain).get_json()
+    assert (team_view['team_code'], team_view['join_code'], team_view['code']) == (code, new_code, new_code)
+    rotated = client.post(f'/teams/{code}/code', headers=captain).get_json()
+    assert rotated['team_code'] == code and rotated['join_code'] == rotated['code']
+
+
+def test_created_team_returns_both_codes(client):
+    _, headers = _headers()
+    team = client.post('/teams', json={'name': 'Pair'}, headers=headers).get_json()['team']
+    assert team['team_code'] == team['join_code'] == team['code']
+
+
+def test_declined_request_lists_declined_with_retry_after_until_cooldown_ends(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    _decide(client, code, _pending_member_id(device_id, code), captain, False)
+
+    entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert entry['status'] == 'declined'
+    assert entry['team_code'] == code and entry['join_code'] == code
+    assert 0 < entry['retry_after'] <= 7 * 24 * 3600
+    assert 'requested_at' not in entry
+
+    JoinDecline.objects(device_id=device_id, team_code=code).update(
+        set__declined_at=datetime.utcnow() - timedelta(days=7, seconds=1))
+    assert client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams'] == []
+
+
+def test_expired_request_is_listed_expired_not_live_and_rerequest_makes_it_pending(client):
+    code, _, captain = _approval_team(client)
+    device_id, headers, _ = _request_join(client, code)
+    member_id = _pending_member_id(device_id, code)
+    JoinRequest.objects(member_id=member_id).update(
+        set__requested_at=datetime.utcnow() - timedelta(days=20))
+
+    entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert entry['status'] == 'expired'
+    assert client.get(f'/teams/{code}/requests', headers=captain).get_json()['requests'] == []
+    assert _decide(client, code, member_id, captain, True).status_code == 404
+
+    assert _join(client, device_id, headers, code).status_code == 202
+    entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
+    assert entry['status'] == 'pending'
+
+
+def test_join_request_row_survives_until_thirty_days():
+    ttl_seconds = [index['expireAfterSeconds'] for index in JoinRequest._meta['indexes']
+                   if isinstance(index, dict) and 'expireAfterSeconds' in index]
+    assert ttl_seconds == [30 * 24 * 3600]

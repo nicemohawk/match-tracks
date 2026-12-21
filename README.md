@@ -35,7 +35,7 @@ notes, content reporting and blocking, and Plus/Team subscriptions.
   `seeding.py`
 - `config.py` — all settings, most of them overridable from the environment
 - `scripts/` — `dev-server.sh`, one-off migrations (`migrate_*.py`), seed jobs
-- `tests/` — pytest suite against mongomock (no mongod needed)
+- `tests/` — pytest suite against mongomock (no mongod needed); `tests/integration/` runs against a real MongoDB
 
 ## Auth in one paragraph
 
@@ -74,8 +74,25 @@ ENV=test PYTHONPATH=. pipenv run python -m pytest tests/ -q
 pipenv run ruff check .
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every push and PR in three jobs: the test
-suite, `ruff check .` (rules in `ruff.toml`), and `pip-audit` over the resolved
+The default run uses mongomock, which ignores unique/TTL indexes and cannot race.
+`tests/integration/` covers those against a real MongoDB (index enforcement,
+concurrent create/join, the deletion cascade, the entitlement migration). It is
+skipped unless `MATCH_TRACKS_TEST_MONGO_URL` is set, and excluded from the default
+run. Locally, with Docker:
+
+```
+docker run --rm -d --name match-tracks-mongo -p 27017:27017 mongo:8
+ENV=test PYTHONPATH=. MATCH_TRACKS_TEST_MONGO_URL=mongodb://localhost:27017 \
+  pipenv run python -m pytest tests/integration -q -m integration
+docker stop match-tracks-mongo
+```
+
+Each session creates and drops its own `match_tracks_it_*` database, so the server
+may be shared, but don't point it at one holding data you care about.
+
+CI (`.github/workflows/ci.yml`) runs on every push and PR in four jobs: the
+mongomock test suite, the real-MongoDB integration tests (a `mongo:8` service
+container), `ruff check .` (rules in `ruff.toml`), and `pip-audit` over the resolved
 dependencies. Dependabot opens weekly grouped update PRs.
 
 ## Branches and PRs

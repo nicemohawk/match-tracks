@@ -264,3 +264,46 @@ def test_session_upload_drops_undone_live_only_events(client, device_key, member
     assert 'e-undone' not in ids                        # dropped — undone, absent from upload
     assert MatchEvent.objects(event_uuid='e-undone').first() is None
     assert 'e-other' in ids                             # outside the window, untouched
+
+
+def test_events_feed_is_free_but_details_gated_by_team_features(
+        client, app, device_key, membership):
+    from match_tracks.models import DeviceBlock
+    team = 'EVT-GATE'
+    reader_id, author_id, blocked_id = (
+        'a1111111-0000-4000-8000-000000000001', 'a1111111-0000-4000-8000-000000000002',
+        'a1111111-0000-4000-8000-000000000003')
+    reader = device_key('k-gate-r', reader_id)
+    author = device_key('k-gate-a', author_id)
+    blocked = device_key('k-gate-b', blocked_id)
+    for device_id in (reader_id, author_id, blocked_id):
+        membership(device_id, team)
+    client.post(f'/devices/{author_id}/live', headers=author, json=_live_body(
+        team, new_events=[_event('e-gate', 'goalMine', _recent(2), note='top corner'),
+                          _event('e-hidden', 'flag', _recent(3), note='hide me')]))
+    client.post(f'/devices/{blocked_id}/live', headers=blocked, json=_live_body(
+        team, match_uuid='m-b', new_events=[_event('e-blocked', 'flag', _recent(1))]))
+    row = MatchEvent.objects(event_uuid='e-gate').first()
+    row.coach_label = 'good finish'
+    row.save()
+    MatchEvent.objects(event_uuid='e-hidden').update(set__hidden_at=datetime.utcnow())
+    DeviceBlock(blocker_device_id=reader_id, blocked_member_id='x',
+                blocked_device_id=blocked_id, team_code=team).save()
+
+    app.config['ENTITLEMENTS_ENFORCED'] = True
+    try:
+        response = client.get(f'/teams/{team}/events', headers=reader)
+        assert response.status_code == 200
+        feed = response.get_json()['events']
+        assert [event['id'] for event in feed] == ['e-gate']  # hidden + blocked still filtered
+        assert 'note' not in feed[0] and 'coach_label' not in feed[0]
+        assert feed[0]['kind'] == 'goalMine'
+
+        outsider = device_key('k-gate-o', 'a1111111-0000-4000-8000-000000000009')
+        assert client.get(f'/teams/{team}/events', headers=outsider).status_code == 403
+
+        grant_team_features(team)
+        feed = client.get(f'/teams/{team}/events', headers=reader).get_json()['events']
+        assert feed[0]['note'] == 'top corner' and feed[0]['coach_label'] == 'good finish'
+    finally:
+        app.config['ENTITLEMENTS_ENFORCED'] = False

@@ -146,6 +146,15 @@ and audits it. The dokku buildpack installs from the same lock. After changing t
 - Optional: `SENTRY_DSN` enables error reporting, but only if `sentry-sdk` is
   added to the Pipfile; unset = no-op.
 
+## 3a. Index changes on an existing database
+mongoengine creates missing indexes at boot but never changes an existing
+one. If `join_requests` already has its TTL index from an earlier deploy
+(14 days), raise it to 30 days before deploying:
+```
+db.runCommand({collMod: "join_requests",
+  index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 2592000}})
+```
+
 ## 4. Deploy + verify
 ```
 git push dokku <this-branch-or-master>:refs/heads/main

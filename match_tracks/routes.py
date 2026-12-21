@@ -9,7 +9,7 @@ from match_tracks import app
 from match_tracks import field_service, geometry, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.db import first_or_404
-from match_tracks.models import (Device, DeviceSchema, SessionSchema, FieldSchema,
+from match_tracks.models import (Device, DeviceSchema, Session, SessionSchema, Field, FieldSchema,
                                  Match, Team, Player, CommunityField)
 from match_tracks.rate_limit import rate_limited
 
@@ -244,6 +244,50 @@ def update_device(identifier):
 # which also removes the legacy Device document. The old route lived here.
 
 
+def _legacy_session_wire_entries(device):
+    """Old embedded sessions plus the device's ``Match`` records, in the 2019 wire shape.
+
+    New uploads are no longer appended to ``Device.sessions`` (a Mongo document
+    is capped at 16 MB), so newer data is rendered from ``Match``. A match that
+    was also dual-written to the embedded list is returned once.
+    """
+    embedded_uuids = {embedded.uuid for embedded in device.sessions if embedded.uuid}
+    matches = sorted(
+        (match for match in Match.objects(device_id=device.vendor_identifier.lower())
+         if match.uuid not in embedded_uuids),
+        key=lambda match: (match.recorded_at or match.created_at, match.created_at))
+    rendered_matches = [
+        Session(uuid=match.uuid, track=match.track or {},
+                recorded_at=match.recorded_at or match.created_at)
+        for match in matches]
+    return SessionSchema().dump(list(device.sessions) + rendered_matches, many=True)
+
+
+def _legacy_field_wire_entries(device):
+    """Old embedded fields plus the device's uploaded ``CommunityField`` rows.
+
+    A trained upload is either a canonical field carrying the outline or an
+    alias stub that points at the canonical field it merged into; stubs are
+    rendered with the canonical outline.
+    """
+    embedded_uuids = {embedded.uuid for embedded in device.fields if embedded.uuid}
+    uploaded = sorted(
+        (field for field in CommunityField.objects(device_id=device.vendor_identifier.lower())
+         if field.uuid not in embedded_uuids
+         and (field.merged_into or (field.source == 'trained' and not field.seeded))),
+        key=lambda field: field.created_at)
+    rendered_fields = []
+    for field in uploaded:
+        outline_owner = field
+        if field.merged_into:
+            outline_owner = CommunityField.objects(uuid=field.merged_into).first()
+        outline = (outline_owner.outline or []) if outline_owner else []
+        rendered_fields.append(Field(
+            uuid=field.uuid, track={'coordinates': outline} if outline else {},
+            recorded_at=field.created_at))
+    return FieldSchema().dump(list(device.fields) + rendered_fields, many=True)
+
+
 # READ device sessions
 @app.route('/devices/<identifier>/sessions/', methods=['GET'])
 @device_auth_required
@@ -257,9 +301,7 @@ def get_device_sessions(identifier):
     device = first_or_404(Device.objects(
         vendor_identifier=_normalized_device_id(identifier)))
 
-    result = SessionSchema().dump(device.sessions, many=True)
-
-    return jsonify({'sessions': result})
+    return jsonify({'sessions': _legacy_session_wire_entries(device)})
 
 
 # CREATE device sessions (legacy embedded write + extended Match dual-write)
@@ -294,28 +336,15 @@ def add_session(identifier):
     # memberships. ---
     untagged_sessions = _drop_unauthorized_team_tags(device_id, json_data)
 
-    # --- Legacy embedded write: unchanged response shape ---
-    sessions = device.sessions
-
+    # The legacy embedded ``Device.sessions`` list is no longer written (16 MB
+    # document cap); the response shape is unchanged.
     try:
         new_sessions = SessionSchema().load(json_data, many=True, unknown=EXCLUDE)
     except ValidationError as err:
         return jsonify(err.messages), 422
 
-    # V2 idempotency: a session uuid that already exists as a Match has been
-    # ingested before — do not append a duplicate embedded copy on retry.
-    existing_embedded_uuids = {
-        embedded.uuid for embedded in sessions if getattr(embedded, 'uuid', None)}
     for session in new_sessions:
-        session_uuid = (session.uuid or '').lower() or None
-        session.uuid = session_uuid
-        already_ingested = session_uuid and (
-            session_uuid in existing_embedded_uuids
-            or Match.objects(uuid=session_uuid).first() is not None)
-        if not already_ingested:
-            sessions.append(session)
-
-    sessions.save()
+        session.uuid = (session.uuid or '').lower() or None
     result = SessionSchema().dump(new_sessions, many=True)
 
     # --- Extended dual-write into the top-level Match collection ---
@@ -456,9 +485,7 @@ def get_device_fields(identifier):
     device = first_or_404(Device.objects(
         vendor_identifier=_normalized_device_id(identifier)))
 
-    result = FieldSchema().dump(device.fields, many=True)
-
-    return jsonify({'fields': result})
+    return jsonify({'fields': _legacy_field_wire_entries(device)})
 
 
 # CREATE device fields (legacy embedded write + community field ingest)
@@ -482,28 +509,15 @@ def add_fields(identifier):
 
     device = _get_or_create_device(identifier)
 
-    # --- Legacy embedded write: unchanged response shape ---
-    fields = device.fields
-
+    # The legacy embedded ``Device.fields`` list is no longer written (16 MB
+    # document cap); the response shape is unchanged.
     try:
         new_fields = FieldSchema().load(json_data, many=True, unknown=EXCLUDE)
     except ValidationError as err:
         return jsonify(err.messages), 422
 
-    # V2 idempotency: a field uuid that already resolves in the community
-    # database has been ingested before — skip the duplicate embedded copy.
-    existing_embedded_uuids = {
-        embedded.uuid for embedded in fields if getattr(embedded, 'uuid', None)}
     for field in new_fields:
-        field_uuid = (field.uuid or '').lower() or None
-        field.uuid = field_uuid
-        already_ingested = field_uuid and (
-            field_uuid in existing_embedded_uuids
-            or field_service.resolve_field_uuid(field_uuid) is not None)
-        if not already_ingested:
-            fields.append(field)
-
-    fields.save()
+        field.uuid = (field.uuid or '').lower() or None
     result = FieldSchema().dump(new_fields, many=True)
 
     # --- Community field database ingest (dedup/merge/alias inside service) ---

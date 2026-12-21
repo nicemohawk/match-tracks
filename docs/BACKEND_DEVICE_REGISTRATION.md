@@ -110,9 +110,13 @@ where it would be an operator (admin) key.
 - **Team-gated routes** answer `402 {"reason":"team_subscription_required","paywall":"team"}`
   (after auth and membership checks): `GET /teams/<code>/live`,
   `POST /devices/<id>/live` with a `team_code`, `GET /teams/<code>/formation`,
-  `GET /teams/<code>/events`, event annotation, match comments (GET/POST), and
-  `GET /teams/<code>/matches`. Free: create/join/leave, `GET /teams/<code>`,
+  event annotation, match comments (GET/POST), and `GET /teams/<code>/matches`.
+  Free: create/join/leave, `GET /teams/<code>`, `GET /teams/<code>/events`,
   `/stats` leaderboard, lineup/next, uploads, reports, blocks, export.
+- **`GET /teams/<code>/events` is free for every active member, details gated.**
+  Without Team features each event omits `note` and `coach_label`; with them
+  both are included as before. Hidden and blocked authors are filtered either way.
+  Writing an annotation stays `402`.
 - Renewals, grace periods, refunds and revocations arrive server-to-server
   (App Store Server Notifications V2); the app just re-reads entitlements.
 
@@ -123,14 +127,28 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `PUT /teams/<code>/join-policy`. Existing teams stay open.
 - `POST /teams` makes the creating device the team's captain member
   immediately; its own later join is a no-op `200 {joined: false}`.
-- Joining an approval team returns `202 {pending: true, team_code}` (the first
+- Joining an approval team returns `202 {pending: true, team_code, join_code}` (the first
   member of a memberless legacy team still gets `201` and becomes captain).
   A pending device stays pending after the team switches to `open`; an active
   decline cooldown (`429`) applies on open teams too.
 - `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get
-  `403 not_a_member` on every team read. `GET /devices/<id>/teams` lists them
-  with `status: "pending"` (active rows now carry `status: "active"`).
-- Session uploads (`POST /devices/<id>/sessions/`) never create teams or
+  `403 not_a_member` on every team read.
+- **One code pair everywhere.** Every team row and join response carries
+  `team_code` (canonical, immutable id; use it as the key) and `join_code` (the
+  code currently advertised for sharing). This covers `GET /devices/<id>/teams`
+  rows, every `POST /devices/<id>/teams` response (`201`/`200`/`202`),
+  `POST /teams` (`team.code`, `team.team_code`, `team.join_code`),
+  `GET /teams/<code>`, `PUT /teams/<code>`, `PUT /teams/<code>/join-policy` and
+  `POST /teams/<code>/code`. `code` stays for compatibility (the advertised code).
+  Join responses used to echo the presented code in `team_code`; it is now canonical.
+- `GET /devices/<id>/teams` row `status`: `active` (with `team_name`, `archived`,
+  `joined_at`), `pending` (live request, `requested_at`), `declined` (cooldown
+  active; `retry_after` seconds, no `requested_at`) and `expired` (request older
+  than 14 days, `requested_at`; kept visible until its row is swept at 30 days).
+  A declined row disappears when the 7-day cooldown ends; joining again replaces
+  an expired request with a fresh `pending` one. Removed memberships are not listed.
+- Session uploads (`POST /devices/<id>/sessions/`) answer
+  `{added_sessions, untagged_sessions, rejected_sessions}` and never create teams or
   memberships. A session's `team_code` is kept (stored as the team's canonical
   code) only when the device is an active member; otherwise the match is stored
   untagged and its uuid is listed in the response's `untagged_sessions`. A
@@ -145,5 +163,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - Captain: `GET /teams/<code>/requests`, then
   `POST /teams/<code>/requests/<member_id> {accept}`. Captains only.
 - A declined device gets `429 {reason: join_declined_recently, retry_after}` for 7 days.
-- Requests expire after 14 days. Rotating the join code drops pending requests.
+- Requests expire after 14 days (shown as `expired`). Rotating the join code drops pending requests.
+- Legacy `GET /devices/<id>/sessions/` and `/fields/` still work, but new uploads
+  are stored only as matches/community fields (no longer in the embedded
+  `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
+  embedded entries plus the device's matches/fields in the same
+  `{uuid, track, recorded_at}` shape.
 - Export includes `join_requests` and `join_declines`.
