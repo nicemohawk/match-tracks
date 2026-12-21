@@ -172,7 +172,7 @@ def _authenticate_device():
         return {'device_id': device_id, 'admin': False}
 
     # Migration window: a legacy shared key (or a per-device key) in place of a
-    # secret. Never admin, and never valid for a revoked device.
+    # secret. Never admin, and never valid for a device that has a secret.
     if dual_accept_enabled():
         api_key = _presented_api_key()
         if api_key:
@@ -187,10 +187,10 @@ def _authenticate_device():
                 _warn_dev_mode_once()
                 legacy_device_id = device_id
             if legacy_device_id:
-                from match_tracks.models import DeviceSecret
-                record = DeviceSecret.objects(device_id=legacy_device_id).first()
-                if record is not None and record.revoked_at is not None:
-                    return jsonify({'reason': 'device_secret_revoked'}), 403
+                # The legacy key only covers devices that never registered a
+                # secret (revoked or not), so registering protects the device.
+                if DeviceSecret.objects(device_id=legacy_device_id).first() is not None:
+                    return jsonify({'reason': 'device_secret_required'}), 401
                 return {'device_id': legacy_device_id, 'admin': False, 'legacy': True}
 
     return jsonify({'reason': 'device_auth_required'}), 401

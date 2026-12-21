@@ -155,8 +155,33 @@ def test_legacy_key_denied_for_revoked_device(app, bare_client, legacy_headers, 
     issue_device_secret(DEVICE)
     DeviceSecret.objects(device_id=DEVICE).update_one(set__revoked_at=__import__('datetime').datetime.utcnow())
     response = bare_client.get(f'/devices/{DEVICE}/teams', headers=legacy_headers)
-    assert response.status_code == 403
-    assert response.get_json() == {'reason': 'device_secret_revoked'}
+    assert response.status_code == 401
+    assert response.get_json() == {'reason': 'device_secret_required'}
+
+
+def test_legacy_key_denied_for_a_device_that_has_a_secret(app, bare_client, legacy_headers,
+                                                          issue_device_secret):
+    """S09-02: registering a secret protects the device during the window."""
+    app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
+    issue_device_secret(DEVICE)
+    for path in (f'/devices/{DEVICE}/teams', f'/devices/{DEVICE}/export'):
+        response = bare_client.get(path, headers=legacy_headers)
+        assert response.status_code == 401, path
+        assert response.get_json() == {'reason': 'device_secret_required'}
+    # The device itself still gets in with its secret.
+    own = {'X-Device-ID': DEVICE, 'X-Device-Secret': issue_device_secret(DEVICE)}
+    assert bare_client.get(f'/devices/{DEVICE}/teams', headers=own).status_code == 200
+
+
+def test_per_device_key_denied_for_a_device_that_has_a_secret(app, bare_client, device_key,
+                                                              issue_device_secret):
+    app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
+    device_key('own-device-key', DEVICE)
+    issue_device_secret(DEVICE)
+    response = bare_client.get(f'/devices/{DEVICE}/teams',
+                               headers={'Authorization': 'APIKey own-device-key'})
+    assert response.status_code == 401
+    assert response.get_json() == {'reason': 'device_secret_required'}
 
 
 def test_per_device_key_accepted_only_for_its_own_device(app, bare_client, device_key):
