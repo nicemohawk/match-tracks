@@ -173,8 +173,8 @@ def decode_verified_jws(jws_string, require_bundle_id=True):
         header_segment, payload_segment, signature_segment = jws_string.split('.')
         header = json.loads(_base64url_decode(header_segment))
         payload = json.loads(_base64url_decode(payload_segment))
-        if not isinstance(payload, dict):
-            raise ValueError('JWS payload is not an object')
+        if not isinstance(header, dict) or not isinstance(payload, dict):
+            raise ValueError('JWS header or payload is not an object')
     except (ValueError, KeyError, TypeError, AttributeError) as parse_error:
         raise InvalidReceipt(str(parse_error))
 
