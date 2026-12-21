@@ -10,20 +10,22 @@ and a per-device secret.
 
 import secrets
 import uuid as uuid_module
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import join_rate
+from match_tracks import attest, join_rate
 from match_tracks.auth import (auth, current_principal, effective_device_id,
-                              hash_device_secret)
-from match_tracks.models import (AuditLog, DeviceSecret, DeviceTeamMembership,
-                                 JoinRequest, Player, Team)
+                              hash_device_secret, require_device_secret)
+from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
+                                 DeviceTeamMembership, JoinRequest, Player, Team)
+from match_tracks.rate_limit import rate_limited
 
 memberships_blueprint = Blueprint('memberships', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+CHALLENGE_LIFETIME = timedelta(minutes=5)
 
 
 # --- team code resolution (V3 §3 rotatable codes) --------------------------
@@ -208,14 +210,21 @@ def require_coach_or_captain(team_code):
     return jsonify({'reason': 'not_allowed'}), 403
 
 
-def actor_denial(identifier):
-    """None when the caller may act as device `identifier`; else (response, 403)."""
+def actor_denial(identifier, require_secret=True):
+    """None when the caller may act as device `identifier`; else (response, 4xx).
+
+    Two factors: the key/``X-Device-ID`` must name the device (admin keys pass
+    this step), and — unless `require_secret` is False (secret bootstrap routes
+    only) — the device's ``X-Device-Secret`` must validate. An admin key alone
+    never satisfies the secret check.
+    """
     principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
-    if effective_device_id() == str(identifier).lower():
-        return None
-    return jsonify({'reason': 'not_your_device'}), 403
+    if not (principal and principal.get('admin')) \
+            and effective_device_id() != str(identifier).lower():
+        return jsonify({'reason': 'not_your_device'}), 403
+    if require_secret:
+        return require_device_secret(str(identifier).lower())
+    return None
 
 
 def principal_owns_team(team):
@@ -351,11 +360,78 @@ def list_teams(identifier):
     return jsonify({'teams': teams})
 
 
-# ISSUE the per-device secret, once (V3 §1)
+# --- per-device secret: App Attest challenge, issue, rotate, revoke ---------
+
+def _attestation_from_body(body):
+    key_id = body.get('key_id')
+    attestation = body.get('attestation')
+    challenge = body.get('challenge')
+    present = all(isinstance(value, str) and value
+                  for value in (key_id, attestation, challenge))
+    return present, key_id, attestation, challenge
+
+
+def _consume_challenge(challenge, device_id):
+    """Atomically delete a live challenge for `device_id`; True when it existed."""
+    cutoff = datetime.utcnow() - CHALLENGE_LIFETIME
+    deleted = DeviceChallenge._get_collection().find_one_and_delete(
+        {'_id': challenge, 'device_id': device_id, 'created_at': {'$gte': cutoff}})
+    return deleted is not None
+
+
+def _verified_attestation(identifier_device_id, body):
+    """``(attest_key_id, attest_public_key, None)`` or ``(None, None, denial)``.
+
+    Consumes the challenge first (single use, even when verification fails).
+    With ``ATTEST_ALLOW_UNVERIFIED`` (non-prod only) verification is skipped and
+    a placeholder key is stored; otherwise attestation is mandatory.
+    """
+    unverified = attest.attest_unverified_allowed()
+    present, key_id, attestation, challenge = _attestation_from_body(body)
+
+    if not present and not unverified:
+        return None, None, (jsonify({'reason': 'attestation_required'}), 400)
+
+    if challenge:
+        if not _consume_challenge(challenge, identifier_device_id):
+            return None, None, (jsonify({'reason': 'challenge_invalid_or_used'}), 409)
+    if unverified:
+        return (key_id if isinstance(key_id, str) else None,
+                attest.UNVERIFIED_PLACEHOLDER_PUBLIC_KEY, None)
+
+    app_id = attest.configured_app_id()
+    if not app_id:
+        # TODO(Ben): set ATTEST_APP_ID to "<TeamID>.com.nicemohawk.MatchTracker".
+        return None, None, (jsonify({'reason': 'attestation_unconfigured'}), 503)
+    try:
+        public_key_pem = attest.verify_attestation(key_id, attestation, challenge, app_id)
+    except attest.AttestationError as failure:
+        return None, None, (jsonify({'reason': 'attestation_invalid',
+                                     'detail': failure.reason}), 403)
+    return key_id, public_key_pem, None
+
+
+# ISSUE a fresh App Attest challenge for this device
+@memberships_blueprint.route('/devices/challenge', methods=['GET'])
+@auth.login_required
+@rate_limited('read')
+def issue_device_challenge():
+    device_id = effective_device_id()
+    if not device_id:
+        return jsonify({'reason': 'device_id_required'}), 400
+    challenge = secrets.token_urlsafe(32)
+    DeviceChallenge(challenge=challenge, device_id=device_id).save()
+    expires_at = datetime.utcnow() + CHALLENGE_LIFETIME
+    return jsonify({'challenge': challenge,
+                    'expires_at': expires_at.strftime(TIMESTAMP_FORMAT)})
+
+
+# ISSUE the per-device secret, once (V3 §1) — gated by App Attest
 @memberships_blueprint.route('/devices/<identifier>/secret', methods=['POST'])
 @auth.login_required
 def issue_device_secret(identifier):
-    denial = actor_denial(identifier)
+    # Bootstrap route: the secret does not exist yet, so only the actor check applies.
+    denial = actor_denial(identifier, require_secret=False)
     if denial:
         return denial
 
@@ -363,9 +439,69 @@ def issue_device_secret(identifier):
     if DeviceSecret.objects(device_id=device_id).first() is not None:
         return jsonify({'reason': 'secret_already_issued'}), 409
 
+    body = request.get_json(silent=True) or {}
+    key_id, public_key_pem, attestation_denial = _verified_attestation(device_id, body)
+    if attestation_denial:
+        return attestation_denial
+
     secret = secrets.token_urlsafe(32)
     try:
-        DeviceSecret(device_id=device_id, secret_hash=hash_device_secret(secret)).save()
+        DeviceSecret(device_id=device_id, secret_hash=hash_device_secret(secret),
+                     attest_key_id=key_id, attest_public_key=public_key_pem).save()
     except NotUniqueError:
         return jsonify({'reason': 'secret_already_issued'}), 409
     return jsonify({'secret': secret}), 201
+
+
+# ROTATE the per-device secret (current secret, or a fresh attestation)
+@memberships_blueprint.route('/devices/<identifier>/secret/rotate', methods=['POST'])
+@auth.login_required
+def rotate_device_secret(identifier):
+    denial = actor_denial(identifier, require_secret=False)
+    if denial:
+        return denial
+
+    device_id = str(identifier).lower()
+    record = DeviceSecret.objects(device_id=device_id).first()
+    if record is None:
+        return jsonify({'reason': 'no_secret_issued'}), 404
+    if record.revoked_at is not None:
+        return jsonify({'reason': 'device_secret_revoked'}), 403
+
+    key_id = public_key_pem = None
+    if request.headers.get('X-Device-Secret'):
+        secret_denial = require_device_secret(device_id)
+        if secret_denial:
+            return secret_denial
+    else:
+        body = request.get_json(silent=True) or {}
+        if not body.get('attestation'):
+            return jsonify({'reason': 'device_secret_required'}), 401
+        key_id, public_key_pem, attestation_denial = _verified_attestation(device_id, body)
+        if attestation_denial:
+            return attestation_denial
+
+    new_secret = secrets.token_urlsafe(32)
+    record.secret_hash = hash_device_secret(new_secret)
+    record.rotated_at = datetime.utcnow()
+    if public_key_pem:
+        record.attest_key_id = key_id
+        record.attest_public_key = public_key_pem
+        record.sign_count = 0
+    record.save()
+    return jsonify({'secret': new_secret}), 200
+
+
+# REVOKE the per-device secret (operators only)
+@memberships_blueprint.route('/devices/<identifier>/secret', methods=['DELETE'])
+@auth.login_required
+def revoke_device_secret(identifier):
+    principal = current_principal()
+    if not (principal and principal.get('admin')):
+        return jsonify({'reason': 'admin_required'}), 403
+    record = DeviceSecret.objects(device_id=str(identifier).lower()).first()
+    if record is None:
+        return jsonify({'reason': 'no_secret_issued'}), 404
+    record.revoked_at = datetime.utcnow()
+    record.save()
+    return '', 204

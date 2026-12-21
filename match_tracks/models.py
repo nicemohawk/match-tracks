@@ -308,6 +308,21 @@ class DeviceSecret(db.Document):
     device_id = db.StringField(primary_key=True)
     secret_hash = db.StringField(required=True)
     created_at = db.DateTimeField(default=datetime.utcnow)
+    # App Attest binding (match_tracks/attest.py). PEM of the attested key.
+    attest_key_id = db.StringField(null=True)
+    attest_public_key = db.StringField(null=True)
+    sign_count = db.IntField(default=0)
+    rotated_at = db.DateTimeField(null=True)
+    revoked_at = db.DateTimeField(null=True)
+
+
+class DeviceChallenge(db.Document):
+    """Single-use App Attest challenge nonce, bound to the requesting device."""
+    meta = {'collection': 'device_challenges',
+            'indexes': [{'fields': ['created_at'], 'expireAfterSeconds': 900}]}
+    challenge = db.StringField(primary_key=True)
+    device_id = db.StringField(required=True)
+    created_at = db.DateTimeField(default=datetime.utcnow)
 
 
 class TeamLineup(db.Document):

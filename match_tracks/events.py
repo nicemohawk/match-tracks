@@ -22,7 +22,7 @@ from flask import Blueprint, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import entitlements, memberships
-from match_tracks.auth import auth
+from match_tracks.auth import auth, effective_device_id, require_device_secret
 from match_tracks.models import MatchEvent, Player, Team
 from match_tracks.privacy import player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -244,6 +244,10 @@ def annotate_event(match_uuid, event_id):
     row = MatchEvent.objects(event_uuid=str(event_id).strip().lower()).first()
     if row is None:
         return jsonify({'reason': 'unknown_event'}), 404
+
+    secret_denial = require_device_secret(effective_device_id())
+    if secret_denial:
+        return secret_denial
 
     member_denial = memberships.require_member(row.team_code)
     if member_denial:
