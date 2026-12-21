@@ -718,7 +718,10 @@ def _receipt_binding_denial(existing, token, device_id):
     binding_token = token or stored_token
     payer = existing.device_id if existing is not None else None
     if binding_token:
-        if payer == device_id or binding_token == device_id:
+        # The token's device may claim back a row an operator moved, but not
+        # one its owner transferred away with proof (S12B-1).
+        moved_by_transfer = existing is not None and existing.payer_moved_by == 'transfer'
+        if payer == device_id or (binding_token == device_id and not moved_by_transfer):
             return None
         return 'account_token_mismatch', 403
     if payer is None or payer == device_id:
@@ -941,9 +944,6 @@ def transfer_subscription(identifier, original_transaction_id):
     denial = actor_denial(identifier)
     if denial:
         return denial
-    entitlement = find_entitlement(original_transaction_id)
-    if entitlement is None:
-        return jsonify({'reason': 'unknown_entitlement'}), 404
 
     json_data = request.get_json(silent=True) or {}
     from_device_id = json_data.get('from_device_id')
@@ -958,18 +958,21 @@ def transfer_subscription(identifier, original_transaction_id):
     if from_device_id == new_device_id:
         return jsonify({'reason': 'same_device'}), 400
 
-    # Proof first, so a wrong secret reveals nothing about who pays.
+    # Proof first, so a wrong secret reveals nothing about who pays or which
+    # originalTransactionIds exist; an unknown one then reads as not_payer (S12B-2).
     record = DeviceSecret.objects(device_id=from_device_id).first()
     if record is None or not hmac.compare_digest(
             record.secret_hash, hash_device_secret(from_device_secret)):
         return jsonify({'reason': 'transfer_proof_invalid'}), 403
     if record.revoked_at is not None:
         return jsonify({'reason': 'device_secret_revoked'}), 403
-    if entitlement.device_id != from_device_id:
+    entitlement = find_entitlement(original_transaction_id)
+    if entitlement is None or entitlement.device_id != from_device_id:
         return jsonify({'reason': 'not_payer'}), 403
 
     now = datetime.utcnow()
     entitlement.device_id = new_device_id
+    entitlement.payer_moved_by = 'transfer'
     entitlement.updated_at = now
     entitlement.save()
     log_audit(entitlement.team_code, 'subscription_transferred',
@@ -1010,6 +1013,7 @@ def operator_reassign_payer(original_transaction_id):
     operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
     now = datetime.utcnow()
     entitlement.device_id = new_device_id
+    entitlement.payer_moved_by = 'operator'
     entitlement.updated_at = now
     entitlement.save()
     log_audit(entitlement.team_code, 'subscription_payer_reassigned',

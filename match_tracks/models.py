@@ -310,6 +310,9 @@ class Entitlement(db.Document):
     # purchasing device id, so only that device may link the row via a receipt.
     app_account_token = db.StringField(null=True)
     claimed_without_token = db.BooleanField(default=False)  # legacy purchase, first submitter won
+    # How the payer last moved: 'transfer' (proof of the old device's secret,
+    # so the token's device may not claim it back) or 'operator'.
+    payer_moved_by = db.StringField(null=True)
     team_code = db.StringField(null=True)  # kind team only; immutable team code
     status = db.StringField(default='active')  # active|grace|billing_retry|expired|refunded|revoked
     expires_at = db.DateTimeField(null=True)

@@ -193,6 +193,33 @@ def test_transfer_happy_path_moves_payer_audits_and_keeps_token(client):
                           signed=NOW + timedelta(minutes=1)).status_code == 200
 
 
+def test_old_device_cannot_claim_back_a_transferred_subscription(client):
+    """S12B-1: the old device keeps its Keychain and resubmits after the transfer."""
+    old, new = new_uuid(), new_uuid()
+    submit_receipt(client, old)
+    assert transfer(client, new, **proof(old)).status_code == 200
+    response = submit_receipt(client, old, signed=NOW + timedelta(minutes=1))
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'account_token_mismatch'}
+    assert entitlement_for().device_id == new
+    assert submit_receipt(client, new, token=old,
+                          signed=NOW + timedelta(minutes=2)).status_code == 200
+
+
+def test_transfer_of_an_unknown_subscription_reveals_nothing(client):
+    """S12B-2: junk proof gets the same 403 whether or not the id exists."""
+    payer, prober = new_uuid(), new_uuid()
+    submit_receipt(client, payer)
+    junk = {'from_device_id': new_uuid(), 'from_device_secret': 'junk'}
+    known = transfer(client, prober, **junk)
+    unknown = transfer(client, prober, original='otid-unknown', **junk)
+    assert known.status_code == unknown.status_code == 403
+    assert known.get_json() == unknown.get_json() == {'reason': 'transfer_proof_invalid'}
+    # With valid proof, an unknown id reads like someone else's subscription.
+    response = transfer(client, prober, original='otid-unknown', **proof(new_uuid()))
+    assert response.status_code == 403 and response.get_json() == {'reason': 'not_payer'}
+
+
 def test_transfer_wrong_secret(client):
     old = new_uuid()
     submit_receipt(client, old)
