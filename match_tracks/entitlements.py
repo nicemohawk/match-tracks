@@ -22,6 +22,7 @@ signature against an x5c chain that must terminate at a pinned Apple root
 import base64
 import json
 import hmac
+import os
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
@@ -121,6 +122,17 @@ def _datetime_from_milliseconds(value):
     return EPOCH + timedelta(milliseconds=value)
 
 
+def entitlement_unverified_allowed():
+    """True when unsigned receipts are accepted (development only).
+
+    Hard-disabled whenever the process runs under ``ENV=prod`` regardless of
+    config, exactly like ``ATTEST_ALLOW_UNVERIFIED`` / ``DEV_ACCEPT_ANY_API_KEY``.
+    """
+    if os.environ.get('ENV') == 'prod':
+        return False
+    return bool(current_app.config.get('ENTITLEMENT_ALLOW_UNVERIFIED', False))
+
+
 def decode_verified_jws(jws_string):
     """Decode a StoreKit/App Store JWS and verify it; return its claims dict.
 
@@ -150,7 +162,7 @@ def decode_verified_jws(jws_string):
         raise InvalidReceipt(
             f'receipt is for bundle {payload_bundle_id!r}, not this app')
 
-    allow_unverified = current_app.config.get('ENTITLEMENT_ALLOW_UNVERIFIED', False)
+    allow_unverified = entitlement_unverified_allowed()
 
     if not allow_unverified:
         try:

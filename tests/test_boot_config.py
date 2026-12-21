@@ -73,3 +73,19 @@ def test_prod_refuses_to_boot_when_a_cert_path_does_not_exist(prod_environment, 
 
 def test_test_environment_does_not_require_the_prod_keys():
     assert _boot({'ENV': 'test'}).returncode == 0
+def test_dev_defaults_have_the_unverified_modes_off():
+    result = _boot({'ENV': 'dev'}, (
+        'from match_tracks import app\n'
+        'c = app.config\n'
+        'print(c["DEV_ACCEPT_ANY_API_KEY"], c["ATTEST_ALLOW_UNVERIFIED"])'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith('False False')
+
+
+def test_dev_unverified_modes_are_opt_in():
+    result = _boot({'ENV': 'dev', 'DEV_ACCEPT_ANY_API_KEY': '1', 'ATTEST_ALLOW_UNVERIFIED': '1'}, (
+        'from match_tracks import app\n'
+        'c = app.config\n'
+        'print(c["DEV_ACCEPT_ANY_API_KEY"], c["ATTEST_ALLOW_UNVERIFIED"])'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith('True True')

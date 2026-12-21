@@ -138,6 +138,14 @@ def test_default_jws_verifier_with_fake_certificate(app):
         assert abs((result['expires_at'] - future).total_seconds()) < 1
 
 
+def test_unverified_receipts_hard_disabled_in_prod(app, monkeypatch):
+    jws_string = _build_fake_jws(expires_at=datetime.utcnow() + timedelta(days=30))
+    app.config['ENTITLEMENT_ALLOW_UNVERIFIED'] = True
+    monkeypatch.setenv('ENV', 'prod')
+    with app.app_context(), pytest.raises(VerifierUnavailable):
+        default_jws_verifier(jws_string)
+
+
 def test_default_jws_verifier_malformed_jws_raises_invalid_receipt(app):
     app.config['ENTITLEMENT_ALLOW_UNVERIFIED'] = True  # bypass availability, isolate parsing
     with app.app_context():

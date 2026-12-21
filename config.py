@@ -109,13 +109,15 @@ class ProductionConfig(Config):
 
 class DevelopmentConfig(Config):
     DEBUG = True
-    # Local testing: let the watch/iOS app talk to a local server without
-    # provisioning API keys. Set DEV_ACCEPT_ANY_API_KEY=0 in the environment
-    # to opt out even in development.
-    DEV_ACCEPT_ANY_API_KEY = os.environ.get('DEV_ACCEPT_ANY_API_KEY', '1') not in ('0', 'false', 'False')
-    # Let a local device register without real App Attest material. Ignored
-    # whenever ENV=prod (match_tracks.attest). Opt out with ATTEST_ALLOW_UNVERIFIED=0.
-    ATTEST_ALLOW_UNVERIFIED = os.environ.get('ATTEST_ALLOW_UNVERIFIED', '1') not in ('0', 'false', 'False')
+    # Both unverified-credential modes are OFF by default, even in development.
+    # scripts/dev-server.sh opts in explicitly (exports =1); set them yourself to
+    # run another way. Both are ignored whenever ENV=prod.
+    #
+    # Accept any "Authorization: APIKey ..." value as an admin principal, so a
+    # local app can talk to a local server without provisioning keys.
+    DEV_ACCEPT_ANY_API_KEY = os.environ.get('DEV_ACCEPT_ANY_API_KEY', '0') in ('1', 'true', 'True')
+    # Let a local device register without real App Attest material.
+    ATTEST_ALLOW_UNVERIFIED = os.environ.get('ATTEST_ALLOW_UNVERIFIED', '0') in ('1', 'true', 'True')
 
 
 class TestingConfig(Config):
