@@ -806,7 +806,12 @@ def _apply_receipt(transaction, device_id, now):
                 return None, denial
 
     applied = False
-    if not _is_stale(entitlement, transaction['signed_at']):
+    if _is_earlier_transaction(entitlement, transaction):
+        current_app.logger.info(
+            'receipt for earlier transaction %s of originalTransactionId %s; '
+            'access from transaction %s kept', transaction['transaction_id'],
+            transaction['original_transaction_id'], entitlement.transaction_id)
+    elif not _is_stale(entitlement, transaction['signed_at']):
         if transaction['revoked']:
             status = STATUS_REVOKED
         elif transaction['expires_at'] > now:
@@ -1083,6 +1088,13 @@ HANDLED_NOTIFICATION_TYPES = frozenset({
     'REFUND', 'REVOKE', 'REFUND_REVERSED', 'RENEWAL_EXTENDED', 'DID_CHANGE_RENEWAL_STATUS',
 })
 
+# Outcome of a handled notification about an earlier, superseded transaction.
+EARLIER_TRANSACTION_OUTCOMES = {
+    'REFUND': 'earlier_transaction_refunded',
+    'REFUND_REVERSED': 'earlier_transaction_reversed',
+    'REVOKE': 'earlier_transaction_revoked',
+}
+
 
 def _apply_notification(entitlement, notification_type, subtype, transaction,
                         renewal_info, now):
@@ -1136,17 +1148,19 @@ def _apply_notification(entitlement, notification_type, subtype, transaction,
         entitlement.auto_renew = bool(renewal_info['autoRenewStatus'])
 
 
-def _refunds_an_earlier_transaction(entitlement, transaction):
-    """True when a REFUND names a transaction other than the one the row now
-    grants from AND that transaction ended before the stored expiry: Apple
-    refunded a past period, so the current period keeps access (T11-11).
+def _is_earlier_transaction(entitlement, transaction):
+    """True when ``transaction`` is not the one the row now grants from AND it
+    ended before the stored expiry: a past period. A receipt or notification
+    for it (refunded, reversed, revoked or just re-signed) never regresses the
+    row's status, expiry, transaction, product or kind (T11-11, S20A-1, S20A-2).
 
-    When in doubt (no stored transaction id or expiry, or the refunded
-    transaction runs as long as the current one) the refund applies.
+    When in doubt (no stored transaction id or expiry, or the transaction runs
+    as long as the current one) it applies, so a newer transaction still
+    renews and a refund of the current one still revokes.
     """
-    refunded_transaction_id = transaction['transaction_id']
-    return (refunded_transaction_id is not None and entitlement.transaction_id is not None
-            and refunded_transaction_id != entitlement.transaction_id
+    transaction_id = transaction['transaction_id']
+    return (transaction_id is not None and entitlement.transaction_id is not None
+            and transaction_id != entitlement.transaction_id
             and entitlement.expires_at is not None
             and transaction['expires_at'] < entitlement.expires_at)
 
@@ -1250,14 +1264,14 @@ def receive_appstore_notification():
             outcome = 'token_conflict'
         elif _is_stale(entitlement, signed_at):
             outcome = 'stale'
-        elif notification_type == 'REFUND' and _refunds_an_earlier_transaction(
-                entitlement, transaction):
+        elif _is_earlier_transaction(entitlement, transaction):
             current_app.logger.warning(
-                'appstore notification %s: REFUND of earlier transaction %s for '
+                'appstore notification %s: %s of earlier transaction %s for '
                 'originalTransactionId %s; access from transaction %s kept',
-                notification_uuid, transaction['transaction_id'], original_transaction_id,
-                entitlement.transaction_id)
-            outcome = 'earlier_transaction_refunded'
+                notification_uuid, notification_type, transaction['transaction_id'],
+                original_transaction_id, entitlement.transaction_id)
+            outcome = EARLIER_TRANSACTION_OUTCOMES.get(notification_type,
+                                                       'earlier_transaction_ignored')
         else:
             if token and not entitlement.app_account_token and entitlement.device_id is None:
                 entitlement.app_account_token = token

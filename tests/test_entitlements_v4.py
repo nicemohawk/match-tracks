@@ -724,6 +724,59 @@ def test_refund_of_an_earlier_period_keeps_the_current_period(client):
     assert entitlement_for().status == 'refunded' and not team_features_active(code)
 
 
+@pytest.mark.parametrize('notification_type, outcome', [
+    ('REFUND_REVERSED', 'earlier_transaction_reversed'),
+    ('REVOKE', 'earlier_transaction_revoked'),
+])
+def test_reversal_or_revoke_of_an_earlier_period_keeps_the_current_period(
+        client, notification_type, outcome):
+    """S20A-1: reversing a past period's refund must not restore that period."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    current = entitlement_for()
+    notify(client, 'REFUND', signed=NOW, transaction='otid-1-earlier',
+           expires=NOW - timedelta(days=20))
+    response = notify(client, notification_type, signed=NOW + timedelta(minutes=1),
+                      transaction='otid-1-earlier', expires=NOW - timedelta(days=20))
+    assert response.get_json() == {'status': outcome}
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-tx'
+    assert row.expires_at == current.expires_at
+    assert team_features_active(code)
+
+
+@pytest.mark.parametrize('revoked', [True, False])
+def test_receipt_for_an_earlier_period_keeps_the_current_period(client, revoked):
+    """S20A-2: a freshly signed older transaction, refunded or not, posted by
+    the app never revokes the current period or moves its expiry back."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    current = entitlement_for()
+    response = submit_receipt(client, captain, signed=NOW, transaction='otid-1-earlier',
+                              expires=NOW - timedelta(days=20), revoked=revoked)
+    assert response.status_code == 200
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-tx'
+    assert row.expires_at == current.expires_at and row.revoked_at is None
+    assert team_features_active(code)
+
+
+def test_receipt_for_a_newer_or_the_current_transaction_still_applies(client):
+    """S20A-2 keeps Apple's semantics: a later period renews, and a revoked
+    current transaction revokes."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    renewed_until = NOW + timedelta(days=60)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=5),
+                   transaction='otid-1-renewal', expires=renewed_until)
+    row = entitlement_for()
+    assert row.transaction_id == 'otid-1-renewal'
+    assert abs((row.expires_at - renewed_until).total_seconds()) < 1
+    submit_receipt(client, captain, signed=NOW, transaction='otid-1-renewal',
+                   expires=renewed_until, revoked=True)
+    assert entitlement_for().status == 'revoked' and not team_features_active(code)
+
+
 def test_renewal_status_and_extension(client):
     notify(client, 'SUBSCRIBED', signed=NOW - timedelta(minutes=10))
     notify(client, 'DID_CHANGE_RENEWAL_STATUS', subtype='AUTO_RENEW_DISABLED', signed=NOW)
