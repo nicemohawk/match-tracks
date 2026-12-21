@@ -53,7 +53,10 @@ Which commands you use depends on the plugin check below:
     ```
     mongosh --nodb --shell --eval 'const url = require("fs").readFileSync(require("os").homedir() + "/.match-tracks-mongo-url", "utf8").trim(); db = connect(url); if (!/^mongodb(\+srv)?:\/\/[^\/?]+\/[^\/?]+/.test(url)) db = db.getSiblingDB("matchdb"); print("database: " + db.getName())'
     ```
-  - backup: `mongodump --config="$HOME/.match-tracks-mongo-tools.yaml" --gzip --archive=FILE`
+  - backup, scoped to the app's database `<DB>` (the name the prod shell
+    prints; without `--db`, a URL with no database path dumps every database
+    on the server):
+    `mongodump --config="$HOME/.match-tracks-mongo-tools.yaml" --db=<DB> --gzip --archive=FILE`
     (`--config` reads the `uri` from the file).
   - Remove both files once the backup is no longer needed (after section 4's
     checks pass, or after a rollback); for a later rollback, write them again
@@ -138,7 +141,9 @@ the migrated rows (strict models, above). Roll back in this order:
    ```
 3. **Restore the backup** into the empty database:
    - no plugin:
-     `mongorestore --config="$HOME/.match-tracks-mongo-tools.yaml" --gzip --archive=FILE`;
+     `mongorestore --config="$HOME/.match-tracks-mongo-tools.yaml" --nsInclude="<DB>.*" --gzip --archive=FILE`
+     (only the app's database, which step 2 emptied; it must report no
+     failed documents);
    - plugin: `dokku mongo:import <service> < FILE`. Whether `mongo:import`
      merges into or replaces existing collections is not checked (check for
      Ben: `dokku mongo:help import` or the plugin README); into an empty
@@ -203,15 +208,36 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    ```
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
-5. **V3 teams migration.** **Preview first:**
-   `dokku run match-tracks python -m match_tracks.migrate_v3 --dry-run`. It
-   writes nothing (no documents and no indexes) and prints, per team, the
-   default-team rule it applied and why, the memberships it would create, the
-   captain it would elect, owner hand-overs, the move to approval and the
-   default teams it would clear (step (d) below, which only the backup
-   undoes), then the totals. Check they look like real rosters, then run
-   `dokku run match-tracks python -m match_tracks.migrate_v3`; its totals must
-   equal the dry run's. Pass the same flags to both runs.
+5. **V3 teams migration**, in exactly this sequence:
+   1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_v3 --dry-run`.
+      It writes nothing (no documents and no indexes) and prints, per team,
+      its existing rows (flagged when their `joined_at` values fall within
+      seconds, as one `scripts/migrate_v2.py` run would leave them), each
+      backfill candidate (a default-team player with no row: its tagged match
+      count, first and last match, and how many other devices have rows on
+      the team) with what will happen to it, the memberships it would create,
+      the captain it would elect, owner hand-overs, the move to approval and
+      the default teams it would clear (step (d) below, which only the backup
+      undoes), then the totals and a `plan_hash`.
+   2. **Review each team** against the roster you know. By default every
+      candidate becomes a member: that is exactly the access PR #14 grants
+      through its `Player.team_code` fallback, so it widens nothing. PR #14
+      data can't tell a device that left (leave deleted the row and kept
+      `Player.team_code`) from one that only uploaded with the shared key
+      (no row either), so the evidence lines are for you to judge; the
+      migration decides nothing from them. For each device that left, add
+      `--exclude-device <device hash>`; for a team none of whose row-less
+      players should come back, `--exclude-team-backfill <team hash>` (both
+      repeatable). Their default team is cleared instead. An unknown hash
+      is an error and nothing is written. If you exclude anything, run the
+      dry run again with those flags and review its table and `plan_hash`.
+   3. **Real run** with the same flags and that hash:
+      `dokku run match-tracks python -m match_tracks.migrate_v3 --confirm-plan <plan_hash> [the same flags]`.
+      It recomputes the plan, prints the same table for the record and
+      applies it only if the hash matches; otherwise it exits 2 and writes
+      nothing (the data or the flags changed since the dry run: go back to
+      1). The hash is keyed like the labels below, covers every planned
+      write and the flags, and reveals no code.
    Teams are printed as `'<name>' [<hash>]` (the name as a Python string
    literal, so control characters in it show as escapes) and devices as
    `device <hash>`, never by code: `Team.code` is the primary key (the Mongo
@@ -220,23 +246,13 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    `MONGO_URL` (it carries the database password, so the hash of a short
    legacy code can't be reversed without it; a URL with no password gives
    unkeyed hashes and a warning, and then the output must stay on your
-   terminal). To find a team from its hash (this prints the code; do it only
-   when you need it):
-   `dokku run match-tracks python -c 'import sys, match_tracks; from match_tracks.migrate_v3 import short_hash; from match_tracks.models import Team; [print(t.code, repr(t.name)) for t in Team.objects if short_hash(t.code) == sys.argv[1]]' <hash>`.
-   **Default-team rule.** Under PR #14 joining adds a `device_teams` row,
-   leaving deletes it and keeps `Player.team_code`, and an upload with the
-   shared admin key (every prod client) sets `Player.team_code` without adding
-   a row. So on a team with any row (joined through the API) a default team
-   without a row is a device that left: it is cleared, not re-admitted, and a
-   departed owner loses the team to the captain. On a team with no rows at
-   all (only ever tagged by uploads) its default-team players become members,
-   joined at their first tagged match. That only restores access PR #14
-   already grants through its `Player.team_code` fallback, so it widens
-   nothing. The rule can't tell a leaver from a member on a team with no
-   rows (every device that joined it then left), nor a member who only tagged
-   uploads on a team someone else joined: the dry run shows both cases per
-   team. For
-   a stricter cut, add `--skip-first-run-backfill`: those players get no
+   terminal). To find a team from its hash (this prints that team's code; do
+   it only when you need it; it reads only):
+   `dokku run match-tracks python -m match_tracks.migrate_v3 --find-team <hash>`.
+   A backfilled row never outranks an active captain or an owner with a
+   row, and a departed owner who is excluded loses the team to the captain.
+   For the strictest cut, add `--skip-first-run-backfill` (excludes every
+   candidate): those players get no
    membership, their default team is cleared, and they must join again through
    captain approval. A team whose members were all default-team players then
    has no captain to approve anyone: the run lists these under
