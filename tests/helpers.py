@@ -236,14 +236,16 @@ def make_match_stats(total_distance_m=0.0, time_on_pitch_s=0.0, sprint_count=0,
     return stats
 
 
-def create_team(client, headers=None, name=None, **body):
+def create_team(client, headers=None, name=None, join_policy='open', **body):
     """Create a team via POST /teams and return its server-generated code.
 
     Defaults to an unowned team: it is created by a throwaway device whose
     ownership is then cleared. Pass device headers to make that device the owner.
+    Teams are ``open`` by default here (the server default is ``approval``); pass
+    ``join_policy='approval'`` for approval-flow tests.
     """
     unowned = headers is None
-    response = client.post('/teams', json={'name': name, **body},
+    response = client.post('/teams', json={'name': name, 'join_policy': join_policy, **body},
                            headers=headers or {'X-Device-ID': new_uuid()})
     assert response.status_code == 201, response.get_data(as_text=True)
     code = response.get_json()['team']['code']

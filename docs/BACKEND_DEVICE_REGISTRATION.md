@@ -1,4 +1,4 @@
-# Device registration and authentication — client contract
+# Client contract: device auth, subscriptions, team joins
 
 Status: built on `feature/claude_cli_ugc-export-observability` (not deployed).
 Only the iOS app registers and calls the server; the watch app and widgets
@@ -60,3 +60,48 @@ registering iOS build. If a rollout window is needed instead: set
 `LEGACY_SHARED_API_KEYS` to the old CloudKit key and `DEVICE_SECRET_DUAL_ACCEPT=1`,
 ship the build, then clear both. The old key must not stay in `API_TOKENS`,
 where it would be an operator (admin) key.
+
+## Subscriptions (Plus and Team)
+| Product | Kind | Owner |
+|---|---|---|
+| `com.nicemohawk.MatchTracker.plus.yearly` (7-day intro trial), `.plus.monthly` | plus | the device; recorded only, nothing server-side is gated |
+| `com.nicemohawk.MatchTracker.team.yearly` | team | one team, chosen by the payer |
+| `com.nicemohawk.MatchTracker.team.monthly` | team | legacy: still verified, no longer offered |
+
+- After purchase or restore, `POST /devices/<id>/receipt` with the signed
+  transaction (must carry `originalTransactionId`). The response and
+  `GET /devices/<id>/entitlements` return:
+  `{plus: {product_id, status, expires_at}|null, team_subscriptions: [{original_transaction_id, product_id, status, expires_at, team_code|null}], team: {active, expires_at}}`
+  (`team` is the old shape, kept for older builds). `status` ∈
+  active|grace|billing_retry|expired|refunded|revoked.
+- A Team subscription auto-attaches when the payer captains or owns exactly one
+  team. Otherwise the app attaches it with
+  `PUT /devices/<id>/entitlements/<original_transaction_id>/team {team_code}`;
+  the payer must captain or own that team. Errors: `403 not_payer`,
+  `403 not_team_captain`, `409 entitlement_inactive`, `409 team_already_covered`.
+  `DELETE` on the same path detaches it.
+- Every member of a covered team gets Team features. `GET /teams/<code>` returns
+  `team_features` (bool) and `team_features_until`.
+- **Team-gated routes** answer `402 {"reason":"team_subscription_required","paywall":"team"}`
+  (after auth and membership checks): `GET /teams/<code>/live`,
+  `POST /devices/<id>/live` with a `team_code`, `GET /teams/<code>/formation`,
+  `GET /teams/<code>/events`, event annotation, match comments (GET/POST), and
+  `GET /teams/<code>/matches`. Free: create/join/leave, `GET /teams/<code>`,
+  `/stats` leaderboard, lineup/next, uploads, reports, blocks, export.
+- Renewals, grace periods, refunds and revocations arrive server-to-server
+  (App Store Server Notifications V2); the app just re-reads entitlements.
+
+## Joining teams (captain approval)
+Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
+- New teams default to `join_policy: "approval"`. `POST /teams` accepts
+  `"join_policy": "open"`, and captains switch with
+  `PUT /teams/<code>/join-policy`. Existing teams stay open.
+- Joining an approval team returns `202 {pending: true, team_code}` (the first
+  member still gets `201` and becomes captain). Pending devices get
+  `403 not_a_member` on every team read. `GET /devices/<id>/teams` lists them
+  with `status: "pending"` (active rows now carry `status: "active"`).
+- Captain: `GET /teams/<code>/requests`, then
+  `POST /teams/<code>/requests/<member_id> {accept}`. Captains only.
+- A declined device gets `429 {reason: join_declined_recently, retry_after}` for 7 days.
+- Requests expire after 14 days. Rotating the join code drops pending requests.
+- Export includes `join_requests` and `join_declines`.

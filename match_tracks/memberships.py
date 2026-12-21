@@ -21,13 +21,17 @@ from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
-                                 DeviceTeamMembership, JoinRequest, Player, Team)
+                                 DeviceTeamMembership, JoinDecline, JoinRequest,
+                                 Player, Team)
 from match_tracks.rate_limit import rate_limited
 
 memberships_blueprint = Blueprint('memberships', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 CHALLENGE_LIFETIME = timedelta(minutes=5)
+JOIN_REQUEST_LIFETIME = timedelta(days=14)
+JOIN_DECLINE_COOLDOWN = timedelta(days=7)
+JOIN_POLICIES = ('approval', 'open')
 
 
 # --- team code resolution (V3 §3 rotatable codes) --------------------------
@@ -104,6 +108,33 @@ def resolve_join(presented_code):
 def advertised_code(team):
     """The code the app should show/send for a team (its current join code)."""
     return team.current_code or team.code
+
+
+def effective_join_policy(team):
+    """'approval' when the team needs captain approval to join, else 'open'.
+
+    ``requires_consent`` always forces approval; legacy rows with no
+    ``join_policy`` stay open.
+    """
+    if team.requires_consent or team.join_policy == 'approval':
+        return 'approval'
+    return 'open'
+
+
+def live_join_requests(**filters):
+    """JoinRequest rows younger than 14 days (the TTL sweep is lazy)."""
+    return JoinRequest.objects(
+        requested_at__gt=datetime.utcnow() - JOIN_REQUEST_LIFETIME, **filters)
+
+
+def active_decline(device_id, team_code):
+    """The device's decline for the team if still within the 7-day cooldown."""
+    decline = JoinDecline.objects(device_id=device_id, team_code=team_code).first()
+    if decline is None:
+        return None
+    if decline.declined_at + JOIN_DECLINE_COOLDOWN <= datetime.utcnow():
+        return None
+    return decline
 
 
 # --- membership + role helpers ---------------------------------------------
@@ -298,15 +329,23 @@ def join_team(identifier):
     if existing is not None:
         return jsonify({'joined': False, 'team_code': presented_code}), 200
 
-    # A requires_consent team holds new joins as pending requests until the
-    # captain accepts — except the very first member, who becomes captain so
-    # someone can accept the rest (V3 §7).
+    # An approval team holds new joins as pending requests until the captain
+    # accepts — except the very first member, who becomes captain so someone
+    # can accept the rest.
     has_active_members = DeviceTeamMembership.objects(
         team_code=team_code, removed_at=None).first() is not None
-    if team.requires_consent and has_active_members:
-        existing_request = JoinRequest.objects(
-            device_id=device_id, team_code=team_code).first()
-        if existing_request is None:
+    if has_active_members and effective_join_policy(team) == 'approval':
+        decline = active_decline(device_id, team_code)
+        if decline is not None:
+            retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
+                               - datetime.utcnow()).total_seconds())
+            return jsonify({'reason': 'join_declined_recently',
+                            'retry_after': max(retry_after, 1)}), 429
+        # Expired requests count as absent: replace them.
+        JoinRequest.objects(
+            device_id=device_id, team_code=team_code,
+            requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
+        if live_join_requests(device_id=device_id, team_code=team_code).first() is None:
             try:
                 JoinRequest(member_id=str(uuid_module.uuid4()),
                             team_code=team_code, device_id=device_id).save()
@@ -362,6 +401,19 @@ def list_teams(identifier):
             'archived': bool(team.archived) if team else False,
             'joined_at': membership.joined_at.strftime(TIMESTAMP_FORMAT)
             if membership.joined_at else None,
+            'status': 'active',
+        })
+    # Pending requests carry no team data (not even the name) — only the code
+    # the device presented and when it asked.
+    for join_request in live_join_requests(
+            device_id=str(identifier).lower()).order_by('requested_at'):
+        team = Team.objects(code=join_request.team_code).first()
+        if team is None:
+            continue
+        teams.append({
+            'team_code': advertised_code(team),
+            'status': 'pending',
+            'requested_at': join_request.requested_at.strftime(TIMESTAMP_FORMAT),
         })
     return jsonify({'teams': teams})
 

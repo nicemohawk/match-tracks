@@ -124,6 +124,9 @@ class Team(db.Document):
     # field against owner edits until an operator clears it.
     name_locked_by_operator = db.BooleanField(default=False)
     archive_locked_by_operator = db.BooleanField(default=False)
+    # Captain-approved joins: 'approval' | 'open'. None (legacy rows) reads as
+    # 'open'; requires_consent always behaves as 'approval'.
+    join_policy = db.StringField(null=True, choices=('approval', 'open'))
 
 
 class Player(db.Document):
@@ -406,11 +409,29 @@ class JoinRequest(db.Document):
     """
     meta = {'collection': 'join_requests',
             'indexes': ['team_code', 'device_id',
-                        {'fields': ['member_id'], 'unique': True}]}
+                        {'fields': ['member_id'], 'unique': True},
+                        # Requests expire after 14 days (reads also filter lazily).
+                        {'fields': ['requested_at'],
+                         'expireAfterSeconds': 60 * 60 * 24 * 14}]}
     member_id = db.StringField(primary_key=True)
     team_code = db.StringField(required=True)
     device_id = db.StringField(required=True)
     requested_at = db.DateTimeField(default=datetime.utcnow)
+
+
+class JoinDecline(db.Document):
+    """A captain's decline: the device cannot re-request that team for 7 days.
+
+    A TTL index on ``declined_at`` expires the row; reads also compare the
+    timestamp so the cooldown ends on time even before the TTL sweep.
+    """
+    meta = {'collection': 'join_declines',
+            'indexes': [{'fields': ['device_id', 'team_code'], 'unique': True},
+                        {'fields': ['declined_at'],
+                         'expireAfterSeconds': 60 * 60 * 24 * 7}]}
+    device_id = db.StringField(required=True)
+    team_code = db.StringField(required=True)
+    declined_at = db.DateTimeField(default=datetime.utcnow)
 
 
 class ContentReport(db.Document):

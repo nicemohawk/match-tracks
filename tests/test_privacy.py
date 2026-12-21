@@ -89,7 +89,8 @@ def test_create_team_new_stores_requires_consent(client, device_headers):
                                             'requires_consent': True}, headers=device_headers)
     assert response.status_code == 201
     body = response.get_json()['team']
-    assert body == {'code': body['code'], 'name': 'Privacy Team', 'requires_consent': True}
+    assert body == {'code': body['code'], 'name': 'Privacy Team', 'requires_consent': True,
+                    'join_policy': 'approval'}
 
 
 def test_create_team_ignores_supplied_code_and_mints_server_code(app, client, device_headers):
