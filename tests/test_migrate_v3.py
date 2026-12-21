@@ -2,12 +2,15 @@
 
 from datetime import datetime
 
+import pytest
+
 from match_tracks.memberships import ensure_team_roles
 from match_tracks.migrate_v3 import main as migrate_v3_main
 from match_tracks.migrate_v3 import run_v3_migration, short_hash, team_label
 from match_tracks.models import DeviceTeamMembership, Match, Player, Team
 from tests.helpers import new_uuid
-from tests.test_legacy_teams import default_team_player, tagged_match
+from tests.test_legacy_teams import (default_team_player, dry_run_hash, migrate_with_cli,
+                                     tagged_match)
 
 
 def _row(device_id, team_code):
@@ -46,9 +49,8 @@ def _pr14_leave(device_id, team_code):
     DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).delete()
 
 
-def test_a_pr14_leaver_is_not_readmitted_and_a_departed_owner_loses_the_team(client):
-    # Review S31-1: on real PR #14 data every default team has a tagged match,
-    # so the team's own rows decide: a joined team's row-less players left.
+def _pr14_team_with_leavers():
+    """PR #14's real sequence: three join (rows) and upload; the owner and one more leave."""
     stayer, leaver, departed_owner = new_uuid(), new_uuid(), new_uuid()
     for device_id, joined_at in ((departed_owner, datetime(2026, 11, 1)),
                                  (leaver, datetime(2026, 11, 2)),
@@ -59,10 +61,30 @@ def test_a_pr14_leaver_is_not_readmitted_and_a_departed_owner_loses_the_team(cli
                                            set__owner_device_id=departed_owner)
     _pr14_leave(leaver, 'OTTERS')
     _pr14_leave(departed_owner, 'OTTERS')
+    return stayer, leaver, departed_owner
+
+
+def test_default_backfill_restores_every_default_team_player(client):
+    # Review S31-1x-1: no rule in PR #14 data tells a leaver from a member, so
+    # by default everyone PR #14's fallback admits gets a row (widens nothing).
+    stayer, leaver, departed_owner = _pr14_team_with_leavers()
 
     summary = run_v3_migration()
 
-    assert summary['memberships_created_from_players'] == 0
+    assert summary['memberships_created_per_team'] == {'OTTERS': 2}
+    team = Team.objects(code='OTTERS').first()
+    assert sorted(team.legacy_member_device_ids) == sorted([stayer, leaver, departed_owner])
+    assert team.owner_device_id == departed_owner  # the owner has a row again
+    assert _captains('OTTERS') == [departed_owner]
+
+
+def test_pr14_leavers_excluded_by_label_are_not_readmitted(client, capsys):
+    # Review S31-1: Ben names the leavers from the dry run's device hashes.
+    stayer, leaver, departed_owner = _pr14_team_with_leavers()
+
+    migrate_with_cli(capsys, ['--exclude-device', short_hash(leaver),
+                              '--exclude-device', short_hash(departed_owner)])
+
     for device_id in (leaver, departed_owner):
         assert _row(device_id, 'OTTERS') is None
         assert Player.objects(device_id=device_id).first().team_code is None
@@ -72,20 +94,166 @@ def test_a_pr14_leaver_is_not_readmitted_and_a_departed_owner_loses_the_team(cli
     assert team.owner_device_id == stayer
 
 
-def test_a_team_with_no_rows_backfills_its_default_team_players(client):
-    # Review S31-1: a team only ever tagged by uploads (shared admin key, no
-    # join) has no rows; its default-team players are its members.
-    first, second = new_uuid(), new_uuid()
+def test_exclude_team_backfill_clears_that_teams_row_less_players_only(client, capsys):
+    kept, dropped = new_uuid(), new_uuid()
     Team(code='BEAVERS', name='Beavers').save()
-    _pr14_tagged_upload(first, 'BEAVERS', recorded_at=datetime(2025, 1, 1))
-    _pr14_tagged_upload(second, 'BEAVERS', recorded_at=datetime(2025, 2, 1))
+    Team(code='WEASELS', name='Weasels').save()
+    _pr14_tagged_upload(kept, 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+    _pr14_tagged_upload(dropped, 'WEASELS', recorded_at=datetime(2025, 1, 1))
 
-    summary = run_v3_migration()
+    output = migrate_with_cli(capsys, ['--exclude-team-backfill', short_hash('WEASELS')])
 
-    assert summary['memberships_created_per_team'] == {'BEAVERS': 2}
-    assert sorted(Team.objects(code='BEAVERS').first().legacy_member_device_ids) == sorted(
-        [first, second])
-    assert _captains('BEAVERS') == [first]
+    assert 'clear: --exclude-team-backfill' in output
+    assert _row(kept, 'BEAVERS') is not None
+    assert _row(dropped, 'WEASELS') is None
+    assert Player.objects(device_id=dropped).first().team_code is None
+    assert Team.objects(code='WEASELS').first().legacy_member_device_ids == []
+
+
+def test_skip_first_run_backfill_excludes_everyone(client, capsys):
+    member = new_uuid()
+    Team(code='BEAVERS', name='Beavers').save()
+    _pr14_tagged_upload(member, 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+
+    output = migrate_with_cli(capsys, ['--skip-first-run-backfill'])
+
+    assert 'clear: --skip-first-run-backfill' in output
+    assert _row(member, 'BEAVERS') is None
+
+
+def test_an_unknown_label_is_an_error_and_writes_nothing(client, capsys):
+    Team(code='BEAVERS', name='Beavers').save()
+    member = new_uuid()
+    _pr14_tagged_upload(member, 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+    plan, _ = dry_run_hash(capsys)
+    before = _snapshot()
+
+    for flags in (['--exclude-device', 'deadbeef'], ['--exclude-team-backfill', 'deadbeef'],
+                  ['--exclude-device', short_hash('BEAVERS')]):  # a team hash is no device
+        with pytest.raises(SystemExit) as raised:
+            migrate_v3_main(['--confirm-plan', plan, *flags])
+        assert raised.value.code == 2
+        assert 'nothing was written' in capsys.readouterr().err
+    assert _snapshot() == before
+
+
+def test_a_migrate_v2_shaped_team_backfills_a_later_upload_only_member(client, capsys):
+    # Review S31-1x-1: scripts/migrate_v2.py gave the players of the day rows in
+    # one burst; a device that joined later with a shipped build only uploads.
+    early, other_early, later = new_uuid(), new_uuid(), new_uuid()
+    burst = datetime(2026, 6, 1, 12, 0, 0)
+    for offset, device_id in enumerate((early, other_early)):
+        _pr14_join(device_id, 'HARES', burst.replace(second=offset))
+        _pr14_tagged_upload(device_id, 'HARES', recorded_at=datetime(2026, 5, 1))
+    _pr14_tagged_upload(later, 'HARES', recorded_at=datetime(2026, 9, 1))
+    tagged_match(later, 'HARES', recorded_at=datetime(2026, 10, 1))
+
+    plan, output = dry_run_hash(capsys)
+
+    assert 'looks like one scripts/migrate_v2.py run' in output
+    assert (f'candidate device {short_hash(later)}: 2 tagged match(es), first 2026-09-01, '
+            f'last 2026-10-01; rows from 2 other device(s) on this team; backfill') in output
+    migrate_v3_main(['--confirm-plan', plan])
+    assert _row(later, 'HARES').joined_at == datetime(2026, 9, 1)
+    assert later in Team.objects(code='HARES').first().legacy_member_device_ids
+
+
+def test_a_backfilled_row_never_outranks_an_active_captain_or_an_owner_with_a_row(client):
+    captain, owner, early_uploader = new_uuid(), new_uuid(), new_uuid()
+    Team(code='VOLES', name='Voles').save()
+    DeviceTeamMembership(device_id=captain, team_code='VOLES', role='captain',
+                         joined_at=datetime(2026, 1, 1)).save()
+    _pr14_tagged_upload(early_uploader, 'VOLES', recorded_at=datetime(2024, 1, 1))
+    Team(code='MOLES2', name='Moles', owner_device_id=owner).save()
+    DeviceTeamMembership(device_id=owner, team_code='MOLES2',
+                         joined_at=datetime(2026, 1, 1)).save()
+    _pr14_tagged_upload(new_uuid(), 'MOLES2', recorded_at=datetime(2024, 1, 1))
+
+    run_v3_migration()
+
+    assert _captains('VOLES') == [captain]
+    assert _captains('MOLES2') == [owner]
+
+
+def test_find_team_prints_only_that_team_and_its_code(client, capsys, monkeypatch):
+    # Review S31-1x-2: the lookup runs inside the app, reads only.
+    Team(code='SECRET7', name='Hidden\nFC').save()
+    Team(code='OTHER8', name='Other').save()
+    built = []
+    for model in (Team, DeviceTeamMembership, Player, Match):
+        monkeypatch.setattr(model, '_collection', None)
+        monkeypatch.setattr(model, 'ensure_indexes',
+                            classmethod(lambda cls: built.append(cls.__name__)))
+
+    migrate_v3_main(['--find-team', short_hash('SECRET7')])
+
+    output = capsys.readouterr().out
+    assert output == f"team 'Hidden\\nFC' [{short_hash('SECRET7')}]: code 'SECRET7'\n"
+    assert built == []
+    with pytest.raises(SystemExit) as raised:
+        migrate_v3_main(['--find-team', 'deadbeef'])
+    assert raised.value.code == 1
+
+
+def test_a_matching_plan_hash_applies(client, capsys):
+    member = new_uuid()
+    Team(code='BEAVERS', name='Beavers').save()
+    _pr14_tagged_upload(member, 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+
+    plan, dry_output = dry_run_hash(capsys)
+    migrate_v3_main(['--confirm-plan', plan])
+
+    real_output = capsys.readouterr().out
+    assert _row(member, 'BEAVERS') is not None
+    # The real run prints the same table, for the record, before it writes.
+    assert real_output.replace('applied\n', '') == dry_output.split('\n', 1)[1]
+
+
+def test_a_missing_or_mismatched_plan_hash_refuses_and_writes_nothing(client, capsys):
+    Team(code='BEAVERS', name='Beavers').save()
+    _pr14_tagged_upload(new_uuid(), 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+    plan, _ = dry_run_hash(capsys)
+    before = _snapshot()
+
+    for arguments in ([], ['--confirm-plan', '0' * 64], ['--confirm-plan', plan[:-1]]):
+        with pytest.raises(SystemExit) as raised:
+            migrate_v3_main(arguments)
+        assert raised.value.code == 2
+        capsys.readouterr()
+    assert _snapshot() == before
+
+
+def test_a_data_change_after_the_dry_run_changes_the_hash_and_refuses(client, capsys):
+    Team(code='BEAVERS', name='Beavers').save()
+    _pr14_tagged_upload(new_uuid(), 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+    plan, _ = dry_run_hash(capsys)
+    _pr14_tagged_upload(new_uuid(), 'BEAVERS', recorded_at=datetime(2025, 2, 1))  # one more Player
+    before = _snapshot()
+
+    with pytest.raises(SystemExit) as raised:
+        migrate_v3_main(['--confirm-plan', plan])
+
+    assert raised.value.code == 2
+    assert 'nothing was written' in capsys.readouterr().err
+    assert _snapshot() == before
+    assert dry_run_hash(capsys)[0] != plan
+
+
+def test_different_flags_change_the_plan_hash(client, capsys):
+    member = new_uuid()
+    Team(code='BEAVERS', name='Beavers').save()
+    _pr14_tagged_upload(member, 'BEAVERS', recorded_at=datetime(2025, 1, 1))
+    Team(code='EMPTY1', name='Empty').save()
+
+    hashes = {dry_run_hash(capsys, flags)[0] for flags in (
+        [], ['--skip-first-run-backfill'], ['--exclude-device', short_hash(member)],
+        ['--exclude-team-backfill', short_hash('EMPTY1')])}  # changes no write, only the flags
+
+    assert len(hashes) == 4
+    plan = dry_run_hash(capsys)[0]
+    with pytest.raises(SystemExit):  # a hash from one flag set doesn't confirm another
+        migrate_v3_main(['--confirm-plan', plan, '--skip-first-run-backfill'])
+    assert _row(member, 'BEAVERS') is None
 
 
 def test_an_owner_with_an_active_row_is_elected_over_earlier_members(client):
@@ -160,29 +328,35 @@ def test_dry_run_reports_every_change_and_writes_nothing(client, capsys):
     _pr14_join(member, 'SETTS', datetime(2026, 11, 1))
     default_team_player(stale, 'SETTS')
     Team.objects(code='SETTS').update_one(set__name='Setts', set__current_code='SETTS')
+    flags = ['--exclude-device', short_hash(stale)]
     before = _snapshot()
 
-    migrate_v3_main(['--dry-run'])
+    plan, output = dry_run_hash(capsys, flags)
 
-    output = capsys.readouterr().out
     assert _snapshot() == before
     assert 'DRY RUN: nothing was written (no documents, no indexes)' in output
     assert f"team {team_label('BADGERS', 'Badgers')}:" in output
-    assert 'default-team rule: team has no membership rows' in output
+    assert '  existing rows: 0\n' in output
+    assert (f'candidate device {short_hash(uploader)}: 1 tagged match(es), first 2025-05-01, '
+            'last 2025-05-01; rows from 0 other device(s) on this team; backfill') in output
     assert f'create membership: device {short_hash(uploader)}, joined_at 2025-05-01' in output
     assert f'elect captain: device {short_hash(uploader)}' in output
     assert f'owner: device {short_hash(departed)} -> device {short_hash(uploader)}' in output
     assert 'move to captain approval; original members: 1' in output
     assert f"team {team_label('SETTS', 'Setts')}:" in output
-    assert 'default-team rule: team has 1 membership row(s)' in output
+    assert '  existing rows: 1, joined_at 2026-11-01T00:00:00 .. 2026-11-01T00:00:00\n' in output
+    assert (f'candidate device {short_hash(stale)}: 1 tagged match(es), first 2025-05-01, '
+            'last 2025-05-01; rows from 1 other device(s) on this team; '
+            'clear: --exclude-device') in output
     assert f'clear stale default team: device {short_hash(stale)}' in output
     assert 'memberships_created_from_players: 1' in output
+    assert 'stale_default_teams_cleared: 1' in output
 
     # The real run makes exactly the changes the dry run listed.
-    summary = run_v3_migration()
-    assert (summary['memberships_created_from_players'], summary['captains_elected'],
-            summary['owners_handed_to_captain'], summary['legacy_teams_moved_to_approval'],
-            summary['stale_default_teams_cleared']) == (1, 2, 1, 2, 1)
+    migrate_v3_main(['--confirm-plan', plan, *flags])
+    assert 'applied' in capsys.readouterr().out
+    assert _row(uploader, 'BADGERS') is not None
+    assert _captains('SETTS') == [member]
     assert Team.objects(code='BADGERS').first().owner_device_id == uploader
     assert Player.objects(device_id=stale).first().team_code is None
 
@@ -195,9 +369,7 @@ def test_output_names_teams_without_their_join_codes(client, capsys):
     default_team_player(uploader, 'SECRET7')
     Team(code='NOBODY9').save()
 
-    for arguments in (['--dry-run'], []):
-        migrate_v3_main(arguments)
-        output = capsys.readouterr().out
+    for output in (dry_run_hash(capsys)[1], migrate_with_cli(capsys)):
         assert 'SECRET7' not in output and 'NOBODY9' not in output
         assert uploader not in output
         assert team_label('SECRET7', 'Hidden FC') in output
@@ -221,8 +393,8 @@ def test_dry_run_builds_no_indexes(client, monkeypatch):
     assert built == []
     assert all(model._meta.get('auto_create_index', True) for model in models)
 
-    run_v3_migration()  # a real run afterwards still builds them
-    assert sorted(built) == sorted(model.__name__ for model in models)
+    run_v3_migration()  # the real run plans without them too; its writes build them
+    assert sorted(built) == ['DeviceTeamMembership', 'Team']
 
 
 def test_team_names_cannot_forge_output_lines(client, capsys):

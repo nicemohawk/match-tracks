@@ -37,6 +37,20 @@ def tagged_match(device_id, team_code, recorded_at=None, match_uuid=None):
           recorded_at=recorded_at or datetime(2025, 5, 1)).save()
 
 
+def dry_run_hash(capsys, flags=()):
+    """Run ``migrate_v3 --dry-run`` and return (plan hash, output)."""
+    migrate_v3_main(['--dry-run', *flags])
+    output = capsys.readouterr().out
+    return output.rsplit('plan_hash: ', 1)[1].split()[0], output
+
+
+def migrate_with_cli(capsys, flags=()):
+    """The runbook sequence: dry run, then the real run confirming its hash. Returns the real run's output."""
+    plan, _ = dry_run_hash(capsys, flags)
+    migrate_v3_main(['--confirm-plan', plan, *flags])
+    return capsys.readouterr().out
+
+
 def default_team_player(device_id, team_code, **match_fields):
     """A V1 default-team player who uploaded a match tagged to that team."""
     Player(device_id=device_id, team_code=team_code).save()
@@ -248,8 +262,7 @@ def test_migration_keeps_a_default_team_backed_by_a_membership_row(client):
 def test_migration_prints_memberships_created_per_team(client, capsys):
     Team(code='WRENS', name='Legacy FC').save()
     default_team_player(new_uuid(), 'WRENS')
-    migrate_v3_main([])
-    output = capsys.readouterr().out
+    output = migrate_with_cli(capsys)
     assert f'team {team_label("WRENS", "Legacy FC")}:' in output
     assert output.count('create membership: device ') == 1
     assert 'memberships_created_from_players: 1' in output
@@ -260,9 +273,8 @@ def test_skip_first_run_backfill_flag_leaves_default_team_players_out(client, ca
     _legacy_team('LARKS', original_id)
     Player(device_id=player_only_id, team_code='LARKS').save()  # V1 link only
 
-    migrate_v3_main(['--skip-first-run-backfill'])
+    output = migrate_with_cli(capsys, ['--skip-first-run-backfill'])
 
-    output = capsys.readouterr().out
     assert 'memberships_created_from_players: 0' in output
     assert 'stale_default_teams_cleared: 1' in output
     assert DeviceTeamMembership.objects(device_id=player_only_id, team_code='LARKS').first() is None
@@ -276,9 +288,8 @@ def test_skip_flag_lists_legacy_teams_left_without_members(capsys):
     Team(code='WRENS').save()
     Player(device_id=new_uuid(), team_code='WRENS').save()
 
-    migrate_v3_main(['--skip-first-run-backfill'])
+    output = migrate_with_cli(capsys, ['--skip-first-run-backfill'])
 
-    output = capsys.readouterr().out
     assert f'legacy_teams_without_members: {team_label("WRENS", None)}' in output
     assert 'WRENS' not in output
 
