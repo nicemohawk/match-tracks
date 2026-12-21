@@ -746,13 +746,16 @@ def _receipt_binding_denial(existing, token, device_id):
     transaction's lowercase ``appAccountToken`` (or None).
 
     A token already stored on the row also binds a token-less transaction, so
-    stripping the token never opens a claim.
+    stripping the token never opens a claim. A token-less row whose payer was
+    erased is not claimable at all (nothing ties it to a device any more); the
+    operator payer route restores it (S32-2).
     """
     stored_token = existing.app_account_token if existing is not None else None
     if token and stored_token and token != stored_token:
         return 'account_token_conflict', 409
     binding_token = token or stored_token
     payer = existing.device_id if existing is not None else None
+    existing_erased_at = existing.device_erased_at if existing is not None else None
     if binding_token:
         # The token's device may claim back a row an operator moved, but not
         # one its owner transferred away with proof (S12B-1).
@@ -760,7 +763,7 @@ def _receipt_binding_denial(existing, token, device_id):
         if payer == device_id or (binding_token == device_id and not moved_by_transfer):
             return None
         return 'account_token_mismatch', 403
-    if payer is None or payer == device_id:
+    if payer == device_id or (payer is None and existing_erased_at is None):
         return None  # legacy purchase: the first device to submit claims it
     return 'subscription_claimed', 403
 

@@ -386,17 +386,27 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   ids), sets its payer and team to null and marks it erased; a row whose token is the
   erased id loses the token and is marked too. An erased row never stores a token
   again, from a notification or a receipt. Notifications still update its status. A
-  later receipt is still checked against the transaction's own token, so only the
-  erased device id (reinstalled) can restore it. **This re-link is intended:** a
-  receipt is sent only when the app restores or buys, so the same device id
-  submitting one after erasure is the user asking for the purchase back. The row
-  is linked to that device again (its payer is set; it is listed again by
-  `GET /devices/<id>/entitlements` and the export), but it stays marked erased, so
-  the erased id is still never stored as its token; a Team subscription's team is
-  then decided as for any other receipt. Any other device id is
-  refused `403 account_token_mismatch`. Rows from before v4 (no
-  `originalTransactionId`) are deleted as before. Until such a restore,
-  `GET /devices/<id>/entitlements` and the export no longer list the rows, as before.
+  later receipt is judged by whether the transaction carries an `appAccountToken`:
+  - **With a token** (every purchase made by the app, which sets it to the device
+    id), only the erased device id (reinstalled) can restore it; any other device
+    id is refused `403 account_token_mismatch`. **This re-link is intended:** a
+    receipt is sent only when the app restores or buys, so the same device id
+    submitting one after erasure is the user asking for the purchase back. The row
+    is linked to that device again (its payer is set; it is listed again by
+    `GET /devices/<id>/entitlements` and the export), but it stays marked erased,
+    so the erased id is still never stored as its token; a Team subscription's
+    team is then decided as for any other receipt.
+  - **Without a token** (a purchase made outside the app's purchase flow), nothing
+    ties the erased row to a device, so no receipt can claim it, not even one from
+    the erased device id: every device gets `403 subscription_claimed`. Before
+    erasure the first device to submit it claimed it, as for legacy purchases. To
+    restore such a purchase, an operator sets its payer with
+    `POST /operator/entitlements/<otid>/payer`; receipts from that device are then
+    accepted again.
+
+  Rows from before v4 (no `originalTransactionId`) are deleted as before. Until a
+  restore, `GET /devices/<id>/entitlements` and the export no longer list the rows,
+  as before.
 - **Erasure deletes field outlines only the erased device observed.** A community
   field whose recorded contributors are only the erased device (or, for an old row
   with no contributors recorded, whose uploader it was) is deleted, with the alias

@@ -1084,6 +1084,28 @@ def test_reinstalled_erased_device_restoring_its_purchase_links_it_again(client)
     assert listed['plus']['product_id'] == PLUS_YEARLY and listed['plus']['status'] == 'active'
 
 
+def test_token_less_purchase_is_not_claimable_after_erasure(client, admin_headers):
+    """S32-2: with no appAccountToken nothing ties an erased row to a device, so
+    no device may claim it by receipt; the operator payer route restores it."""
+    payer, other = new_uuid(), new_uuid()
+    submit_receipt(client, payer, product=PLUS_YEARLY, token=None)
+    assert submit_receipt(client, other, product=PLUS_YEARLY, token=None).status_code == 403
+    assert client.delete(f'/devices/{payer}', headers=headers_for(payer)).status_code == 202
+
+    for device_id in (other, payer):  # not even the erased id, reinstalled
+        ensure_device_secret(device_id)
+        response = submit_receipt(client, device_id, product=PLUS_YEARLY, token=None,
+                                  signed=NOW + timedelta(minutes=1))
+        assert response.status_code == 403
+        assert response.get_json()['reason'] == 'subscription_claimed'
+    assert entitlement_for().device_id is None
+
+    response = client.post('/operator/entitlements/otid-1/payer', headers=admin_headers,
+                           json={'device_id': payer, 'reason': 'restore after erasure'})
+    assert response.status_code == 200
+    assert entitlement_for().device_id == payer
+
+
 def test_export_includes_reworked_entitlements(client):
     captain, code = captain_of_new_team(client)
     Team.objects(code=code).update_one(set__current_code='ADVERTISD')
