@@ -43,10 +43,11 @@ def _jws(payload):
 
 def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed=None,
                     revoked=False, bundle=BUNDLE, token=None, transaction=None,
-                    ownership=None):
+                    ownership=None, environment='Sandbox'):
     payload = {
         'productId': product, 'originalTransactionId': original,
-        'transactionId': transaction or f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
+        'transactionId': transaction or f'{original}-tx', 'bundleId': bundle,
+        'environment': environment,
         'expiresDate': _milliseconds(expires or NOW + timedelta(days=30)),
         'signedDate': _milliseconds(signed or NOW),
     }
@@ -89,9 +90,11 @@ def notify(client, notification_type, **options):
 
 
 @pytest.fixture(autouse=True)
-def unsigned_receipts(app):
+def unsigned_receipts(app, monkeypatch):
     app.config['ENTITLEMENT_ALLOW_UNVERIFIED'] = True
     app.config['ENTITLEMENTS_ENFORCED'] = True
+    # These tests' transactions are Sandbox; the D14 cap has its own tests.
+    monkeypatch.setitem(app.config, 'ENTITLEMENT_SANDBOX_MAX_DAYS', 3650)
 
 
 def headers_for(device_id):

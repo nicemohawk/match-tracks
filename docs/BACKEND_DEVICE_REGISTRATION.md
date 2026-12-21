@@ -80,6 +80,11 @@ where it would be an operator (admin) key.
   `{plus: {product_id, status, expires_at}|null, team_subscriptions: [{original_transaction_id, product_id, status, expires_at, team_code|null}], team: {active, expires_at}}`
   (`team` is the old shape, kept for older builds). `status` ∈
   active|grace|billing_retry|expired|refunded|revoked.
+  Sandbox purchases (TestFlight, App Review) are accepted, but their
+  `expires_at` is at most `ENTITLEMENT_SANDBOX_MAX_DAYS` (default 7) days after
+  the server applied them, whatever Apple's `expiresDate`; a Production
+  subscription takes precedence. With the cap set to 0 they get
+  `400 environment_not_allowed`.
 - **Purchase binding.** Pass `Product.PurchaseOption.appAccountToken(UUID(uuidString: deviceID))`
   on every purchase, so Apple's signed transaction carries `appAccountToken` =
   the purchasing device id. The device id and secret MUST live in the Keychain

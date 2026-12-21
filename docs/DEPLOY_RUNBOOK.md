@@ -207,6 +207,12 @@ the image at those paths. For the rollout window instead, set
 - `ENTITLEMENTS_ENFORCED` defaults to on. Team features (live, formation,
   events, comments and notes, per-match coach stats) need an attached Team
   subscription.
+- **Sandbox purchases (App Review, TestFlight) stay accepted** but last at most
+  `ENTITLEMENT_SANDBOX_MAX_DAYS` (default 7) from when they are applied; only a
+  newer Sandbox transaction renews them, and a Production subscription always
+  wins. Count them with the `sandbox entitlement:` log lines. Do not remove
+  Sandbox from `ENTITLEMENT_ALLOWED_ENVIRONMENTS`: every App Review buys in
+  Sandbox. `ENTITLEMENT_SANDBOX_MAX_DAYS=0` rejects Sandbox outright.
 - `RATE_LIMIT_APPSTORE_PER_MINUTE` (default 600 per IP) for the notifications endpoint.
 - **Migration:** `scripts/migrate_entitlements_v4.py` runs **before** deploy (see
   "Pre-deploy data steps"); legacy rows read as active until it backfills them.

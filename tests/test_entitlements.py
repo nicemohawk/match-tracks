@@ -54,7 +54,7 @@ def test_receipt_with_active_fake_verifier_returns_active_entitlement(client, ap
 
     app.config['ENTITLEMENT_VERIFIER'] = lambda jws_string: {
         'product_id': TEAM_PRODUCT_ID, 'original_transaction_id': 'otid-1',
-        'expires_at': future, 'environment': 'Sandbox'}
+        'expires_at': future, 'environment': 'Production'}  # uncapped (D14)
 
     response = client.post(f'/devices/{device_uuid}/receipt', json={'jws': 'whatever'}, headers=headers)
     assert response.status_code == 200

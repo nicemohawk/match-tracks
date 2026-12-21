@@ -67,6 +67,8 @@ LEGACY_REFERENCE_PREFIX = 'legacy-'
 # Grandfathered teams (T11-06): the row's ``source`` and ``product_id``.
 LEGACY_COMPLIMENTARY_SOURCE = 'legacy_complimentary'
 DEFAULT_ALLOWED_ENVIRONMENTS = ('Production', 'Sandbox')
+SANDBOX = 'Sandbox'
+DEFAULT_SANDBOX_MAX_DAYS = 7
 
 # Apple's marker extensions on StoreKit/App Store signing certificates.
 APPLE_STOREKIT_LEAF_OID = '1.2.840.113635.100.6.11.1'
@@ -94,10 +96,28 @@ def allowed_environments():
 
     ``ENTITLEMENT_ALLOWED_ENVIRONMENTS`` (iterable); default Production and
     Sandbox, because App Review purchases in Sandbox against the production
-    server. Set to just ``Production`` once review is done.
+    server at every review. ``ENTITLEMENT_SANDBOX_MAX_DAYS=0`` removes Sandbox.
     """
     configured = current_app.config.get('ENTITLEMENT_ALLOWED_ENVIRONMENTS')
-    return set(configured) if configured else set(DEFAULT_ALLOWED_ENVIRONMENTS)
+    environments = set(configured) if configured else set(DEFAULT_ALLOWED_ENVIRONMENTS)
+    if sandbox_max_days() <= 0:
+        environments.discard(SANDBOX)
+    return environments
+
+
+def sandbox_max_days():
+    return int(current_app.config.get('ENTITLEMENT_SANDBOX_MAX_DAYS', DEFAULT_SANDBOX_MAX_DAYS))
+
+
+def _capped_expiry(environment, expires_at, now, original_transaction_id):
+    """D14: a free Sandbox purchase (App Review, TestFlight) grants at most
+    ``ENTITLEMENT_SANDBOX_MAX_DAYS`` from when it is applied; logged so
+    Sandbox grants can be counted."""
+    if environment != SANDBOX:
+        return expires_at
+    current_app.logger.info('sandbox entitlement: originalTransactionId %s applied',
+                            original_transaction_id)
+    return min(expires_at, now + timedelta(days=sandbox_max_days()))
 
 
 def expected_bundle_id():
@@ -493,11 +513,13 @@ def team_features(team_code, now=None):
     Active while any attached team subscription is active; ``until`` is the
     latest moment such a subscription covers (None when unknown/not active).
     Otherwise a grandfathered team is active until the complimentary period
-    ends: a real subscription always takes precedence.
+    ends: a real subscription always takes precedence. An active Production
+    subscription also takes precedence over Sandbox ones (D14).
     """
     now = now or datetime.utcnow()
     until = None
     active = False
+    production_active = False
     complimentary = False
     if not team_code:
         return False, None
@@ -506,6 +528,10 @@ def team_features(team_code, now=None):
             complimentary = True
             continue
         if _kind_of(entitlement) != 'team' or not is_active(entitlement, now):
+            continue
+        if entitlement.environment != SANDBOX and not production_active:
+            production_active, until = True, None  # forget Sandbox coverage
+        elif entitlement.environment == SANDBOX and production_active:
             continue
         active = True
         covered_until = (entitlement.grace_until if entitlement.status == STATUS_GRACE
@@ -562,7 +588,7 @@ def entitlements_json(device_id):
 
     plus = None
     if plus_rows:
-        best = max(plus_rows, key=lambda row: (is_active(row, now),
+        best = max(plus_rows, key=lambda row: (is_active(row, now), row.environment != SANDBOX,
                                                row.expires_at or datetime.min))
         plus = {'product_id': best.product_id,
                 'status': effective_status(best, now),
@@ -595,9 +621,11 @@ def entitlements_json(device_id):
 # --- attaching a team subscription ----------------------------------------------
 
 def _team_covered_by_other(team_code, entitlement, now):
-    """True when a DIFFERENT active team subscription already covers the team."""
+    """True when a DIFFERENT active team subscription already covers the team.
+    Sandbox coverage never blocks a Production subscription (D14)."""
     return any(other.pk != entitlement.pk and _kind_of(other) == 'team'
                and is_active(other, now)
+               and (other.environment != SANDBOX or entitlement.environment == SANDBOX)
                for other in Entitlement.objects(team_code=team_code))
 
 
@@ -859,17 +887,20 @@ def submit_receipt(identifier):
         return jsonify({'reason': 'family_shared_not_supported'}), 403
 
     device_id = str(identifier).lower()
+    now = datetime.utcnow()
+    original_transaction_id = str(verified['original_transaction_id'])
     _, denial = _apply_receipt({
         'app_account_token': (str(verified['app_account_token']).lower()
                               if verified.get('app_account_token') else None),
         'product_id': verified['product_id'],
-        'original_transaction_id': str(verified['original_transaction_id']),
+        'original_transaction_id': original_transaction_id,
         'transaction_id': verified.get('transaction_id'),
-        'expires_at': verified['expires_at'],
+        'expires_at': _capped_expiry(verified.get('environment'), verified['expires_at'],
+                                     now, original_transaction_id),
         'environment': verified.get('environment'),
         'signed_at': verified.get('signed_at'),
         'revoked': bool(verified.get('revoked')),
-    }, device_id, datetime.utcnow())
+    }, device_id, now)
     if denial:
         reason, status = denial
         return jsonify({'reason': reason}), status
@@ -1206,6 +1237,8 @@ def receive_appstore_notification():
             outcome = 'family_shared_not_supported'
     if (outcome == 'recorded' and notification_type in HANDLED_NOTIFICATION_TYPES
             and transaction is not None and kind is not None):
+        transaction['expires_at'] = _capped_expiry(environment, transaction['expires_at'],
+                                                   now, original_transaction_id)
         entitlement = _entitlement_for(transaction['product_id'], kind,
                                        original_transaction_id, environment, token)
         if token and entitlement.app_account_token and token != entitlement.app_account_token:
