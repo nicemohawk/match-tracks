@@ -850,10 +850,12 @@ def _field_shareable_with(field, device_id):
     A field's outline is the raw perimeter one device walked, so a field only
     one device has observed could be a private place (a back garden). Such a
     field is shown to its own contributor only; everyone else sees it once a
-    second device has observed it, or when it was seeded from public imagery.
+    second device has observed it, or when it came from public imagery
+    (``seeded_origin`` stays set once a device confirms it; ``seeded`` does not).
     """
     contributors = set(field.contributing_device_ids or [])
-    return bool(field.seeded or len(contributors) > 1 or device_id in contributors)
+    return bool(field.seeded or field.seeded_origin
+                or len(contributors) > 1 or device_id in contributors)
 
 
 # NEARBY community fields

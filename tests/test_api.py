@@ -633,9 +633,24 @@ def test_seeded_fields_are_shown_to_every_device(client, admin_headers, device_k
     CommunityField(uuid=new_uuid(), rect_center_lat=latitude, rect_center_lon=longitude,
                    rect_length_m=100.0, rect_width_m=64.0, rect_heading_deg=0.0,
                    source='seeded', observation_count=0, confidence=0.2, seeded=True,
-                   contributing_device_ids=[]).save()
+                   seeded_origin=True, contributing_device_ids=[]).save()
     viewer_uuid = register_device(client, admin_headers, name='Viewer')
     viewer_headers = device_key('device-key-viewer', viewer_uuid)
-    response = client.get(f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000',
-                          headers=viewer_headers)
-    assert len(response.get_json()['fields']) == 1
+
+    def nearby_count():
+        response = client.get(f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000',
+                              headers=viewer_headers)
+        return len(response.get_json()['fields'])
+
+    assert nearby_count() == 1
+
+    # One device confirms the public pitch (S29-1): it stays public to strangers.
+    trainer_uuid = register_device(client, admin_headers, name='Trainer')
+    assert client.post(
+        f'/devices/{trainer_uuid}/fields/',
+        json={'fields': [make_field_payload(new_uuid(), '2026-07-13T09:00:00Z',
+                                            make_field_outline(latitude, longitude))]},
+        headers=device_key('device-key-seed-trainer', trainer_uuid)).status_code == 200
+    confirmed = CommunityField.objects(merged_into=None).get()
+    assert confirmed.seeded is False and confirmed.contributing_device_ids == [trainer_uuid]
+    assert nearby_count() == 1

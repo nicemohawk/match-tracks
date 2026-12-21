@@ -261,7 +261,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   (or traced), at GPS precision, and `rectangle`/`created_at` say where and when
   it was first trained, so a field only one device has observed could expose a
   private place (a back garden) and the person who trains there. A field is now
-  listed to a device only when it was seeded from satellite imagery, when at
+  listed to a device only when it came from satellite imagery (it stays public
+  after a device confirms it), when at
   least two distinct devices have observed it (trained outline or match track),
   or when the caller is one of its contributors. Previously every device saw
   every field. The response shape is unchanged; such fields are simply absent
