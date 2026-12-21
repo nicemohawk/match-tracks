@@ -115,11 +115,14 @@ restore; App Store purchases come back when the app re-posts receipts.
    members then as the only devices that may claim it or captain it when it is
    memberless. It needs nothing from steps 1–4 and they need nothing from it
    (it touches only `teams`, `players` and `device_teams`; step 2 reads only
-   team codes, and it creates or deletes no team). With the app stopped the
+   team codes, and it creates or deletes no team). With web at 0 the
    order doesn't matter, so it goes last, which keeps the existing step
    numbers that other sections cite. Re-runnable: if the window is interrupted
-   and the old build serves traffic again, re-run it before (or right after)
-   the push to cover teams created meanwhile. Until it runs, the new build
+   and the old build serves traffic again, re-run it before web is scaled up,
+   never after. Once the new build serves, an unmigrated legacy team reads as
+   `open`, so strangers who join before a late re-run would be recorded as
+   original members, and a captain's `PUT /join-policy` would make the
+   migration skip the team. Until it runs, the new build
    already refuses claims on unowned teams and captaincy of memberless legacy
    teams to strangers.
 
