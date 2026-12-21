@@ -1,5 +1,7 @@
 """Content reports (App Review 1.2): device submit + operator list/review."""
 
+from datetime import datetime, timedelta
+
 import pytest
 
 from match_tracks.models import ContentReport
@@ -99,3 +101,19 @@ def test_review_marks_reviewed_and_drops_from_open(client, device_headers, admin
 def test_review_unknown_report_is_404(client, admin_headers):
     response = client.post('/reports/nope/review', headers=admin_headers)
     assert response.status_code == 404
+
+
+def test_twenty_first_report_in_a_day_is_429_with_retry_after(client, device_headers):
+    """S04-4: at most 20 reports per reporting device per rolling day."""
+    ContentReport(report_id='aged-out', reporter_device_id=STANDARD_DEVICE_ID,
+                  target_type='other', reason='old',
+                  created_at=datetime.utcnow() - timedelta(days=1, minutes=1)).save()
+    for _ in range(20):
+        assert submit(client, device_headers).status_code == 201
+
+    response = submit(client, device_headers)
+    assert response.status_code == 429
+    assert response.get_json() == {'message': 'rate limit exceeded',
+                                   'reason': 'report_limit_reached'}
+    assert 0 < int(response.headers['Retry-After']) <= 24 * 60 * 60 + 1
+    assert ContentReport.objects(reporter_device_id=STANDARD_DEVICE_ID).count() == 21

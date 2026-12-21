@@ -37,15 +37,36 @@ JOIN_POLICIES = ('approval', 'open')
 
 # --- team code resolution (V3 §3 rotatable codes) --------------------------
 
+def _presented_code_variants(presented_code):
+    """Lookup keys for a presented code: as typed (trimmed), then upper-cased.
+
+    Server-minted codes are upper case, so a code typed in lower case still
+    resolves. The as-typed key comes first so a legacy mixed-case code (from
+    before codes were server-generated) keeps resolving exactly as stored.
+    """
+    trimmed = str(presented_code).strip()
+    upper_cased = trimmed.upper()
+    return [trimmed] if upper_cased == trimmed else [trimmed, upper_cased]
+
+
 def canonical_team_code(presented_code):
     """Map a presented join code to its team's immutable ``code``, or None.
 
     Resolves the live ``current_code`` and, within the 30-day grace, a rotated
     team's ``previous_code``. Pre-V3 teams (no ``current_code``) resolve by their
-    original code. Returns None for unknown or expired codes.
+    original code. Codes are case-insensitive (see ``_presented_code_variants``).
+    Returns None for unknown or expired codes.
     """
     if not presented_code:
         return None
+    for candidate in _presented_code_variants(presented_code):
+        resolved = _canonical_team_code_exact(candidate)
+        if resolved is not None:
+            return resolved
+    return None
+
+
+def _canonical_team_code_exact(presented_code):
     team = Team.objects(code=presented_code).first()
     if team is not None:
         if team.current_code and team.current_code != team.code:
@@ -91,8 +112,17 @@ def resolve_join(presented_code):
     """Classify a join code: ('ok', team) | ('rotated', team) | ('unknown', None).
 
     'rotated' means an old code whose team has moved on — joins are refused at
-    once (V3 §3), independent of the read grace.
+    once (V3 §3), independent of the read grace. Case-insensitive like
+    ``canonical_team_code``.
     """
+    for candidate in _presented_code_variants(presented_code):
+        status, team = _resolve_join_exact(candidate)
+        if status != 'unknown':
+            return status, team
+    return ('unknown', None)
+
+
+def _resolve_join_exact(presented_code):
     team = Team.objects(current_code=presented_code).first()
     if team is not None:
         return ('ok', team)

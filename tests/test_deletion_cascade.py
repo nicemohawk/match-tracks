@@ -3,13 +3,14 @@
 
 from match_tracks.models import (AuditLog, CommunityField, ContentReport,
                                  DeviceTeamMembership, IdempotencyRecord, MatchComment,
-                                 Team)
+                                 MatchEvent, Team)
 from tests.helpers import create_team, new_uuid
 
 
 def _delete(client, device_id):
     response = client.delete(f'/devices/{device_id}', headers={'X-Device-ID': device_id})
     assert response.status_code == 202, response.get_data(as_text=True)
+    return response
 
 
 def test_owned_team_becomes_unowned_and_captaincy_passes_on(client, membership):
@@ -102,3 +103,21 @@ def test_erasure_is_not_blocked_by_an_exhausted_write_bucket(app, client):
                        headers=headers).status_code == 429
 
     _delete(client, device_id)
+
+
+def test_erasure_reports_how_many_team_events_it_deleted(client):
+    """S01-3: the device's events on team timelines are deleted and counted;
+    untagged events are deleted but not counted; others' events stay."""
+    device_id = new_uuid()
+    for _ in range(2):
+        MatchEvent(event_uuid=new_uuid(), match_uuid='m', team_code='TEAM1',
+                   device_id=device_id).save()
+    MatchEvent(event_uuid=new_uuid(), match_uuid='m', team_code=None, device_id=device_id).save()
+    MatchEvent(event_uuid=new_uuid(), match_uuid='m', team_code='TEAM1',
+               device_id=new_uuid()).save()
+
+    body = _delete(client, device_id).get_json()
+
+    assert body['deleted_team_events'] == 2 and body['deletion_id']
+    assert MatchEvent.objects(device_id=device_id).count() == 0
+    assert MatchEvent.objects.count() == 1
