@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import entitlements, memberships, payload_limits
+from match_tracks import blocks, entitlements, memberships, payload_limits
 from match_tracks.auth import auth, effective_device_id, require_device_secret
 from match_tracks.models import MatchEvent, Player, Team
 from match_tracks.privacy import player_display_name
@@ -202,7 +202,11 @@ def get_team_events(code):
         for row in DeviceTeamMembership.objects(team_code=canonical, removed_at=None)}
 
     cutoff = datetime.utcnow() - timedelta(hours=since_hours)
-    rows = MatchEvent.objects(team_code=canonical, date__gte=cutoff).order_by('date')
+    rows = MatchEvent.objects(team_code=canonical, date__gte=cutoff,
+                              hidden_at=None).order_by('date')
+    blocked_device_ids = blocks.requesting_blocked_device_ids()
+    if blocked_device_ids:
+        rows = rows.filter(device_id__nin=blocked_device_ids)
 
     events = []
     for row in rows:
@@ -220,7 +224,7 @@ def get_team_events(code):
         }
         if row.note is not None:
             item['note'] = row.note
-        if row.coach_label is not None:
+        if row.coach_label is not None and row.coach_label_hidden_at is None:
             item['coach_label'] = row.coach_label
         if row.source is not None:
             item['source'] = row.source

@@ -1,0 +1,223 @@
+"""UGC moderation (App Review 1.2): operator hide via report review, and
+device-level blocking of other members."""
+
+from datetime import datetime
+
+import pytest
+
+from match_tracks.models import (ContentReport, DeviceBlock, DeviceTeamMembership,
+                                 Match, MatchComment, MatchEvent)
+
+TEAM = 'UGC-TEAM'
+DEVICE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'   # blocker / reporter
+DEVICE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'   # author of the content
+DEVICE_C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'   # third member
+MEMBER_A, MEMBER_B, MEMBER_C = 'member-a', 'member-b', 'member-c'
+MATCH_UUID = 'match-ugc'
+
+
+@pytest.fixture()
+def team(membership):
+    for device_id, member_id in ((DEVICE_A, MEMBER_A), (DEVICE_B, MEMBER_B),
+                                 (DEVICE_C, MEMBER_C)):
+        membership(device_id, TEAM)
+        DeviceTeamMembership.objects(device_id=device_id, team_code=TEAM).update(
+            set__member_id=member_id)
+    Match(uuid=MATCH_UUID, device_id=DEVICE_B, team_code=TEAM,
+          recorded_at=datetime.utcnow()).save()
+
+
+@pytest.fixture()
+def headers(device_key):
+    return {'a': device_key('key-a', DEVICE_A),
+            'b': device_key('key-b', DEVICE_B),
+            'c': device_key('key-c', DEVICE_C)}
+
+
+def add_comment(comment_id='comment-1', author_device=DEVICE_B):
+    MatchComment(uuid=comment_id, match_uuid=MATCH_UUID, team_code=TEAM,
+                 author_device=author_device, author_name='B', body='rude',
+                 posted_at=datetime.utcnow()).save()
+
+
+def add_event(event_id='event-1', device_id=DEVICE_B, note='offensive note',
+              coach_label='offensive label'):
+    MatchEvent(event_uuid=event_id, match_uuid=MATCH_UUID, team_code=TEAM,
+               device_id=device_id, kind='flag', date=datetime.utcnow(),
+               note=note, coach_label=coach_label, provisional=False).save()
+
+
+def comment_ids(client, request_headers):
+    response = client.get(f'/matches/{MATCH_UUID}/comments', headers=request_headers)
+    assert response.status_code == 200
+    return [comment['id'] for comment in response.get_json()['comments']]
+
+
+def team_events(client, request_headers):
+    response = client.get(f'/teams/{TEAM}/events', headers=request_headers)
+    assert response.status_code == 200
+    return {event['id']: event for event in response.get_json()['events']}
+
+
+def report_and_review(client, headers, admin_headers, target_type, target_id, action=None):
+    report = client.post(f'/devices/{DEVICE_A}/reports', headers=headers['a'],
+                         json={'target_type': target_type, 'target_id': target_id,
+                               'team_code': TEAM, 'reason': 'abusive'})
+    assert report.status_code == 201
+    report_id = report.get_json()['report_id']
+    body = {'action': action} if action else None
+    review = client.post(f'/reports/{report_id}/review', headers=admin_headers, json=body)
+    return report_id, review
+
+
+# --- operator hide ---------------------------------------------------------
+
+def test_hide_comment_removes_it_from_reads(client, team, headers, admin_headers):
+    add_comment('bad')
+    add_comment('good', author_device=DEVICE_C)
+    assert sorted(comment_ids(client, headers['a'])) == ['bad', 'good']
+
+    report_id, review = report_and_review(client, headers, admin_headers,
+                                          'match_comment', 'bad', 'hide')
+    assert review.status_code == 200
+    assert review.get_json()['status'] == 'actioned'
+    assert ContentReport.objects(report_id=report_id).first().status == 'actioned'
+    assert MatchComment.objects(uuid='bad').first().hidden_at is not None
+    assert comment_ids(client, headers['a']) == ['good']
+    assert comment_ids(client, headers['c']) == ['good']
+
+
+def test_hide_event_drops_it_from_timeline(client, team, headers, admin_headers):
+    add_event('bad-event')
+    add_event('ok-event', device_id=DEVICE_C)
+    _, review = report_and_review(client, headers, admin_headers,
+                                  'match_event', 'bad-event', 'hide')
+    assert review.status_code == 200
+    assert set(team_events(client, headers['a'])) == {'ok-event'}
+
+
+def test_hide_coach_annotation_blanks_label_only(client, team, headers, admin_headers):
+    add_event('annotated')
+    _, review = report_and_review(client, headers, admin_headers,
+                                  'coach_annotation', 'annotated', 'hide')
+    assert review.status_code == 200
+    event = team_events(client, headers['a'])['annotated']
+    assert 'coach_label' not in event
+    assert event['note'] == 'offensive note'
+
+
+def test_dismiss_leaves_content_visible(client, team, headers, admin_headers):
+    add_comment('stays')
+    add_event('stays-event')
+    for target_type, target_id, action in (('match_comment', 'stays', 'dismiss'),
+                                           ('match_event', 'stays-event', None)):
+        _, review = report_and_review(client, headers, admin_headers,
+                                      target_type, target_id, action)
+        assert review.status_code == 200
+        assert review.get_json()['status'] == 'reviewed'
+    assert comment_ids(client, headers['a']) == ['stays']
+    assert 'stays-event' in team_events(client, headers['a'])
+
+
+def test_hide_unsupported_target_is_400(client, team, headers, admin_headers):
+    report_id, review = report_and_review(client, headers, admin_headers,
+                                          'team_name', 'whatever', 'hide')
+    assert review.status_code == 400
+    assert review.get_json()['reason'] == 'hide_not_supported'
+    assert ContentReport.objects(report_id=report_id).first().status == 'open'
+
+
+def test_hide_missing_content_is_404(client, team, headers, admin_headers):
+    _, review = report_and_review(client, headers, admin_headers,
+                                  'match_comment', 'no-such-comment', 'hide')
+    assert review.status_code == 404
+    assert review.get_json()['reason'] == 'content_not_found'
+
+
+def test_invalid_review_action_is_400(client, team, headers, admin_headers):
+    add_comment('x')
+    _, review = report_and_review(client, headers, admin_headers,
+                                  'match_comment', 'x', 'delete')
+    assert review.status_code == 400
+
+
+# --- blocks ----------------------------------------------------------------
+
+def block(client, request_headers, member_id, device_id=DEVICE_A):
+    return client.post(f'/devices/{device_id}/blocks', headers=request_headers,
+                       json={'member_id': member_id})
+
+
+def test_block_filters_for_blocker_only(client, team, headers):
+    add_comment('from-b')
+    add_comment('from-c', author_device=DEVICE_C)
+    add_event('event-b')
+    add_event('event-c', device_id=DEVICE_C)
+
+    response = block(client, headers['a'], MEMBER_B)
+    assert response.status_code == 201
+    assert response.get_json()['member_id'] == MEMBER_B
+    assert 'device' not in str(response.get_json())
+
+    assert comment_ids(client, headers['a']) == ['from-c']
+    assert set(team_events(client, headers['a'])) == {'event-c'}
+    # A third member still sees everything.
+    assert sorted(comment_ids(client, headers['c'])) == ['from-b', 'from-c']
+    assert set(team_events(client, headers['c'])) == {'event-b', 'event-c'}
+
+
+def test_block_is_idempotent_and_listed(client, team, headers):
+    assert block(client, headers['a'], MEMBER_B).status_code == 201
+    assert block(client, headers['a'], MEMBER_B).status_code == 200
+    assert DeviceBlock.objects.count() == 1
+
+    listing = client.get(f'/devices/{DEVICE_A}/blocks', headers=headers['a'])
+    assert listing.status_code == 200
+    blocks = listing.get_json()['blocks']
+    assert [entry['member_id'] for entry in blocks] == [MEMBER_B]
+    assert blocks[0]['team_code'] == TEAM
+    assert blocks[0]['created_at'].endswith('Z')
+
+
+def test_unblock_restores_content(client, team, headers):
+    add_comment('from-b')
+    block(client, headers['a'], MEMBER_B)
+    assert comment_ids(client, headers['a']) == []
+
+    response = client.delete(f'/devices/{DEVICE_A}/blocks/{MEMBER_B}', headers=headers['a'])
+    assert response.status_code == 204
+    assert comment_ids(client, headers['a']) == ['from-b']
+    again = client.delete(f'/devices/{DEVICE_A}/blocks/{MEMBER_B}', headers=headers['a'])
+    assert again.status_code == 404
+
+
+def test_self_block_is_400(client, team, headers):
+    assert block(client, headers['a'], MEMBER_A).status_code == 400
+
+
+def test_unknown_member_is_404(client, team, headers):
+    response = block(client, headers['a'], 'nobody')
+    assert response.status_code == 404
+    assert response.get_json()['reason'] == 'member_not_found'
+
+
+def test_block_requires_device_secret(bare_client, team, headers):
+    response = bare_client.post(f'/devices/{DEVICE_A}/blocks', headers=headers['a'],
+                                json={'member_id': MEMBER_B})
+    assert response.status_code in (401, 403)
+    assert DeviceBlock.objects.count() == 0
+
+
+def test_cannot_block_as_another_device(client, team, headers):
+    assert block(client, headers['c'], MEMBER_B, device_id=DEVICE_A).status_code == 403
+
+
+def test_device_deletion_removes_blocks_both_ways(client, team, headers):
+    block(client, headers['a'], MEMBER_B)
+    block(client, headers['c'], MEMBER_B, device_id=DEVICE_C)
+    block(client, headers['b'], MEMBER_C, device_id=DEVICE_B)
+    assert DeviceBlock.objects.count() == 3
+
+    response = client.delete(f'/devices/{DEVICE_B}', headers=headers['b'])
+    assert response.status_code == 202
+    assert DeviceBlock.objects.count() == 0

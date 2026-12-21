@@ -11,7 +11,7 @@ from mongoengine import NotUniqueError
 from match_tracks import field_service, payload_limits
 from match_tracks.auth import auth, effective_device_id
 from match_tracks.memberships import actor_denial, generate_unique_team_code
-from match_tracks.models import (CommunityField, Device, DeviceSecret,
+from match_tracks.models import (CommunityField, Device, DeviceBlock, DeviceSecret,
                                  DeviceTeamMembership, Entitlement, JoinRequest,
                                  LiveStatus, Match, MatchComment, MatchEvent,
                                  Player, SeedRequest, Team, TeamLineup, TeamNext)
@@ -144,6 +144,8 @@ def delete_device_data(device_id):
     member_ids = {m.member_id for m in device_memberships if m.member_id}
     affected_teams = {m.team_code for m in device_memberships}
 
+    DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
+    DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     LiveStatus.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()

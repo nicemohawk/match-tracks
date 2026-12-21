@@ -204,6 +204,12 @@ class MatchEvent(db.Document):
     coach_label = db.StringField(null=True)         # coach annotation (§11)
     provisional = db.BooleanField(default=True)     # True = live-log only; False = reconciled
     created_at = db.DateTimeField(default=datetime.utcnow)
+    # Operator moderation (App Review 1.2): hiding the event drops it from reads;
+    # hiding only the annotation blanks coach_label while the event stays visible.
+    hidden_at = db.DateTimeField(null=True)
+    hidden_by = db.StringField(null=True)
+    coach_label_hidden_at = db.DateTimeField(null=True)
+    coach_label_hidden_by = db.StringField(null=True)
 
 
 class LiveStatus(db.Document):
@@ -237,6 +243,8 @@ class MatchComment(db.Document):
     posted_at = db.DateTimeField(default=datetime.utcnow)
     deleted = db.BooleanField(default=False)
     author_tombstoned = db.BooleanField(default=False)
+    hidden_at = db.DateTimeField(null=True)   # operator moderation (App Review 1.2)
+    hidden_by = db.StringField(null=True)
 
 
 class DeviceTeamMembership(db.Document):
@@ -386,6 +394,23 @@ class ContentReport(db.Document):
     created_at = db.DateTimeField(default=datetime.utcnow)
     reviewed_at = db.DateTimeField(null=True)
     reviewed_by = db.StringField(null=True)
+
+
+class DeviceBlock(db.Document):
+    """One device hiding another member's content from its own view.
+
+    The app names the blocked party by ``member_id``; the blocked device id is
+    resolved server-side and kept here so the block holds across teams. It never
+    leaves the server.
+    """
+    meta = {'collection': 'device_blocks',
+            'indexes': [{'fields': ['blocker_device_id', 'blocked_member_id'], 'unique': True},
+                        'blocked_device_id']}
+    blocker_device_id = db.StringField(required=True)
+    blocked_member_id = db.StringField(required=True)
+    blocked_device_id = db.StringField(required=True)
+    team_code = db.StringField(null=True)
+    created_at = db.DateTimeField(default=datetime.utcnow)
 
 
 class AuditLog(db.Document):

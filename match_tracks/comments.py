@@ -10,7 +10,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks import entitlements, memberships
+from match_tracks import blocks, entitlements, memberships
 from match_tracks.auth import auth, current_principal, effective_device_id
 from match_tracks.models import Match, MatchComment, Player
 from match_tracks.privacy import display_name, player_display_name
@@ -90,7 +90,11 @@ def list_comments(match_uuid):
         return access_denial
 
     query = MatchComment.objects(
-        match_uuid=str(match_uuid).lower(), deleted=False).order_by('posted_at')
+        match_uuid=str(match_uuid).lower(), deleted=False,
+        hidden_at=None).order_by('posted_at')
+    blocked_device_ids = blocks.requesting_blocked_device_ids()
+    if blocked_device_ids:
+        query = query.filter(author_device__nin=blocked_device_ids)
 
     after_id = request.args.get('after')
     if after_id:

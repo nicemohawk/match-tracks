@@ -1,0 +1,102 @@
+"""Device-level blocking of other team members (App Review guideline 1.2).
+
+A device blocks a teammate by the opaque ``member_id`` the app already sees;
+the blocked device id is resolved and stored server-side only. Read paths that
+return teammates' content call ``blocked_device_ids`` to omit it for the blocker.
+"""
+
+from flask import Blueprint, jsonify, request
+
+from match_tracks.auth import auth, effective_device_id
+from match_tracks.memberships import actor_denial
+from match_tracks.models import DeviceBlock, DeviceTeamMembership
+from match_tracks.rate_limit import rate_limited
+
+blocks_blueprint = Blueprint('blocks', __name__)
+
+TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
+
+
+def blocked_device_ids(blocker_device_id):
+    """Device ids the given device has blocked (empty when none / no device)."""
+    if not blocker_device_id:
+        return []
+    return [block.blocked_device_id for block in
+            DeviceBlock.objects(blocker_device_id=str(blocker_device_id).lower())]
+
+
+def requesting_blocked_device_ids():
+    """Blocked device ids for the calling device (empty for admin/device-less callers)."""
+    return blocked_device_ids(effective_device_id())
+
+
+def _block_json(block):
+    return {
+        'member_id': block.blocked_member_id,
+        'team_code': block.team_code,
+        'created_at': block.created_at.strftime(TIMESTAMP_FORMAT),
+    }
+
+
+# BLOCK a teammate by member id (idempotent)
+@blocks_blueprint.route('/devices/<identifier>/blocks', methods=['POST'])
+@auth.login_required
+@rate_limited('write')
+def create_block(identifier):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
+    blocker_device_id = str(identifier).lower()
+    member_id = (request.get_json(silent=True) or {}).get('member_id')
+    if not isinstance(member_id, str) or not member_id:
+        return jsonify({'reason': 'member_id_required'}), 400
+
+    membership = DeviceTeamMembership.objects(member_id=member_id).first()
+    if membership is None:
+        return jsonify({'reason': 'member_not_found'}), 404
+    if membership.device_id == blocker_device_id:
+        return jsonify({'reason': 'cannot_block_self'}), 400
+
+    existing = DeviceBlock.objects(blocker_device_id=blocker_device_id,
+                                   blocked_member_id=member_id).first()
+    if existing is not None:
+        return jsonify(_block_json(existing)), 200
+
+    block = DeviceBlock(blocker_device_id=blocker_device_id,
+                        blocked_member_id=member_id,
+                        blocked_device_id=membership.device_id,
+                        team_code=membership.team_code)
+    block.save()
+    return jsonify(_block_json(block)), 201
+
+
+# UNBLOCK
+@blocks_blueprint.route('/devices/<identifier>/blocks/<member_id>', methods=['DELETE'])
+@auth.login_required
+@rate_limited('write')
+def delete_block(identifier, member_id):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
+    block = DeviceBlock.objects(blocker_device_id=str(identifier).lower(),
+                                blocked_member_id=member_id).first()
+    if block is None:
+        return jsonify({'reason': 'block_not_found'}), 404
+    block.delete()
+    return '', 204
+
+
+# LIST the device's blocks
+@blocks_blueprint.route('/devices/<identifier>/blocks', methods=['GET'])
+@auth.login_required
+@rate_limited('read')
+def list_blocks(identifier):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
+    blocks = DeviceBlock.objects(
+        blocker_device_id=str(identifier).lower()).order_by('created_at')
+    return jsonify({'blocks': [_block_json(block) for block in blocks]})
