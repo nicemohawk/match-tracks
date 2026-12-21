@@ -59,27 +59,13 @@ def test_save_match_survives_concurrent_insert(app, monkeypatch):
     assert rows.first().team_code == 'NEW'   # our values applied over the winner
 
 
-def test_ensure_team_tolerates_concurrent_create(app, monkeypatch):
-    code = 'RACE-TEAM'
-    real_save = Team.save
-
-    def flaky_save(self, *args, **kwargs):
-        real_save(Team(code=code, name=None))  # concurrent winner
-        raise NotUniqueError('dup code')
-
-    monkeypatch.setattr(Team, 'save', flaky_save)
-    routes._ensure_team(code)  # must not raise
-    monkeypatch.setattr(Team, 'save', real_save)
-
-    assert Team.objects(code=code).count() == 1
-
-
-def test_ingest_batch_with_shared_player_and_team_is_idempotent(client, admin_headers):
+def test_ingest_batch_with_shared_player_and_team_is_idempotent(client, admin_headers, membership):
     """Sequential sanity: many sessions for one device sharing a player/team
     upsert cleanly to a single Player/Team and one Match each."""
     from tests.helpers import (make_extended_session_payload, make_match_track,
                                new_uuid, register_device)
     device_uuid = register_device(client, admin_headers)
+    membership(device_uuid, 'SHARED')
     for _ in range(5):
         payload = make_extended_session_payload(
             new_uuid(), '2026-07-14T02:00:00Z',

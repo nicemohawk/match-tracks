@@ -8,8 +8,7 @@ from other test files sharing the process.
 """
 
 from match_tracks.models import DeviceTeamMembership, Player, Team
-from tests.helpers import (create_team, make_extended_session_payload, make_match_track,
-                           new_uuid, register_device)
+from tests.helpers import (create_team)
 
 VENUE_LAT, VENUE_LON = 39.0, -82.0
 
@@ -189,23 +188,3 @@ def test_get_visibility_and_members(client, device_headers, device_key):
     assert view.status_code == 200
     member_ids = [member['member_id'] for member in view.get_json()['members']]
     assert len(member_ids) == 1 and all(member_ids)  # the device_teams member
-
-
-# 9. Auto-create intact: a session tagging a new team still 200, unowned/unarchived.
-def test_session_still_autocreates_unowned_team(client, admin_headers, device_key):
-    device_uuid = register_device(client, admin_headers)
-    headers = device_key('tadmin-sess-key', device_uuid)
-    code = 'tadmin-autocreate'
-
-    payload = make_extended_session_payload(
-        new_uuid(), '2026-07-13T09:00:00Z',
-        make_match_track(VENUE_LAT, VENUE_LON, num_points=5),
-        team_code=code, player_name='Auto Player')
-    response = client.post(f'/devices/{device_uuid}/sessions/',
-                           json={'sessions': [payload]}, headers=headers)
-    assert response.status_code == 200
-
-    team = Team.objects(code=code).first()
-    assert team is not None
-    assert team.owner_device_id is None
-    assert team.archived is False

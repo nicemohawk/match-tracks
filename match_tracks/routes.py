@@ -7,7 +7,7 @@ from mongoengine.connection import get_connection
 
 from match_tracks import app
 from match_tracks import field_service, geometry, payload_limits
-from match_tracks.auth import device_auth_required
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.db import first_or_404
 from match_tracks.models import (Device, DeviceSchema, SessionSchema, FieldSchema,
                                  Match, Team, Player, CommunityField)
@@ -54,19 +54,6 @@ def _get_or_create_device(identifier):
         return Device.objects(vendor_identifier=vendor_identifier).first()
 
 
-def _ensure_team(team_code):
-    """Create a stub Team row the first time a code is referenced, tolerating a
-    concurrent create (two uploads for a brand-new team code at once)."""
-    from mongoengine import NotUniqueError
-
-    if not team_code or Team.objects(code=team_code).first() is not None:
-        return
-    try:
-        Team(code=team_code, name=None).save()
-    except NotUniqueError:
-        pass  # another request created it first — fine
-
-
 def _upsert_player(device_id, player_name, team_code):
     """Last-write-wins Player upsert keyed by device, safe against a concurrent
     first-insert. Without this, two simultaneous uploads for a new device both
@@ -108,6 +95,8 @@ def _save_match_record(match_uuid, existing_match, field_values):
     match = Match.objects(uuid=match_uuid).first()
     if match is None:
         raise RuntimeError('match vanished after duplicate-key on insert')
+    if match.device_id != field_values.get('device_id'):
+        return  # another device's upload won the race for this uuid; never overwrite it
     for key, value in field_values.items():
         setattr(match, key, value)
     match.save()
@@ -177,6 +166,9 @@ def create_device():
     # Normalize the client-generated id to lowercase (see _normalized_device_id).
     if created_device.vendor_identifier:
         created_device.vendor_identifier = created_device.vendor_identifier.lower()
+        # A device may only register (or rename) itself.
+        if created_device.vendor_identifier != effective_device_id():
+            return jsonify({'reason': 'not_your_device'}), 403
 
     # Idempotent registration: a device may already exist because a session or
     # field upload auto-provisioned it. Update rather than fail the unique index.
@@ -238,7 +230,9 @@ def update_device(identifier):
     if 'name' in json_data:
         device.name = json_data['name']
     if 'vendor_identifier' in json_data:
-        device.vendor_identifier = json_data['vendor_identifier'].lower()
+        # The row's id is the authenticated device's identity: it may be restated, never changed.
+        if str(json_data['vendor_identifier']).lower() != device.vendor_identifier:
+            return jsonify({'reason': 'not_your_device'}), 403
 
     device.save()
 
@@ -292,10 +286,13 @@ def add_session(identifier):
     device = _get_or_create_device(identifier)
     device_id = device.vendor_identifier.lower()
 
-    # --- V2: the uploading device must belong to any team it tags (§6) ---
-    membership_denial = _validate_session_team_memberships(device_id, json_data)
-    if membership_denial:
-        return membership_denial
+    # A match uuid already stored for another device is never overwritten: skip it.
+    json_data, rejected_sessions = _split_off_taken_sessions(device_id, json_data)
+
+    # --- V2: a tag is kept only for teams the uploading device is an active
+    # member of (§6); every other tag is dropped. Uploads never create teams or
+    # memberships. ---
+    untagged_sessions = _drop_unauthorized_team_tags(device_id, json_data)
 
     # --- Legacy embedded write: unchanged response shape ---
     sessions = device.sessions
@@ -325,45 +322,61 @@ def add_session(identifier):
     for session_dict in json_data:
         _upsert_match_from_session(device_id, session_dict)
 
-    return jsonify({'added_sessions': result})
+    return jsonify({'added_sessions': result,
+                    'untagged_sessions': untagged_sessions,
+                    'rejected_sessions': rejected_sessions})
 
 
-def _validate_session_team_memberships(device_id, session_dicts):
-    """400 when the device tags a team it doesn't belong to (V2 §6).
-
-    A device with no memberships anywhere (no rows, no
-    legacy default team) is auto-joined to the tagged team — smooth V1→V2
-    migration for solo users.
-    """
-    from mongoengine import NotUniqueError
-
-    from match_tracks.memberships import is_member
-    from match_tracks.models import DeviceTeamMembership
-
-    # Evaluate the whole batch against the pre-request state first, so a
-    # denial partway through never leaves an auto-join half-applied.
-    has_any_membership = (
-        DeviceTeamMembership.objects(device_id=device_id).first() is not None
-        or Player.objects(device_id=device_id, team_code__ne=None).first() is not None)
-
-    teams_to_join = []
+def _split_off_taken_sessions(device_id, session_dicts):
+    """``(sessions to ingest, rejected)``: sessions whose match uuid belongs to
+    another device are rejected with reason ``uuid_taken`` (M-4)."""
+    session_uuids = {
+        str(session_dict['uuid']).lower() for session_dict in session_dicts
+        if isinstance(session_dict, dict) and session_dict.get('uuid')}
+    taken_uuids = {
+        match.uuid for match in Match.objects(uuid__in=list(session_uuids))
+        if match.device_id != device_id}
+    accepted, rejected = [], []
     for session_dict in session_dicts:
-        team_code = session_dict.get('team_code')
-        if not team_code or is_member(device_id, team_code):
+        session_uuid = (str(session_dict['uuid']).lower()
+                        if isinstance(session_dict, dict) and session_dict.get('uuid') else None)
+        if session_uuid in taken_uuids:
+            rejected.append({'uuid': session_uuid, 'reason': 'uuid_taken'})
+        else:
+            accepted.append(session_dict)
+    return accepted, rejected
+
+
+def _drop_unauthorized_team_tags(device_id, session_dicts):
+    """Rewrite each session's ``team_code`` in place and list the untagged uuids.
+
+    A tag survives, resolved to the team's canonical code, only when the device
+    is an active member of that team. Anything else (unknown code, another
+    team, pending/declined/removed) is dropped so the match is stored untagged.
+    Nothing is created or joined here.
+    """
+    from match_tracks.memberships import canonical_team_code, is_member, removed_membership
+
+    kept_code_by_tag = {}
+    untagged_uuids = []
+    for session_dict in session_dicts:
+        if not isinstance(session_dict, dict) or not session_dict.get('team_code'):
             continue
-        if has_any_membership:
-            return jsonify({'reason': 'not_a_member'}), 400
-        if team_code not in teams_to_join:
-            teams_to_join.append(team_code)
-
-    for team_code in teams_to_join:
-        _ensure_team(team_code)
-        try:
-            DeviceTeamMembership(device_id=device_id, team_code=team_code).save()
-        except NotUniqueError:
-            pass  # a concurrent auto-join for the same (device, team) won — fine
-
-    return None
+        tag = session_dict['team_code']
+        if not isinstance(tag, str):
+            kept_code = None
+        elif tag in kept_code_by_tag:
+            kept_code = kept_code_by_tag[tag]
+        else:
+            canonical = canonical_team_code(tag)
+            kept_code = canonical if (
+                canonical and is_member(device_id, canonical)
+                and not removed_membership(device_id, canonical)) else None
+            kept_code_by_tag[tag] = kept_code
+        session_dict['team_code'] = kept_code
+        if kept_code is None and session_dict.get('uuid'):
+            untagged_uuids.append(str(session_dict['uuid']).lower())
+    return untagged_uuids
 
 
 def _upsert_match_from_session(device_id, session_dict):
@@ -374,6 +387,8 @@ def _upsert_match_from_session(device_id, session_dict):
     match_uuid = str(match_uuid).lower()
 
     existing_match = Match.objects(uuid=match_uuid).first()
+    if existing_match is not None and existing_match.device_id != device_id:
+        return  # the uuid belongs to another device (M-4)
     is_new = existing_match is None
 
     team_code = session_dict.get('team_code')
@@ -398,8 +413,8 @@ def _upsert_match_from_session(device_id, session_dict):
     elif field_uuid_value is None:
         field_uuid_value = existing_match.field_uuid
 
-    # Team stub + last-write-wins Player upsert (both concurrency-safe).
-    _ensure_team(team_code)
+    # Last-write-wins Player upsert (concurrency-safe). ``team_code`` is already
+    # limited to a team the device belongs to.
     _upsert_player(device_id, player_name, team_code)
 
     from match_tracks.sports_config import normalized_sport_id

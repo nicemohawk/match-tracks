@@ -168,10 +168,10 @@ def test_removed_member_blocked_until_restored(client, device_key):
     assert read.get_json() == {'reason': 'removed'}
     assert client.get(f'/teams/{code}/stats', headers=victim).status_code == 403
 
-    # Uploads tagging the team are refused with not_a_member.
+    # Uploads tagging the team are stored untagged.
     upload = _upload(client, victim, 'd4e1bedc-fd2b-5ca2-8019-9a502013718a', code)
-    assert upload.status_code == 400
-    assert upload.get_json() == {'reason': 'not_a_member'}
+    assert upload.status_code == 200
+    assert len(upload.get_json()['untagged_sessions']) == 1
 
     # Rejoining the same code is refused with reason "removed".
     rejoin = _join(client, victim, 'd4e1bedc-fd2b-5ca2-8019-9a502013718a', code)
@@ -518,7 +518,7 @@ def test_next_round_trip_and_expiry(client, device_key):
 def test_team_matches_group_by_two_hour_window(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-mm-cap-key', 'e5feb78a-a9c7-56d7-b3b9-34497f77054c')
     other = _secret_headers(client, device_key, 'v3-mm-o-key', 'be5d45d8-1c23-589f-9b08-3fe23b11485d')
-    code = 'v3-matches-team'
+    code = create_team(client)
     _join(client, cap, 'e5feb78a-a9c7-56d7-b3b9-34497f77054c', code)
     _join(client, other, 'be5d45d8-1c23-589f-9b08-3fe23b11485d', code)
 
@@ -549,7 +549,7 @@ def test_team_matches_group_by_two_hour_window(client, device_key):
 
 def test_team_matches_null_not_zero_for_unknown_stats(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-mn-key', 'd9ba817a-e7e3-5b01-a58d-8c0fd595c1e4')
-    code = 'v3-matchnull-team'
+    code = create_team(client)
     _join(client, cap, 'd9ba817a-e7e3-5b01-a58d-8c0fd595c1e4', code)
     # Upload with no stats and no events → unknown fields are null, not 0.
     _upload(client, cap, 'd9ba817a-e7e3-5b01-a58d-8c0fd595c1e4', code, player_name='Cap')
