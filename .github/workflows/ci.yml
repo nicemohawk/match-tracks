@@ -24,7 +24,8 @@ jobs:
       - name: Run tests
         env:
           ENV: test
-        run: pipenv run pytest tests/ -q
+          PYTHONPATH: .
+        run: pipenv run python -m pytest tests/ -q
 
   lint:
     runs-on: ubuntu-latest
