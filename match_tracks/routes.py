@@ -6,7 +6,7 @@ from marshmallow import ValidationError, EXCLUDE
 from mongoengine.connection import get_connection
 
 from match_tracks import app
-from match_tracks import field_service, geometry
+from match_tracks import field_service, geometry, payload_limits
 from match_tracks.auth import auth, current_principal
 from match_tracks.db import first_or_404
 from match_tracks.models import (Device, DeviceSchema, SessionSchema, FieldSchema,
@@ -161,6 +161,7 @@ def health():
 # CREATE single device
 @app.route('/devices/', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def create_device():
     json_data = request.get_json()
 
@@ -194,6 +195,7 @@ def create_device():
 # READ single device
 @app.route('/devices/<uuid:identifier>/', methods=['GET'])
 @auth.login_required
+@rate_limited('read')
 def get_device(identifier):
     from match_tracks.memberships import actor_denial
     denial = actor_denial(identifier)
@@ -210,6 +212,7 @@ def get_device(identifier):
 # UPDATE single device by vendor_identifier
 @app.route('/devices/<uuid:identifier>/', methods=['PUT'])
 @auth.login_required
+@rate_limited('write')
 def update_device(identifier):
     from match_tracks.memberships import actor_denial
     denial = actor_denial(identifier)
@@ -250,6 +253,7 @@ def update_device(identifier):
 # READ device sessions
 @app.route('/devices/<identifier>/sessions/', methods=['GET'])
 @auth.login_required
+@rate_limited('read')
 def get_device_sessions(identifier):
     from match_tracks.memberships import actor_denial
     denial = actor_denial(identifier)
@@ -281,6 +285,10 @@ def add_session(identifier):
     denial = actor_denial(identifier)
     if denial:
         return denial
+
+    limit_denial = payload_limits.check_sessions(json_data)
+    if limit_denial:
+        return limit_denial
 
     device = _get_or_create_device(identifier)
     device_id = device.vendor_identifier.lower()
@@ -428,6 +436,7 @@ def _upsert_match_from_session(device_id, session_dict):
 # READ device fields
 @app.route('/devices/<identifier>/fields/', methods=['GET'])
 @auth.login_required
+@rate_limited('read')
 def get_device_fields(identifier):
     from match_tracks.memberships import actor_denial
     denial = actor_denial(identifier)
@@ -456,6 +465,10 @@ def add_fields(identifier):
     denial = actor_denial(identifier)
     if denial:
         return denial
+
+    limit_denial = payload_limits.check_fields(json_data)
+    if limit_denial:
+        return limit_denial
 
     device = _get_or_create_device(identifier)
 

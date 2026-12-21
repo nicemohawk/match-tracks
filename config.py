@@ -38,6 +38,21 @@ class Config(object):
     DEVICE_SECRET_DUAL_ACCEPT = os.environ.get('DEVICE_SECRET_DUAL_ACCEPT', '0') in ('1', 'true', 'True')
 
 
+    # --- Request-abuse limits ---
+    # Flask answers 413 for any request body larger than this (bytes).
+    MAX_CONTENT_LENGTH = int(os.environ.get('MAX_CONTENT_LENGTH', 2 * 1024 * 1024))
+    # How many reverse proxies sit in front of the app and append to
+    # X-Forwarded-*. 0 trusts nothing (remote_addr is the socket peer). Set to 1
+    # behind dokku's nginx so the rate limiter keys on the real client IP.
+    TRUSTED_PROXY_COUNT = int(os.environ.get('TRUSTED_PROXY_COUNT', 0))
+    # Per-request payload caps; exceeding one is a 400 (see match_tracks/payload_limits.py).
+    MAX_TRACK_POINTS = int(os.environ.get('MAX_TRACK_POINTS', 50000))  # points per track
+    MAX_EVENTS_PER_REQUEST = int(os.environ.get('MAX_EVENTS_PER_REQUEST', 2000))  # events per session / live post
+    MAX_STRING_LENGTH = int(os.environ.get('MAX_STRING_LENGTH', 4000))  # any free-text field
+    # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
+    RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
+
+
 class ProductionConfig(Config):
     MONGODB_HOST = os.environ.get('MONGO_URL', None)
     # Admin keys {key: label} and device keys {key: device_id}, from the env so

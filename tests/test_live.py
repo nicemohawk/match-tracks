@@ -26,10 +26,10 @@ def _live_body(**overrides):
 
 def test_accepted_post_is_204_and_appears_in_team_live(app, client, device_key, membership):
     team_code = 'LIVE-ACCEPT'
-    device_headers = device_key('key-accept', 'dev-accept')
-    membership('dev-accept', team_code)
+    device_headers = device_key('key-accept', '2d15abf3-bbc6-58d6-bee5-1849a3d43e11')
+    membership('2d15abf3-bbc6-58d6-bee5-1849a3d43e11', team_code)
 
-    response = client.post('/devices/dev-accept/live', headers=device_headers,
+    response = client.post('/devices/2d15abf3-bbc6-58d6-bee5-1849a3d43e11/live', headers=device_headers,
                            json=_live_body(team_code=team_code))
     assert response.status_code == 204
     assert response.get_data() == b''
@@ -52,24 +52,24 @@ def test_accepted_post_is_204_and_appears_in_team_live(app, client, device_key, 
 def test_sequence_replay_and_regression_are_stale_and_do_not_write(app, client, device_key,
                                                                    membership):
     team_code = 'LIVE-SEQ'
-    device_headers = device_key('key-seq', 'dev-seq')
-    membership('dev-seq', team_code)
+    device_headers = device_key('key-seq', '2796d4f0-d931-5d71-b450-68ce4745fa4e')
+    membership('2796d4f0-d931-5d71-b450-68ce4745fa4e', team_code)
 
-    first = client.post('/devices/dev-seq/live', headers=device_headers,
+    first = client.post('/devices/2796d4f0-d931-5d71-b450-68ce4745fa4e/live', headers=device_headers,
                         json=_live_body(team_code=team_code, sequence=5, distance_m=100.0))
     assert first.status_code == 204
 
-    replay = client.post('/devices/dev-seq/live', headers=device_headers,
+    replay = client.post('/devices/2796d4f0-d931-5d71-b450-68ce4745fa4e/live', headers=device_headers,
                          json=_live_body(team_code=team_code, sequence=5, distance_m=999.0))
     assert replay.status_code == 200
     assert replay.get_json() == {'stale': True}
 
-    regression = client.post('/devices/dev-seq/live', headers=device_headers,
+    regression = client.post('/devices/2796d4f0-d931-5d71-b450-68ce4745fa4e/live', headers=device_headers,
                              json=_live_body(team_code=team_code, sequence=3, distance_m=888.0))
     assert regression.status_code == 200
     assert regression.get_json() == {'stale': True}
 
-    stored = LiveStatus.objects(device_id='dev-seq').first()
+    stored = LiveStatus.objects(device_id='2796d4f0-d931-5d71-b450-68ce4745fa4e').first()
     assert stored.sequence == 5
     assert stored.distance_m == 100.0
 
@@ -77,18 +77,18 @@ def test_sequence_replay_and_regression_are_stale_and_do_not_write(app, client, 
 def test_different_match_uuid_with_lower_sequence_overwrites(app, client, device_key,
                                                              membership):
     team_code = 'LIVE-NEWMATCH'
-    device_headers = device_key('key-newmatch', 'dev-newmatch')
-    membership('dev-newmatch', team_code)
+    device_headers = device_key('key-newmatch', '77d11b77-e678-528d-a233-b09a63ea4ed8')
+    membership('77d11b77-e678-528d-a233-b09a63ea4ed8', team_code)
 
-    first = client.post('/devices/dev-newmatch/live', headers=device_headers,
+    first = client.post('/devices/77d11b77-e678-528d-a233-b09a63ea4ed8/live', headers=device_headers,
                         json=_live_body(team_code=team_code, match_uuid='match-a', sequence=5))
     assert first.status_code == 204
 
-    second = client.post('/devices/dev-newmatch/live', headers=device_headers,
+    second = client.post('/devices/77d11b77-e678-528d-a233-b09a63ea4ed8/live', headers=device_headers,
                          json=_live_body(team_code=team_code, match_uuid='match-b', sequence=1))
     assert second.status_code == 204
 
-    stored = LiveStatus.objects(device_id='dev-newmatch').first()
+    stored = LiveStatus.objects(device_id='77d11b77-e678-528d-a233-b09a63ea4ed8').first()
     assert stored.match_uuid == 'match-b'
     assert stored.sequence == 1
 
@@ -134,8 +134,8 @@ def test_consent_gated_player_is_excluded(app, client, admin_headers):
 
 
 def test_non_member_device_cannot_post_live(app, client, device_key):
-    device_headers = device_key('key-outsider', 'dev-outsider')
-    response = client.post('/devices/dev-outsider/live', headers=device_headers,
+    device_headers = device_key('key-outsider', 'e616bf6b-8b87-54e5-8ffb-31f737c052d9')
+    response = client.post('/devices/e616bf6b-8b87-54e5-8ffb-31f737c052d9/live', headers=device_headers,
                            json=_live_body(team_code='LIVE-NOTMINE'))
     assert response.status_code == 403
     assert response.get_json() == {'reason': 'not_a_member'}
@@ -145,9 +145,9 @@ def test_device_cannot_post_for_a_different_device(app, client, device_key, memb
     team_code = 'LIVE-WRONGDEV'
     device_headers = device_key('key-devx', 'dev-x')
     membership('dev-x', team_code)
-    membership('dev-y', team_code)
+    membership('f1625dba-28ac-54f5-9921-d0eff77f0b5d', team_code)
 
-    response = client.post('/devices/dev-y/live', headers=device_headers,
+    response = client.post('/devices/f1625dba-28ac-54f5-9921-d0eff77f0b5d/live', headers=device_headers,
                            json=_live_body(team_code=team_code))
     assert response.status_code == 403
 
@@ -157,10 +157,10 @@ def test_live_is_free_even_with_entitlements_enforced(app, client, device_key, m
     # entitlement gate is removed from live (it stays only on §11 annotation).
     app.config['ENTITLEMENTS_ENFORCED'] = True
     team_code = 'LIVE-ENTITLE'
-    device_headers = device_key('key-entitle', 'dev-entitle')
-    membership('dev-entitle', team_code)
+    device_headers = device_key('key-entitle', '1b6f9e0d-c6df-539d-924f-a55a98ae8fa0')
+    membership('1b6f9e0d-c6df-539d-924f-a55a98ae8fa0', team_code)
 
-    without = client.post('/devices/dev-entitle/live', headers=device_headers,
+    without = client.post('/devices/1b6f9e0d-c6df-539d-924f-a55a98ae8fa0/live', headers=device_headers,
                           json=_live_body(team_code=team_code))
     assert without.status_code == 204
 
@@ -171,14 +171,14 @@ def test_live_is_free_even_with_entitlements_enforced(app, client, device_key, m
 def test_live_rate_limit_returns_429(app, client, device_key, membership):
     app.config['RATE_LIMIT_LIVE_PER_MINUTE'] = 2
     team_code = 'LIVE-RATE'
-    device_headers = device_key('key-rate', 'dev-rate')
-    membership('dev-rate', team_code)
+    device_headers = device_key('key-rate', '465e5883-b967-56af-b47c-eb4201fc32c2')
+    membership('465e5883-b967-56af-b47c-eb4201fc32c2', team_code)
 
-    first = client.post('/devices/dev-rate/live', headers=device_headers,
+    first = client.post('/devices/465e5883-b967-56af-b47c-eb4201fc32c2/live', headers=device_headers,
                         json=_live_body(team_code=team_code, sequence=1))
-    second = client.post('/devices/dev-rate/live', headers=device_headers,
+    second = client.post('/devices/465e5883-b967-56af-b47c-eb4201fc32c2/live', headers=device_headers,
                          json=_live_body(team_code=team_code, sequence=2))
-    third = client.post('/devices/dev-rate/live', headers=device_headers,
+    third = client.post('/devices/465e5883-b967-56af-b47c-eb4201fc32c2/live', headers=device_headers,
                         json=_live_body(team_code=team_code, sequence=3))
 
     assert first.status_code == 204

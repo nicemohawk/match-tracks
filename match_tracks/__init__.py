@@ -37,6 +37,14 @@ if env == "prod":
         raise RuntimeError(
             "ENV=prod requires " + ", ".join(missing_settings) + "; refusing to start")
 
+trusted_proxy_count = app.config.get('TRUSTED_PROXY_COUNT') or 0
+if trusted_proxy_count > 0:
+    # Trust exactly this many proxy hops so request.remote_addr (the rate
+    # limiter's identity for keyless requests) is the real client IP.
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=trusted_proxy_count,
+                            x_proto=trusted_proxy_count, x_host=trusted_proxy_count)
+
 db_module.init_app(app)
 
 from . import routes
@@ -52,6 +60,9 @@ from match_tracks.entitlements import entitlements_blueprint
 from match_tracks.seeding import seeding_blueprint
 from match_tracks.events import events_blueprint
 from match_tracks.teams import teams_blueprint
+
+from match_tracks.auth import reject_invalid_device_ids
+app.before_request(reject_invalid_device_ids)
 
 app.register_blueprint(live_blueprint)
 app.register_blueprint(comments_blueprint)

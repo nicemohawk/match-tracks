@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import entitlements, memberships
+from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import auth, effective_device_id, require_device_secret
 from match_tracks.models import MatchEvent, Player, Team
 from match_tracks.privacy import player_display_name
@@ -259,6 +259,9 @@ def annotate_event(match_uuid, event_id):
 
     body = request.get_json(silent=True) or {}
     label = body.get('label')
+    limit_denial = payload_limits.check_string(label, 'label')
+    if limit_denial:
+        return limit_denial
     row.coach_label = label.strip() if isinstance(label, str) and label.strip() else None
     row.save()
 

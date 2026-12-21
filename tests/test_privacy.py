@@ -38,7 +38,7 @@ def test_display_name_unchanged_when_not_initials_only():
 # --- consent -------------------------------------------------------------
 
 def test_consent_acknowledged_true_returns_200_and_creates_player(client, device_key):
-    device_uuid = 'privtest-consent-device'
+    device_uuid = '148d7b4f-cd17-54b4-9cfe-069b74a08951'
     headers = device_key('privtest-consent-key', device_uuid)
 
     response = client.post(f'/devices/{device_uuid}/consent',
@@ -54,7 +54,7 @@ def test_consent_acknowledged_true_returns_200_and_creates_player(client, device
 
 
 def test_consent_false_returns_400(client, device_key):
-    device_uuid = 'privtest-consent-false-device'
+    device_uuid = '4c45de30-cc54-5d16-9094-4e45e9c339e5'
     headers = device_key('privtest-consent-false-key', device_uuid)
 
     response = client.post(f'/devices/{device_uuid}/consent',
@@ -64,7 +64,7 @@ def test_consent_false_returns_400(client, device_key):
 
 
 def test_consent_missing_acknowledged_returns_400(client, device_key):
-    device_uuid = 'privtest-consent-missing-device'
+    device_uuid = 'fc93a04c-117d-519b-b0e4-acae9f6a77d8'
     headers = device_key('privtest-consent-missing-key', device_uuid)
 
     response = client.post(f'/devices/{device_uuid}/consent', json={}, headers=headers)
@@ -75,7 +75,7 @@ def test_consent_missing_acknowledged_returns_400(client, device_key):
 def test_consent_actor_rule_forbids_other_device(client, device_key):
     device_a_headers = device_key('privtest-consent-a-key', 'privtest-consent-a')
 
-    response = client.post('/devices/privtest-consent-b/consent',
+    response = client.post('/devices/0dc2f9ac-a8c2-5978-b8f3-5fac2ab18607/consent',
                             json={'acknowledged': True}, headers=device_a_headers)
     assert response.status_code == 403
     assert response.get_json() == {'reason': 'not_your_device'}
@@ -155,7 +155,7 @@ def test_consent_blocked_truth_table():
 # LOGIC itself (which is correct) can be verified.
 
 def test_delete_device_cascades_across_all_related_data(client, admin_headers, device_key):
-    device_uuid = 'privtest-cascade-device'
+    device_uuid = 'eef98509-715c-5023-964b-b329709080eb'
     device_headers = device_key('privtest-cascade-key', device_uuid)
     register_device(client, admin_headers, vendor_identifier=device_uuid, name='Cascade Device')
 
@@ -250,12 +250,12 @@ def test_delete_device_cascade_is_unreachable_for_uuid_shaped_device_ids(
 def test_delete_device_actor_rule_forbids_other_device(client, device_key):
     device_a_headers = device_key('privtest-delete-a-key', 'privtest-delete-a')
 
-    response = client.delete('/devices/privtest-delete-b', headers=device_a_headers)
+    response = client.delete('/devices/92368201-4403-53aa-9db8-14d89b792121', headers=device_a_headers)
     assert response.status_code == 403
     assert response.get_json() == {'reason': 'not_your_device'}
 
 
 def test_delete_device_actor_rule_allows_admin(client, admin_headers):
-    response = client.delete('/devices/privtest-delete-admin-target', headers=admin_headers)
+    response = client.delete('/devices/269a5797-ad1c-53a1-919c-0eb275986cd4', headers=admin_headers)
     assert response.status_code == 202
     assert response.get_json()['deletion_id']

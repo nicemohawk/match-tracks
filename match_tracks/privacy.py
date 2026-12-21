@@ -8,13 +8,14 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import field_service
+from match_tracks import field_service, payload_limits
 from match_tracks.auth import auth, effective_device_id
 from match_tracks.memberships import actor_denial, principal_owns_team
 from match_tracks.models import (CommunityField, Device, DeviceSecret,
                                  DeviceTeamMembership, Entitlement, JoinRequest,
                                  LiveStatus, Match, MatchComment, MatchEvent,
                                  Player, SeedRequest, Team, TeamLineup, TeamNext)
+from match_tracks.rate_limit import rate_limited
 
 privacy_blueprint = Blueprint('privacy', __name__)
 
@@ -54,6 +55,7 @@ def consent_blocked(player, team):
 # RECORD guardian consent
 @privacy_blueprint.route('/devices/<identifier>/consent', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def record_consent(identifier):
     denial = actor_denial(identifier)
     if denial:
@@ -77,11 +79,15 @@ def record_consent(identifier):
 # CREATE a team explicitly (the only way to set requires_consent)
 @privacy_blueprint.route('/teams', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def create_team():
     json_data = request.get_json(silent=True) or {}
     code = json_data.get('code')
     if not code:
         return jsonify({'reason': 'code_required'}), 400
+    limit_denial = payload_limits.check_strings(json_data, ('code', 'name'))
+    if limit_denial:
+        return limit_denial
 
     # Actor is the acting device (None for an admin without X-Device-ID).
     actor = effective_device_id()
@@ -132,6 +138,7 @@ def _team_json(team):
 # DELETE a device and everything it contributed (compliance path — never rate-limited)
 @privacy_blueprint.route('/devices/<device_id>', methods=['DELETE'])
 @auth.login_required
+@rate_limited('write')
 def delete_device_data(device_id):
     denial = actor_denial(device_id)
     if denial:

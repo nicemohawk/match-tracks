@@ -18,7 +18,14 @@ DEFAULT_READ_LIMIT_PER_MINUTE = 120
 DEFAULT_LIVE_LIMIT_PER_MINUTE = 30  # ~1 update per 2 s per device
 DEFAULT_COMMENT_LIMIT_PER_MINUTE = 10
 
+# A bucket idle this long (and refilled to capacity) is indistinguishable from a
+# fresh one, so it can be dropped without changing limiting behavior.
+BUCKET_IDLE_SECONDS = 600
+DEFAULT_MAX_BUCKETS = 50000
+_EVICTION_INTERVAL_SECONDS = 60
+
 _lock = threading.Lock()
+_last_eviction = None  # monotonic time of the last sweep; None = never swept
 _buckets = {}
 
 
@@ -41,6 +48,33 @@ class _TokenBucket:
             self.tokens -= 1
             return True
         return False
+
+
+def _evict_buckets(max_buckets, now=None):
+    """Bound `_buckets`. Caller must hold `_lock`.
+
+    Idle buckets (full tokens after refill, untouched for BUCKET_IDLE_SECONDS)
+    are dropped at most once per interval; if the table still exceeds
+    `max_buckets`, the least recently used entries are dropped until it fits.
+    """
+    global _last_eviction
+    now = time.monotonic() if now is None else now
+    over_limit = len(_buckets) > max_buckets
+    if (not over_limit and _last_eviction is not None
+            and now - _last_eviction < _EVICTION_INTERVAL_SECONDS):
+        return
+    _last_eviction = now
+
+    for key in [key for key, bucket in _buckets.items()
+                if now - bucket.last_refill > BUCKET_IDLE_SECONDS
+                and bucket.tokens + (now - bucket.last_refill)
+                * _limit_for_scope(key[0]) / 60.0 >= bucket.capacity]:
+        del _buckets[key]
+
+    if len(_buckets) > max_buckets:
+        by_age = sorted(_buckets, key=lambda key: _buckets[key].last_refill)
+        for key in by_age[:len(_buckets) - max_buckets]:
+            del _buckets[key]
 
 
 def _bucket_key(scope):
@@ -88,6 +122,8 @@ def rate_limited(scope):
                     bucket = _TokenBucket(per_minute_limit)
                     _buckets[key] = bucket
                 allowed = bucket.consume(refill_rate_per_second)
+                _evict_buckets(
+                    current_app.config.get('RATE_LIMIT_MAX_BUCKETS', DEFAULT_MAX_BUCKETS))
 
             if not allowed:
                 return jsonify({'message': 'rate limit exceeded'}), 429
@@ -101,5 +137,7 @@ def rate_limited(scope):
 
 def reset_rate_limiter():
     """Clear all bucket state. Intended for use between tests."""
+    global _last_eviction
     with _lock:
         _buckets.clear()
+        _last_eviction = None

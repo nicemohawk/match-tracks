@@ -17,6 +17,7 @@ from flask import Blueprint, current_app, jsonify, request
 from match_tracks.auth import auth, current_principal, effective_device_id
 from match_tracks.memberships import actor_denial
 from match_tracks.models import Entitlement
+from match_tracks.rate_limit import rate_limited
 
 entitlements_blueprint = Blueprint('entitlements', __name__)
 
@@ -297,6 +298,7 @@ def _team_entitlement_json(device_id):
 # SUBMIT a StoreKit receipt
 @entitlements_blueprint.route('/devices/<identifier>/receipt', methods=['POST'])
 @auth.login_required
+@rate_limited('write')
 def submit_receipt(identifier):
     denial = actor_denial(identifier)
     if denial:
@@ -333,6 +335,7 @@ def submit_receipt(identifier):
 # READ entitlements
 @entitlements_blueprint.route('/devices/<identifier>/entitlements', methods=['GET'])
 @auth.login_required
+@rate_limited('read')
 def get_entitlements(identifier):
     denial = actor_denial(identifier)
     if denial:
