@@ -759,8 +759,8 @@ def get_team_stats(code):
 
     canonical = memberships.canonical_team_code(code) or code
     team = Team.objects(code=canonical).first()
-    if team is None:
-        abort(404)
+    if team is None:  # answered as for a non-member: no team-existence oracle
+        return jsonify({'reason': 'not_a_member'}), 403
 
     # V3 §3: a removed member gets {"reason":"removed"}; non-members not_a_member.
     member_denial = memberships.require_member(canonical)

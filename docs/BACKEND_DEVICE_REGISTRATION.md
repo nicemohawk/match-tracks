@@ -170,6 +170,17 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   decline cooldown (`429`) applies on open teams too.
 - `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get
   `403 not_a_member` on every team read.
+- **No team-existence oracle.** A code that names no team now gets exactly what a
+  non-member of an existing team gets, instead of `404 unknown_team`:
+  `403 not_a_member` on member routes (`GET`/`PUT /teams/<code>`, join-policy,
+  member role, `GET` lineup/next, `GET /teams/<code>/matches`, `/stats`; events,
+  live and formation already did this), `403 not_captain` on captain routes
+  (remove/restore member, captain handover, new code, requests list/decision),
+  `403 not_allowed` on `PUT` lineup/next, `403 not_team_owner` on
+  `PATCH`/`DELETE /teams/<code>`, and `403 not_team_captain` on
+  `PUT /devices/<id>/entitlements/<otid>/team`. Joining is unchanged: an unknown
+  code still gets `404 team_not_found` from `POST /devices/<id>/teams`.
+  `POST /teams/<code>/claim` still answers `404 unknown_team` (not changed here).
 - **One code pair everywhere.** Every team row and join response carries
   `team_code` (canonical, immutable id; use it as the key) and `join_code` (the
   code currently advertised for sharing; omitted on `declined`/`expired` rows). `team_code` resolves for members on

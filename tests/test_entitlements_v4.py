@@ -380,7 +380,8 @@ def test_attach_rules_and_errors(client):
     # Missing team_code / unknown team.
     assert client.put(f'/devices/{payer}/entitlements/otid-1/team', json={},
                       headers=headers_for(payer)).status_code == 400
-    assert put_team(client, payer, 'otid-1', 'NOSUCHTEAM').status_code == 404
+    # Answered as for a team the payer does not captain (no existence oracle).
+    assert put_team(client, payer, 'otid-1', 'NOSUCHTEAM').status_code == 403
 
     # Happy path, idempotent.
     assert put_team(client, payer, 'otid-1', team_a).status_code == 200

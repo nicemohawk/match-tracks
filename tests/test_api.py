@@ -278,8 +278,10 @@ def test_team_stats_endpoint_scopes_access_by_team_membership(client, admin_head
     admin_response = client.get('/teams/red/stats', headers=admin_headers)
     assert admin_response.status_code == 401  # admin keys do not authenticate app routes
 
+    # A missing team looks like a team the caller is not in (no existence oracle).
     unknown_team_response = client.get('/teams/does-not-exist/stats', headers=red_headers)
-    assert unknown_team_response.status_code == 404
+    assert unknown_team_response.status_code == 403
+    assert unknown_team_response.get_json() == {'reason': 'not_a_member'}
 
 
 # (8) Matches list pagination.
