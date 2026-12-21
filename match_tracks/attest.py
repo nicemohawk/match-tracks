@@ -10,7 +10,8 @@
 3. nonce = SHA256(authData || SHA256(challenge)) must equal the value in the
    credCert extension ``1.2.840.113635.100.8.2``.
 4. authData: rpIdHash == SHA256(app id), counter == 0, aaguid is the
-   production or development App Attest AAGUID, credentialId == key id.
+   production App Attest AAGUID (or the development one only when
+   ATTEST_ALLOW_DEVELOPMENT is on), credentialId == key id.
 5. key id == SHA256(credCert public key, X9.62 uncompressed point).
 
 TODO(Ben): ``ATTEST_APP_ID`` must be ``<10-char Apple Team ID>.<bundle id>``
@@ -56,6 +57,20 @@ def attest_unverified_allowed():
     if os.environ.get('ENV') == 'prod':
         return False
     return bool(current_app.config.get('ATTEST_ALLOW_UNVERIFIED'))
+
+
+def attest_development_allowed():
+    """True when sandbox ("appattestdevelop") attestations are accepted.
+
+    Default off. Such attestations are still fully verified against Apple's
+    root; the flag only admits development-signed builds (Xcode installs).
+    """
+    configured = current_app.config.get('ATTEST_ALLOW_DEVELOPMENT')
+    if configured is None:
+        configured = os.environ.get('ATTEST_ALLOW_DEVELOPMENT', '0')
+    if isinstance(configured, str):
+        return configured.strip().lower() in ('1', 'true', 'yes')
+    return bool(configured)
 
 
 def configured_app_id():
@@ -282,7 +297,12 @@ def _verify_attestation(key_id_b64, attestation_b64, challenge, app_id):
         raise AttestationError('app_id_mismatch')
     if counter != 0:
         raise AttestationError('counter_not_zero')
-    if aaguid not in (AAGUID_PRODUCTION, AAGUID_DEVELOPMENT):
+    if aaguid == AAGUID_DEVELOPMENT:
+        # Development-signed builds attest in Apple's sandbox; TestFlight and
+        # App Store builds always use production. Off unless explicitly enabled.
+        if not attest_development_allowed():
+            raise AttestationError('development_attestation_not_allowed')
+    elif aaguid != AAGUID_PRODUCTION:
         raise AttestationError('aaguid_invalid')
     if credential_id != key_id:
         raise AttestationError('credential_id_mismatch')

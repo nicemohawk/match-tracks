@@ -215,7 +215,7 @@ def _der_nonce_extension(nonce):
     return b'\x30' + bytes([len(tagged)]) + tagged
 
 
-def _build_attestation(challenge, *, app_id=APP_ID, counter=0, aaguid=attest.AAGUID_DEVELOPMENT,
+def _build_attestation(challenge, *, app_id=APP_ID, counter=0, aaguid=attest.AAGUID_PRODUCTION,
                        tamper_nonce=False, root_override=None, expired_leaf=False):
     now = datetime.datetime.now(datetime.timezone.utc)
     root_key = ec.generate_private_key(ec.SECP384R1())
@@ -266,6 +266,7 @@ def pinned_app(app, tmp_path):
         app.config['ATTEST_APPLE_ROOT_CERTS_PATH'] = str(path)
         app.config['ATTEST_APP_ID'] = APP_ID
         app.config['ATTEST_ALLOW_UNVERIFIED'] = False
+        app.config['ATTEST_ALLOW_DEVELOPMENT'] = False
     return configure
 
 
@@ -293,6 +294,32 @@ def test_verify_attestation_rejects(app, pinned_app, kwargs, challenge, reason):
     with app.app_context(), pytest.raises(attest.AttestationError) as failure:
         attest.verify_attestation(key_id, attestation, challenge, APP_ID)
     assert failure.value.reason == reason
+
+
+def test_development_attestation_rejected_by_default(app, pinned_app):
+    key_id, attestation, root_pem, _ = _build_attestation(
+        'c', aaguid=attest.AAGUID_DEVELOPMENT)
+    pinned_app(root_pem)
+    with app.app_context(), pytest.raises(attest.AttestationError) as failure:
+        attest.verify_attestation(key_id, attestation, 'c', APP_ID)
+    assert failure.value.reason == 'development_attestation_not_allowed'
+
+
+def test_development_attestation_accepted_when_flag_on(app, pinned_app):
+    key_id, attestation, root_pem, _ = _build_attestation(
+        'c', aaguid=attest.AAGUID_DEVELOPMENT)
+    pinned_app(root_pem)
+    app.config['ATTEST_ALLOW_DEVELOPMENT'] = True
+    with app.app_context():
+        assert attest.verify_attestation(key_id, attestation, 'c', APP_ID)
+
+
+def test_production_attestation_accepted_with_development_flag_on(app, pinned_app):
+    key_id, attestation, root_pem, _ = _build_attestation('c')
+    pinned_app(root_pem)
+    app.config['ATTEST_ALLOW_DEVELOPMENT'] = True
+    with app.app_context():
+        assert attest.verify_attestation(key_id, attestation, 'c', APP_ID)
 
 
 def test_verify_attestation_rejects_wrong_root(app, pinned_app):

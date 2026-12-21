@@ -43,8 +43,19 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 | `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory) | Every attestation fails `no_pinned_roots_configured` |
 | `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS | Receipt verification 503s |
 | `DEVICE_SECRET_DUAL_ACCEPT` | `1` during client rollout, `0` after | Default `0`: any install without a registered secret gets 401 on every device route |
+| `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod | Default `0`: only production attestations (AAGUID `appattest`) register |
 
-`ATTEST_ALLOW_UNVERIFIED` is test-only and is ignored under `ENV=prod`; never set it.
+**Attestation environments.** TestFlight and App Store builds always attest in
+Apple's production environment (AAGUID `appattest` + 7 zero bytes) and are always
+accepted. Development-signed (Xcode) builds attest in the sandbox (AAGUID
+`appattestdevelop`) and are rejected with `development_attestation_not_allowed`
+unless `ATTEST_ALLOW_DEVELOPMENT=1`. Both are fully verified against Apple's
+root either way; set the flag only on a dev/staging backend. Any other AAGUID is
+rejected. Only the iOS app registers; the watch app and widgets never call the
+server.
+
+`ATTEST_ALLOW_UNVERIFIED` is test-only and is ignored under `ENV=prod`; never
+set it. There is no unattested registration path in production for 1.0.
 The root PEMs must be in the deployed image (commit them under e.g. `certs/`) or
 mounted with `dokku storage:mount`; dokku does not persist files written at runtime.
 
