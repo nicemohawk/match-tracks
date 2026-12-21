@@ -6,6 +6,7 @@ import uuid as uuid_module
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
+from mongoengine.queryset.visitor import Q
 
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal, device_auth_required
@@ -41,19 +42,28 @@ def _report_json(report):
     }
 
 
-def _report_cap_denial(reporter_device_id, including_new_report=False):
+def _report_cap_denial(reporter_device_id, new_report=None):
     """429 once the device filed MAX_REPORTS_PER_DEVICE_PER_DAY in the last 24 h.
 
-    Checked before the insert (the cheap common refusal) and again after it,
-    counting the new report, so concurrent submissions cannot exceed the cap:
-    a racing insert that pushes the count over is rolled back by its caller.
+    Checked before the insert (the cheap common refusal) and again after it
+    with ``new_report``: then only a report whose position in the window,
+    ordered by ``(created_at, report_id)``, is at or past the cap is refused,
+    and its caller rolls it back. Racing submissions therefore lose exactly the
+    excess, not all of them. (A racer whose timestamp is earlier but whose
+    insert lands after another's recount can still slip in: a sub-millisecond
+    window, accepted for an anti-spam cap.)
     ``Retry-After`` is the time until the oldest report in the window ages out.
     """
     window_start = datetime.utcnow() - REPORT_CAP_WINDOW
     recent_reports = ContentReport.objects(reporter_device_id=reporter_device_id,
                                            created_at__gt=window_start)
-    reports_allowed = MAX_REPORTS_PER_DEVICE_PER_DAY + (1 if including_new_report else 0)
-    if recent_reports.count() < reports_allowed:
+    if new_report is None:
+        reports_ahead = recent_reports.count()
+    else:
+        reports_ahead = recent_reports.filter(
+            Q(created_at__lt=new_report.created_at)
+            | Q(created_at=new_report.created_at, report_id__lt=new_report.report_id)).count()
+    if reports_ahead < MAX_REPORTS_PER_DEVICE_PER_DAY:
         return None
     oldest_in_window = recent_reports.order_by('created_at').first()
     retry_after = int((oldest_in_window.created_at - window_start).total_seconds()) + 1
@@ -109,7 +119,8 @@ def submit_report(identifier):
                            note=json_data.get('note'),
                            status='open')
     report.save()
-    cap_denial = _report_cap_denial(report.reporter_device_id, including_new_report=True)
+    report.reload('created_at')  # as stored (millisecond precision), for the ranking
+    cap_denial = _report_cap_denial(report.reporter_device_id, new_report=report)
     if cap_denial:
         report.delete()
         return cap_denial

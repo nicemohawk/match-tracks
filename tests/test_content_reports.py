@@ -121,16 +121,18 @@ def test_twenty_first_report_in_a_day_is_429_with_retry_after(client, device_hea
 
 def test_report_racing_past_the_cap_is_rolled_back(client, device_headers, monkeypatch):
     """S16B-1: a request that passed the pre-check while another worker filed
-    the 20th report is undone, so the cap holds under concurrency."""
+    the 20th report (ahead of it in time) is undone, so the cap holds."""
     for index in range(19):
         ContentReport(report_id=f'earlier-{index}', reporter_device_id=STANDARD_DEVICE_ID,
-                      target_type='other', reason='spam').save()
+                      target_type='other', reason='spam',
+                      created_at=datetime.utcnow() - timedelta(hours=1)).save()
     original_save = ContentReport.save
 
     def save_after_a_racing_report(report, *args, **kwargs):
         if report.report_id != 'racing':
             original_save(ContentReport(report_id='racing', reporter_device_id=STANDARD_DEVICE_ID,
-                                        target_type='other', reason='spam'))
+                                        target_type='other', reason='spam',
+                                        created_at=report.created_at - timedelta(seconds=1)))
         return original_save(report, *args, **kwargs)
 
     monkeypatch.setattr(ContentReport, 'save', save_after_a_racing_report)
@@ -139,3 +141,32 @@ def test_report_racing_past_the_cap_is_rolled_back(client, device_headers, monke
     assert response.status_code == 429
     assert response.get_json()['reason'] == 'report_limit_reached'
     assert ContentReport.objects(reporter_device_id=STANDARD_DEVICE_ID).count() == 20
+
+
+def test_racing_reports_refuse_only_the_excess(app, client, device_headers, monkeypatch):
+    """S17-2: two reports racing at 19 both insert (21 rows); the one ranked
+    20th by (created_at, report_id) is kept and only the 21st is refused."""
+    from match_tracks import reports
+    for index in range(19):
+        ContentReport(report_id=f'earlier-{index}', reporter_device_id=STANDARD_DEVICE_ID,
+                      target_type='other', reason='spam',
+                      created_at=datetime.utcnow() - timedelta(hours=1)).save()
+    original_save = ContentReport.save
+    racing_report = ContentReport(report_id='racing', reporter_device_id=STANDARD_DEVICE_ID,
+                                  target_type='other', reason='spam',
+                                  created_at=datetime.utcnow() + timedelta(seconds=1))
+
+    def save_alongside_a_later_racing_report(report, *args, **kwargs):
+        saved = original_save(report, *args, **kwargs)
+        if report.report_id != 'racing':
+            original_save(racing_report)
+        return saved
+
+    monkeypatch.setattr(ContentReport, 'save', save_alongside_a_later_racing_report)
+    response = submit(client, device_headers)
+
+    assert response.status_code == 201  # 20th in the window: within the cap
+    with app.test_request_context():
+        racing_report.reload('created_at')
+        refusal = reports._report_cap_denial(STANDARD_DEVICE_ID, new_report=racing_report)
+    assert refusal is not None and refusal[1] == 429  # the racer's own recount refuses it
