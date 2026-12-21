@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from match_tracks.models import (DeviceSecret, DeviceTeamMembership, JoinRequest,
                                  MatchEvent, Player, Team, TeamLineup)
 from match_tracks.memberships import TEAM_CODE_ALPHABET
-from tests.helpers import (create_team, make_extended_session_payload, make_match_track,
+from tests.helpers import (create_team, grant_team_features, make_extended_session_payload, make_match_track,
                            new_uuid)
 
 VENUE_LAT, VENUE_LON = 40.0, -83.0
@@ -229,15 +229,20 @@ def test_captain_deletion_promotes_longest_standing_member(client, device_key):
 
 # --- Acceptance #6 ---------------------------------------------------------
 
-def test_live_free_but_annotation_needs_entitlement(app, client, device_key):
+def test_live_and_annotation_need_team_features(app, client, device_key):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     member = _secret_headers(client, device_key, 'v3-e6-key', '286515a2-dfaa-55dc-9c31-9df65d6105c3')
     code = create_team(client)
     _join(client, member, '286515a2-dfaa-55dc-9c31-9df65d6105c3', code)
 
+    live_body = {'team_code': code, 'match_uuid': 'v3m6', 'sequence': 1}
+    assert client.post('/devices/286515a2-dfaa-55dc-9c31-9df65d6105c3/live', headers=member,
+                       json=live_body).status_code == 402
+    grant = grant_team_features(code)
     live = client.post('/devices/286515a2-dfaa-55dc-9c31-9df65d6105c3/live', headers=member,
-                       json={'team_code': code, 'match_uuid': 'v3m6', 'sequence': 1})
+                       json=live_body)
     assert live.status_code == 204
+    grant.delete()
 
     MatchEvent(event_uuid='v3-ev6', match_uuid='v3m6', team_code=code,
                device_id='286515a2-dfaa-55dc-9c31-9df65d6105c3', kind='goalMine', date=datetime.utcnow(),
@@ -245,7 +250,7 @@ def test_live_free_but_annotation_needs_entitlement(app, client, device_key):
     annotation = client.post('/matches/v3m6/events/v3-ev6/annotation',
                              json={'label': 'great run'}, headers=member)
     assert annotation.status_code == 402
-    assert annotation.get_json() == {'reason': 'entitlement_required'}
+    assert annotation.get_json() == {'reason': 'team_subscription_required', 'paywall': 'team'}
 
 
 # --- Acceptance #7 ---------------------------------------------------------

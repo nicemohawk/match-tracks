@@ -9,6 +9,7 @@ session events over provisional live-log copies (coach_label preserved).
 from datetime import datetime, timedelta
 
 from match_tracks.models import MatchEvent, Player
+from tests.helpers import grant_team_features
 
 
 def _iso_z(dt):
@@ -178,8 +179,7 @@ def test_annotation_resolves_by_event_id_regardless_of_match_uuid(client, device
     assert unknown.status_code == 404
 
 
-def test_annotation_requires_membership_and_entitlement(client, app, device_key, membership,
-                                                        grant_entitlement):
+def test_annotation_requires_membership_and_team_features(client, app, device_key, membership):
     team = 'EVT-ENT'
     author = device_key('k-evt8', '08217b37-5086-5818-92a1-169ebf0f470a')
     membership('08217b37-5086-5818-92a1-169ebf0f470a', team)
@@ -191,7 +191,7 @@ def test_annotation_requires_membership_and_entitlement(client, app, device_key,
     assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=outsider,
                        json={'label': 'x'}).status_code == 403
 
-    # Member but no active entitlement, with enforcement on -> 402.
+    # Member, but the team has no active Team subscription, with enforcement on -> 402.
     app.config['ENTITLEMENTS_ENFORCED'] = True
     try:
         coach = device_key('k-evt8c', '98cbe763-2d86-5c5d-a4fd-2739a00c19d1')
@@ -199,7 +199,7 @@ def test_annotation_requires_membership_and_entitlement(client, app, device_key,
         assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=coach,
                            json={'label': 'x'}).status_code == 402
 
-        grant_entitlement('98cbe763-2d86-5c5d-a4fd-2739a00c19d1', datetime.utcnow() + timedelta(days=30))
+        grant_team_features(team)
         assert client.post('/matches/match-evt-1/events/e-ent/annotation', headers=coach,
                            json={'label': 'now allowed'}).status_code == 204
     finally:

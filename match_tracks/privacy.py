@@ -211,6 +211,16 @@ def delete_device_data(device_id):
         memberships.reassign_captain(team_code)
 
     Player.objects(device_id=normalized_device_id).delete()
+    # The device's Plus rows are deleted; its Team rows are detached from their
+    # team and deleted too, so that team loses Team features until a captain
+    # attaches another subscription (the App Store subscription itself is
+    # Apple's to cancel). Later Apple notifications simply recreate an
+    # unlinked row.
+    for entitlement in Entitlement.objects(device_id=normalized_device_id):
+        if entitlement.team_code:
+            log_audit(entitlement.team_code, 'team_subscription_detached',
+                      subject_device_id=normalized_device_id,
+                      detail='device deleted')
     Entitlement.objects(device_id=normalized_device_id).delete()
     Device.objects(vendor_identifier=normalized_device_id).delete()
 
@@ -247,6 +257,14 @@ def _document_json(document, exclude=()):
     raw = document.to_mongo().to_dict()
     raw['id'] = raw.pop('_id', None)
     return _json_safe({key: value for key, value in raw.items() if key not in exclude})
+
+
+def _entitlement_export(entitlement):
+    row = _document_json(entitlement)
+    if entitlement.team_code:
+        team = Team.objects(code=entitlement.team_code).first()
+        row['team_code'] = advertised_code(team) if team else entitlement.team_code
+    return row
 
 
 # EXPORT everything the server holds about one device
@@ -293,6 +311,6 @@ def export_device_data(identifier):
         'reports': [_document_json(report)
                     for report in ContentReport.objects(reporter_device_id=device_id).order_by('created_at')],
         'blocks': blocks,
-        'entitlements': [_document_json(entitlement)
+        'entitlements': [_entitlement_export(entitlement)
                          for entitlement in Entitlement.objects(device_id=device_id)],
     })

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks import memberships, payload_limits
+from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required
 from match_tracks.models import DeviceTeamMembership, LiveStatus, Player, Team
 from match_tracks.privacy import consent_blocked, player_display_name
@@ -60,7 +60,9 @@ def post_live_status(device_id):
     device's entire row (204). A new match_uuid is always accepted regardless
     of the previously stored sequence.
 
-    V3 §0: live is free — no team entitlement is required to post or read it.
+    Live is a Team feature: once the caller is a member of the body's team,
+    that team needs an active Team subscription (402 otherwise). A body with no
+    team is accepted as before.
     """
     denial = memberships.actor_denial(device_id)
     if denial:
@@ -73,6 +75,11 @@ def post_live_status(device_id):
     member_denial = memberships.require_member(team_code)
     if member_denial:
         return member_denial
+
+    if team_code:
+        features_denial = entitlements.require_team_features(team_code)
+        if features_denial:
+            return features_denial
 
     limit_denial = (payload_limits.check_strings(json_data, ('team_code', 'match_uuid'))
                     or payload_limits.check_events(json_data.get('new_events')))
@@ -139,6 +146,10 @@ def get_team_live(code):
     member_denial = memberships.require_member(canonical)
     if member_denial:
         return member_denial
+
+    features_denial = entitlements.require_team_features(canonical)
+    if features_denial:
+        return features_denial
 
     team = Team.objects(code=canonical).first()
     memberships.ensure_team_roles(canonical)

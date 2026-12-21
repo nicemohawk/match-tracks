@@ -17,6 +17,8 @@ DEFAULT_WRITE_LIMIT_PER_MINUTE = 60
 DEFAULT_READ_LIMIT_PER_MINUTE = 120
 DEFAULT_LIVE_LIMIT_PER_MINUTE = 30  # ~1 update per 2 s per device
 DEFAULT_COMMENT_LIMIT_PER_MINUTE = 10
+# App Store Server Notifications arrive from a few Apple IPs in bursts.
+DEFAULT_APPSTORE_LIMIT_PER_MINUTE = 600
 
 # A bucket idle this long (and refilled to capacity) is indistinguishable from a
 # fresh one, so it can be dropped without changing limiting behavior.
@@ -111,6 +113,9 @@ def _limit_for_scope(scope):
     if scope == 'comment':
         return current_app.config.get(
             'RATE_LIMIT_COMMENT_PER_MINUTE', DEFAULT_COMMENT_LIMIT_PER_MINUTE)
+    if scope == 'appstore':
+        return current_app.config.get(
+            'RATE_LIMIT_APPSTORE_PER_MINUTE', DEFAULT_APPSTORE_LIMIT_PER_MINUTE)
     return current_app.config.get(
         'RATE_LIMIT_READ_PER_MINUTE', DEFAULT_READ_LIMIT_PER_MINUTE)
 

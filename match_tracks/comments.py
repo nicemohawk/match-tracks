@@ -61,7 +61,9 @@ def _comment_access_denial(match):
     player's private per-match chat.
     """
     if match.team_code:
-        return memberships.require_member(match.team_code)
+        # Auth -> membership -> the team's Team subscription (notes on moments).
+        return (memberships.require_member(match.team_code)
+                or entitlements.require_team_features(match.team_code))
 
     if effective_device_id() == match.device_id:
         return None
@@ -127,10 +129,6 @@ def post_comment(match_uuid):
     access_denial = _comment_access_denial(match)
     if access_denial:
         return access_denial
-
-    entitlement_denial = entitlements.require_team_entitlement()
-    if entitlement_denial:
-        return entitlement_denial
 
     json_data = request.get_json(silent=True) or {}
     comment_id = json_data.get('id')

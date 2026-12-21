@@ -191,16 +191,3 @@ def membership(app):
             DeviceTeamMembership(device_id=device_uuid.lower(), team_code=team_code).save()
 
     return join
-
-
-@pytest.fixture()
-def grant_entitlement(app):
-    """Grant (or expire) a team entitlement for a device (V2 fixture)."""
-
-    def grant(device_uuid, expires_at):
-        from match_tracks.models import Entitlement
-        Entitlement.objects(device_id=device_uuid.lower(),
-                            product_id='com.nicemohawk.MatchTracker.team.monthly').update_one(
-            set__expires_at=expires_at, set__environment='test', upsert=True)
-
-    return grant

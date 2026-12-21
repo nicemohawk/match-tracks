@@ -1,6 +1,6 @@
-"""Tests for match_tracks.entitlements (V2 §7): receipt verification,
-entitlement summaries, require_team_entitlement enforcement, and the
-default (unverified-friendly) JWS decoder.
+"""Tests for match_tracks.entitlements: receipt verification, entitlement
+summaries and the default (unverified-friendly) JWS decoder. Team gating,
+attach rules and App Store notifications live in test_entitlements_v4.py.
 
 Device identifiers in this file are prefixed with ``enttest-`` to avoid
 colliding with fixtures created by other test files running in the same
@@ -10,15 +10,11 @@ process.
 import base64
 import importlib.util
 import json
-import uuid as uuid_module
 from datetime import datetime, timedelta
 
 import pytest
-from flask import jsonify
-
-from match_tracks.auth import device_auth_required
 from match_tracks.entitlements import (InvalidReceipt, VerifierUnavailable,
-                                      default_jws_verifier, require_team_entitlement)
+                                      default_jws_verifier)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 TEAM_PRODUCT_ID = 'com.nicemohawk.MatchTracker.team.monthly'
@@ -39,26 +35,13 @@ def _build_fake_jws(product_id=TEAM_PRODUCT_ID, expires_at=None, environment='Sa
     header = {'alg': 'ES256', 'x5c': ['ZmFrZQ==']}
     payload = {
         'productId': product_id,
+        'originalTransactionId': '1000000123456789',
         'expiresDate': epoch_ms,
         'environment': environment,
     }
     header_segment = _b64url(json.dumps(header).encode())
     payload_segment = _b64url(json.dumps(payload).encode())
     return f'{header_segment}.{payload_segment}.c2ln'
-
-
-def _register_entitlement_route(app):
-    """Register a throwaway route gated by require_team_entitlement()."""
-    name = f'entitlement_route_{uuid_module.uuid4().hex}'
-    path = f'/__test__/{name}/'
-
-    def view():
-        return require_team_entitlement() or ('ok', 200)
-
-    view.__name__ = name
-    handler = device_auth_required(view)
-    app.add_url_rule(path, endpoint=name, view_func=handler, methods=['GET'])
-    return path
 
 
 # --- POST /devices/<id>/receipt ---------------------------------------------
@@ -69,11 +52,12 @@ def test_receipt_with_active_fake_verifier_returns_active_entitlement(client, ap
     future = datetime.utcnow() + timedelta(days=30)
 
     app.config['ENTITLEMENT_VERIFIER'] = lambda jws_string: {
-        'product_id': TEAM_PRODUCT_ID, 'expires_at': future, 'environment': 'Sandbox'}
+        'product_id': TEAM_PRODUCT_ID, 'original_transaction_id': 'otid-1',
+        'expires_at': future, 'environment': 'Sandbox'}
 
     response = client.post(f'/devices/{device_uuid}/receipt', json={'jws': 'whatever'}, headers=headers)
     assert response.status_code == 200
-    assert response.get_json()['entitlements']['team']['active'] is True
+    assert response.get_json()['team']['active'] is True
 
     get_response = client.get(f'/devices/{device_uuid}/entitlements', headers=headers)
     assert get_response.status_code == 200
@@ -88,11 +72,14 @@ def test_receipt_with_expired_fake_verifier_returns_inactive(client, app, device
     past = datetime.utcnow() - timedelta(days=1)
 
     app.config['ENTITLEMENT_VERIFIER'] = lambda jws_string: {
-        'product_id': TEAM_PRODUCT_ID, 'expires_at': past, 'environment': 'Sandbox'}
+        'product_id': TEAM_PRODUCT_ID, 'original_transaction_id': 'otid-2',
+        'expires_at': past, 'environment': 'Sandbox'}
 
     response = client.post(f'/devices/{device_uuid}/receipt', json={'jws': 'x'}, headers=headers)
     assert response.status_code == 200
-    assert response.get_json()['entitlements']['team']['active'] is False
+    body = response.get_json()
+    assert body['team']['active'] is False
+    assert body['team_subscriptions'][0]['status'] == 'expired'
 
 
 def test_receipt_invalid_receipt_returns_400(client, app, device_key):
@@ -129,59 +116,6 @@ def test_receipt_missing_jws_returns_400(client, device_key):
 
     response = client.post(f'/devices/{device_uuid}/receipt', json={}, headers=headers)
     assert response.status_code == 400
-
-
-# --- require_team_entitlement enforcement -----------------------------------
-
-def test_require_team_entitlement_enforced_denies_without_entitlement(app, client, device_key):
-    app.config['ENTITLEMENTS_ENFORCED'] = True
-    path = _register_entitlement_route(app)
-    headers = device_key('enttest-enforce-key', '9a556908-41a1-5a0e-9df2-dc869fc63480')
-
-    response = client.get(path, headers=headers)
-    assert response.status_code == 402
-    assert response.get_json() == {'reason': 'entitlement_required'}
-
-
-def test_require_team_entitlement_enforced_allows_with_active_grant(
-        app, client, device_key, grant_entitlement):
-    app.config['ENTITLEMENTS_ENFORCED'] = True
-    path = _register_entitlement_route(app)
-    device_uuid = '9668acaa-6b01-5584-8cc4-6cc2e72e785f'
-    headers = device_key('enttest-enforce-granted-key', device_uuid)
-    grant_entitlement(device_uuid, datetime.utcnow() + timedelta(days=1))
-
-    response = client.get(path, headers=headers)
-    assert response.status_code == 200
-
-
-def test_require_team_entitlement_enforced_denies_expired_grant(
-        app, client, device_key, grant_entitlement):
-    app.config['ENTITLEMENTS_ENFORCED'] = True
-    path = _register_entitlement_route(app)
-    device_uuid = 'c868826a-ff50-555f-81e6-df8de719f877'
-    headers = device_key('enttest-enforce-expired-key', device_uuid)
-    grant_entitlement(device_uuid, datetime.utcnow() - timedelta(days=1))
-
-    response = client.get(path, headers=headers)
-    assert response.status_code == 402
-
-
-def test_require_team_entitlement_admin_key_does_not_bypass(app, client, admin_headers):
-    app.config['ENTITLEMENTS_ENFORCED'] = True
-    path = _register_entitlement_route(app)
-
-    response = client.get(path, headers=admin_headers)
-    assert response.status_code == 401
-
-
-def test_require_team_entitlement_disabled_allows_without_grant(app, client, device_key):
-    app.config['ENTITLEMENTS_ENFORCED'] = False
-    path = _register_entitlement_route(app)
-    headers = device_key('enttest-disabled-key', 'de91ba18-4027-5735-8b5e-6e5d8ce29a83')
-
-    response = client.get(path, headers=headers)
-    assert response.status_code == 200
 
 
 # --- default_jws_verifier ----------------------------------------------------

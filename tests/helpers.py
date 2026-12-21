@@ -251,3 +251,21 @@ def create_team(client, headers=None, name=None, **body):
         from match_tracks.models import Team
         Team.objects(code=code).update_one(unset__owner_device_id=True)
     return code
+
+
+def grant_team_features(team_code, expires_at=None, device_id=None,
+                        product_id='com.nicemohawk.MatchTracker.team.yearly',
+                        status='active', original_transaction_id=None):
+    """Attach an active Team subscription to ``team_code`` (the immutable code).
+
+    Every member of the team then passes ``require_team_features``. ``device_id``
+    optionally names the payer.
+    """
+    from datetime import datetime, timedelta
+    from match_tracks.models import Entitlement
+    return Entitlement(
+        original_transaction_id=original_transaction_id or new_uuid(),
+        product_id=product_id, kind='team', team_code=team_code, status=status,
+        device_id=device_id.lower() if device_id else None,
+        expires_at=expires_at or datetime.utcnow() + timedelta(days=30),
+        environment='test').save()
