@@ -226,6 +226,20 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   stored untagged and listed in `untagged_sessions`. Previously such a device
   kept reading and writing the team after leaving. To regain access it must join
   again.
+- **Owner powers end when the owner leaves or is removed.** `PATCH /teams/<code>`
+  (rename, archive, consent) and `DELETE /teams/<code>` answer
+  `403 {"reason": "not_team_owner"}` to a team's creator once it is no longer a
+  member; attaching a Team subscription
+  (`PUT /devices/<id>/entitlements/<otid>/team`) answers
+  `403 {"reason": "not_team_captain"}`, and a new Team receipt is no longer
+  auto-attached to that team. A creator that left and joins again gets them
+  back; a removed creator cannot rejoin.
+- **`requires_consent` only tightens.** In `PATCH /teams/<code>`, raising it
+  (`false` → `true`) needs the owner to also be the team's captain, otherwise
+  `403 {"reason": "not_captain"}`. Lowering it (`true` → `false`) is always
+  refused with `403 {"reason": "consent_cannot_be_lowered"}`, and nothing else in
+  that request is applied. Sending the current value is accepted as before.
+  Previously the owner could turn it on or off.
 - `PUT /teams/<code>/members/<member_id>/role`: only the captain grants `coach`;
   members may only step themselves down to `player`.
 - Captain: `GET /teams/<code>/requests`, then

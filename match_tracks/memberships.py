@@ -303,14 +303,20 @@ def actor_denial(identifier):
     return None
 
 
-def principal_owns_team(team):
-    """True when the caller may manage `team` (it is the owning device).
+def device_owns_team(device_id, team):
+    """True when `device_id` is `team`'s owner and still a member of it.
 
-    A device owns a team only when the team has a resolved owner that matches
-    the caller's effective device id.
+    ``owner_device_id`` outlives the owner leaving or being removed, so owner
+    powers also need current membership.
     """
     return (team.owner_device_id is not None
-            and effective_device_id() == team.owner_device_id)
+            and device_id == team.owner_device_id
+            and is_member(device_id, team.code))
+
+
+def principal_owns_team(team):
+    """True when the caller may manage `team` (see ``device_owns_team``)."""
+    return device_owns_team(effective_device_id(), team)
 
 
 def owner_denial(team):
