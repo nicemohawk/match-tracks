@@ -9,7 +9,7 @@ never do.
 |---|---|---|
 | iOS app (normal) | `X-Device-ID: <UUID>` + `X-Device-Secret: <secret>` | **No `Authorization` header.** |
 | iOS app, legacy build, rollout only | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`; scoped to that device id, never admin. |
-| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`. Ignored on app routes. |
+| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`. Ignored on app routes. |
 
 `X-Device-ID` must be a hyphenated UUID (any case; iOS `uuidString` is fine),
 else `400 invalid_device_id`.

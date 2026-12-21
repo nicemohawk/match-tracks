@@ -9,10 +9,13 @@ Deletion is a reversible soft-archive that preserves all matches and stats.
 
 from datetime import datetime
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks.auth import device_auth_required, effective_device_id
-from match_tracks.memberships import (owner_denial, principal_owns_team,
+from match_tracks import payload_limits
+from match_tracks.auth import (auth, current_principal, device_auth_required,
+                               effective_device_id)
+from match_tracks.memberships import (canonical_team_code, log_audit,
+                                     owner_denial, principal_owns_team,
                                      require_member)
 from match_tracks.models import DeviceTeamMembership, Player, Team
 from match_tracks.rate_limit import rate_limited
@@ -61,6 +64,14 @@ def patch_team(code):
         return denial
 
     json_data = request.get_json(silent=True) or {}
+    limit_denial = payload_limits.check_strings(json_data, ('name',))
+    if limit_denial:
+        return limit_denial
+    if 'name' in json_data and team.name_locked_by_operator:
+        return jsonify({'reason': 'name_locked_by_operator'}), 403
+    if ('archived' in json_data and not bool(json_data.get('archived'))
+            and team.archive_locked_by_operator):
+        return jsonify({'reason': 'archived_by_operator'}), 403
     if 'name' in json_data:
         team.name = json_data.get('name')
     if 'requires_consent' in json_data:
@@ -71,6 +82,67 @@ def patch_team(code):
         team.archived_at = datetime.utcnow() if archived else None
     team.save()
     return jsonify({'team': _team_detail_json(team)}), 200
+
+
+# OPERATOR rename / archive (admin APIKey only; App Review guideline 1.2)
+@team_admin_blueprint.route('/operator/teams/<code>', methods=['PATCH'])
+@auth.login_required
+@rate_limited('write')
+def operator_patch_team(code):
+    """Rename and/or (un)archive any team, with an AuditLog row per change.
+
+    Body: ``{name?, archived?, reason?}``. Setting ``name`` (a string, or null to
+    clear) locks the name against owner edits; ``archived: true`` locks the
+    archive. ``"unlock_name": true`` / ``archived: false`` lift the locks.
+    """
+    principal = current_principal()
+    if not (principal and principal.get('admin')):
+        return jsonify({'reason': 'admin_required'}), 403
+    canonical = canonical_team_code(code) or code
+    team = Team.objects(code=canonical).first()
+    if team is None:
+        return jsonify({'reason': 'unknown_team'}), 404
+
+    json_data = request.get_json(silent=True) or {}
+    limit_denial = payload_limits.check_strings(json_data, ('name', 'reason'))
+    if limit_denial:
+        return limit_denial
+    name = json_data.get('name')
+    if 'name' in json_data and name is not None and not isinstance(name, str):
+        return jsonify({'reason': 'invalid_name'}), 400
+    if 'archived' in json_data and not isinstance(json_data.get('archived'), bool):
+        return jsonify({'reason': 'invalid_archived'}), 400
+    if not any(field in json_data for field in ('name', 'archived', 'unlock_name')):
+        return jsonify({'reason': 'nothing_to_change'}), 400
+
+    operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
+    reason = json_data.get('reason')
+    detail_suffix = f' operator={operator}' + (f' reason={reason}' if reason else '')
+
+    if 'name' in json_data:
+        team.name = name
+        team.name_locked_by_operator = True
+        log_audit(team.code, 'operator_team_renamed', detail=detail_suffix.strip())
+    elif json_data.get('unlock_name') is True:
+        team.name_locked_by_operator = False
+        log_audit(team.code, 'operator_team_name_unlocked', detail=detail_suffix.strip())
+    if 'archived' in json_data:
+        archived = json_data['archived']
+        team.archived = archived
+        team.archived_at = datetime.utcnow() if archived else None
+        team.archive_locked_by_operator = archived
+        log_audit(team.code,
+                  'operator_team_archived' if archived else 'operator_team_unarchived',
+                  detail=detail_suffix.strip())
+    team.save()
+    return jsonify({'team': {
+        'code': team.code,
+        'current_code': team.current_code or team.code,
+        'name': team.name,
+        'archived': bool(team.archived),
+        'name_locked_by_operator': bool(team.name_locked_by_operator),
+        'archive_locked_by_operator': bool(team.archive_locked_by_operator),
+    }}), 200
 
 
 # DELETE a team → reversible soft-archive (owner)
