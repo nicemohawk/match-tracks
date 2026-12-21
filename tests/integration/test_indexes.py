@@ -96,7 +96,7 @@ def test_device_secret_primary_key_cannot_be_inserted_twice():
 
 EXPECTED_TTL = {
     DeviceChallenge: ('created_at', 900),
-    JoinRequest: ('requested_at', 14 * DAY),
+    JoinRequest: ('requested_at', 30 * DAY),
     JoinDecline: ('declined_at', 7 * DAY),
     AuditLog: ('created_at', 90 * DAY),
     IdempotencyRecord: ('created_at', DAY),
