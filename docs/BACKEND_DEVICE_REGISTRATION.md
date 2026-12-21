@@ -282,6 +282,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   their data leaves every team view at once: `GET /teams/<code>/formation`,
   `/stats`, `/matches`, `/live` and `/events`, and their `member_id` slots in
   `GET` lineup (`slots`) and next (`in`); slots naming an off-app person stay.
+  `GET`/`POST /matches/<uuid>/comments` on one of their team matches answer
+  `403 {"reason": "not_a_member"}`, as for a non-member.
   Previously a leaver kept appearing everywhere with `member_id: null`, and a
   removed member stayed in the formation and events. Leaving or being removed
   also deletes the device's live snapshot for that team. Their uploads stay

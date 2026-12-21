@@ -115,6 +115,42 @@ def test_departure_deletes_the_live_snapshot_for_that_team(client, team_with_lea
     assert Match.objects(device_id=leaver_id, team_code=code).count() == 1
 
 
+def _comment_calls(client, captain_id, match_uuid):
+    """(GET, POST) responses for comments on a match, as the captain."""
+    captain = {'X-Device-ID': captain_id}
+    read = client.get(f'/matches/{match_uuid}/comments', headers=captain)
+    post = client.post(f'/matches/{match_uuid}/comments', headers=captain,
+                       json={'id': new_uuid(), 'body': 'Nice run'})
+    return read, post
+
+
+@pytest.mark.parametrize('departure', [_remove, _leave], ids=['removed', 'departed'])
+def test_comments_on_a_departed_authors_match_are_refused(client, team_with_leaver,
+                                                          departure):
+    code, captain_id, leaver_id, leaver_member_id = team_with_leaver
+    match_uuid = Match.objects(device_id=leaver_id).first().uuid
+    read, post = _comment_calls(client, captain_id, match_uuid)
+    assert (read.status_code, post.status_code) == (200, 201)
+
+    departure(client, code, captain_id, leaver_id, leaver_member_id)
+
+    read, post = _comment_calls(client, captain_id, match_uuid)
+    for response in (read, post):
+        assert response.status_code == 403
+        assert response.get_json() == {'reason': 'not_a_member'}
+
+
+def test_comments_on_a_restored_authors_match_return(client, team_with_leaver):
+    code, captain_id, leaver_id, leaver_member_id = team_with_leaver
+    match_uuid = Match.objects(device_id=leaver_id).first().uuid
+    _remove(client, code, captain_id, leaver_id, leaver_member_id)
+    assert client.post(f'/teams/{code}/members/{leaver_member_id}/restore',
+                       headers={'X-Device-ID': captain_id}).status_code == 204
+
+    read, post = _comment_calls(client, captain_id, match_uuid)
+    assert (read.status_code, post.status_code) == (200, 201)
+
+
 @pytest.mark.parametrize('route', ['', '/formation', '/stats', '/matches', '/events',
                                    '/lineup', '/next'])
 def test_restored_member_reappears_in_team_views(client, team_with_leaver, route):
