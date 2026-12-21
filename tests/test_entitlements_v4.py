@@ -107,16 +107,14 @@ def entitlement_for(original='otid-1'):
 def captain_of_new_team(client):
     """(device_id, canonical team code): the owner creates and joins its own team."""
     device_id = new_uuid()
-    code = create_team(client, headers=headers_for(device_id))
-    assert client.post(f'/devices/{device_id}/teams', json={'team_code': code},
-                       headers=headers_for(device_id)).status_code == 201
+    code = create_team(client, headers=headers_for(device_id))  # creator is captain
     return device_id, code
 
 
 def join(client, device_id, code):
     response = client.post(f'/devices/{device_id}/teams', json={'team_code': code},
                            headers=headers_for(device_id))
-    assert response.status_code == 201
+    assert response.status_code in (200, 201)  # 200: already a member (e.g. creator)
     return device_id
 
 

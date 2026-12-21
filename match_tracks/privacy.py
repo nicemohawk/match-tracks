@@ -105,20 +105,40 @@ def create_team():
     if join_policy not in ('approval', 'open'):
         return jsonify({'reason': 'invalid_join_policy'}), 400
 
-    # Actor is the authenticated acting device.
-    team = Team(code=generate_unique_team_code(),
-                name=json_data.get('name'),
-                requires_consent=bool(json_data.get('requires_consent', False)),
-                join_policy=join_policy,
-                owner_device_id=effective_device_id(),
-                archived=False)
-    team.save()
+    # Actor is the authenticated acting device. ``force_insert`` makes a code
+    # collision raise instead of silently replacing the existing team.
+    creator_device_id = effective_device_id()
+    for _attempt in range(TEAM_CREATE_ATTEMPTS):
+        team = Team(code=generate_unique_team_code(),
+                    name=json_data.get('name'),
+                    requires_consent=bool(json_data.get('requires_consent', False)),
+                    join_policy=join_policy,
+                    owner_device_id=creator_device_id,
+                    archived=False)
+        try:
+            team.save(force_insert=True)
+            break
+        except NotUniqueError:
+            continue
+    else:
+        return jsonify({'reason': 'team_code_unavailable'}), 503
+
+    # The creator is the team's first member and captain from the start, so a
+    # stranger holding the shared code can't join first and capture captaincy.
+    creator_membership = None
+    if creator_device_id:
+        creator_membership = DeviceTeamMembership(
+            device_id=creator_device_id, team_code=team.code,
+            member_id=str(uuid_module.uuid4()), role='captain')
+        creator_membership.save()
 
     if idempotency_key is not None:
         try:
             IdempotencyRecord(scope=scope, key=idempotency_key, team_code=team.code).save()
         except NotUniqueError:
             # Lost a create race: discard our team and answer with the winner's.
+            if creator_membership is not None:
+                creator_membership.delete()
             team.delete()
             return _replay_idempotent_team(
                 IdempotencyRecord.objects(scope=scope, key=idempotency_key).first())
@@ -126,6 +146,7 @@ def create_team():
 
 
 MAX_IDEMPOTENCY_KEY_LENGTH = 128
+TEAM_CREATE_ATTEMPTS = 5
 
 
 def _idempotency_scope():

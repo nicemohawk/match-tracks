@@ -715,7 +715,10 @@ def decide_join_request(code, member_id):
     if req is None:
         return jsonify({'reason': 'unknown_request'}), 404
 
-    accept = bool((request.get_json(silent=True) or {}).get('accept'))
+    body = request.get_json(silent=True)
+    accept = body.get('accept') if isinstance(body, dict) else None
+    if not isinstance(accept, bool):
+        return jsonify({'reason': 'accept_required'}), 400
     if accept:
         from mongoengine import NotUniqueError
         if memberships.active_membership(req.device_id, canonical) is None:

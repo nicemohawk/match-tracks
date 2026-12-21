@@ -121,10 +121,23 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - New teams default to `join_policy: "approval"`. `POST /teams` accepts
   `"join_policy": "open"`, and captains switch with
   `PUT /teams/<code>/join-policy`. Existing teams stay open.
+- `POST /teams` makes the creating device the team's captain member
+  immediately; its own later join is a no-op `200 {joined: false}`.
 - Joining an approval team returns `202 {pending: true, team_code}` (the first
-  member still gets `201` and becomes captain). Pending devices get
+  member of a memberless legacy team still gets `201` and becomes captain).
+  A pending device stays pending after the team switches to `open`; an active
+  decline cooldown (`429`) applies on open teams too.
+- `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get
   `403 not_a_member` on every team read. `GET /devices/<id>/teams` lists them
   with `status: "pending"` (active rows now carry `status: "active"`).
+- Session uploads (`POST /devices/<id>/sessions/`) never create teams or
+  memberships. A session's `team_code` is kept (stored as the team's canonical
+  code) only when the device is an active member; otherwise the match is stored
+  untagged and its uuid is listed in the response's `untagged_sessions`. A
+  session whose uuid already belongs to another device is skipped and listed in
+  `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
+- `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
+  the authenticated device answer `403 not_your_device`.
 - Captain: `GET /teams/<code>/requests`, then
   `POST /teams/<code>/requests/<member_id> {accept}`. Captains only.
 - A declined device gets `429 {reason: join_declined_recently, retry_after}` for 7 days.

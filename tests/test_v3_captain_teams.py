@@ -313,8 +313,8 @@ def test_initials_only_enforced_everywhere(client, device_key):
     assert lineup['updated_by'] == 'B. L.'
 
 
-def test_requires_consent_holds_joins_pending_and_hides_members(client, device_headers, device_key):
-    code = create_team(client, device_headers, requires_consent=True)
+def test_requires_consent_holds_joins_pending_and_hides_members(client, device_key):
+    code = create_team(client, requires_consent=True)
 
     cap = _secret_headers(client, device_key, 'v3-cc-key', '42b4ca09-8315-5c46-8333-b09d4976a176')
     kid = _secret_headers(client, device_key, 'v3-kid-key', '0ebf78cf-179d-5661-9544-0408cfe4eb2f')

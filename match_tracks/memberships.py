@@ -77,13 +77,14 @@ TEAM_CODE_ALPHABET = ''.join(
 def generate_unique_team_code():
     """Mint a random join code that no team uses as code/current/previous code."""
     length = current_app.config.get('TEAM_CODE_LENGTH', 8)
-    while True:
+    for _attempt in range(1000):  # bounded: a tiny TEAM_CODE_LENGTH must not spin forever
         candidate = ''.join(secrets.choice(TEAM_CODE_ALPHABET) for _ in range(length))
         if (Team.objects(code=candidate).first() is None
                 and Team.objects(current_code=candidate).first() is None
                 and Team.objects(previous_code=candidate).first() is None
                 and canonical_team_code(candidate) is None):
             return candidate
+    raise RuntimeError('could not mint a unique team code; check TEAM_CODE_LENGTH')
 
 
 def resolve_join(presented_code):
@@ -340,30 +341,37 @@ def join_team(identifier):
     if existing is not None:
         return jsonify({'joined': False, 'team_code': presented_code}), 200
 
+    # A decline cooldown applies whatever the team's policy: switching a team to
+    # `open` must not let a declined device straight back in.
+    decline = active_decline(device_id, team_code)
+    if decline is not None:
+        retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
+                           - datetime.utcnow()).total_seconds())
+        return jsonify({'reason': 'join_declined_recently',
+                        'retry_after': max(retry_after, 1)}), 429
+
     # An approval team holds new joins as pending requests until the captain
     # accepts — except the very first member, who becomes captain so someone
-    # can accept the rest.
+    # can accept the rest. A device that already has a pending request stays
+    # pending even if the team has since gone `open`: the captain still decides.
     has_active_members = DeviceTeamMembership.objects(
         team_code=team_code, removed_at=None).first() is not None
-    if has_active_members and effective_join_policy(team) == 'approval':
-        decline = active_decline(device_id, team_code)
-        if decline is not None:
-            retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
-                               - datetime.utcnow()).total_seconds())
-            return jsonify({'reason': 'join_declined_recently',
-                            'retry_after': max(retry_after, 1)}), 429
-        # Expired requests count as absent: replace them.
-        JoinRequest.objects(
-            device_id=device_id, team_code=team_code,
-            requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
-        if live_join_requests(device_id=device_id, team_code=team_code).first() is None:
+    # Expired requests count as absent: replace them.
+    JoinRequest.objects(
+        device_id=device_id, team_code=team_code,
+        requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
+    pending_request = live_join_requests(device_id=device_id, team_code=team_code).first()
+    if has_active_members and (effective_join_policy(team) == 'approval'
+                               or pending_request is not None):
+        if pending_request is None:
             try:
                 JoinRequest(member_id=str(uuid_module.uuid4()),
                             team_code=team_code, device_id=device_id).save()
             except NotUniqueError:
-                pass
+                pass  # a concurrent join already filed the (device, team) request
         return jsonify({'pending': True, 'team_code': presented_code}), 202
 
+    JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     role = 'player' if has_active_members else 'captain'
     try:
         DeviceTeamMembership(device_id=device_id, team_code=team_code,
