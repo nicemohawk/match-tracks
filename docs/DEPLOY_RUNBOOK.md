@@ -147,10 +147,14 @@ Prod refuses to boot if `DEVICE_SECRET_DUAL_ACCEPT` is on.
 
 ## 1. Required dokku config (before deploy)
 `API_TOKENS`, `DEVICE_API_KEYS` and `LEGACY_SHARED_API_KEYS` are read from the
-env, so set them with `dokku config:set`:
+env, so set them with `dokku config:set`. Apply all of it **before** the
+pre-deploy window and always with `--no-restart`: `config:set` and
+`config:unset` otherwise restart the app, and a restart during or after the
+window would bring PR #14 back up against migrated rows. The new values take
+effect when the new build starts (window item 6).
 
 ```
-ssh dokku@service.nicemohawk.com config:set match-tracks \
+ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
   API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}'
 ```
 
@@ -240,9 +244,10 @@ needs `TRUSTED_PROXY_COUNT` set correctly, or every client shares nginx's IP.
 The rate limiter is in-process: with `--workers=4` each worker enforces its own
 budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.
 
-Full prod config in one command (fill the placeholders):
+Full prod config in one command (fill the placeholders; before the window,
+`--no-restart`, see section 1):
 ```
-ssh dokku@service.nicemohawk.com config:set match-tracks \
+ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
   API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}' \
   ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
   ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/app-attest' \
@@ -252,7 +257,7 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   ENTITLEMENT_ALLOWED_ENVIRONMENTS='Production,Sandbox' \
   DEVICE_SECRET_DUAL_ACCEPT=0 \
   TRUSTED_PROXY_COUNT=1
-ssh dokku@service.nicemohawk.com config:unset match-tracks LEGACY_SHARED_API_KEYS
+ssh dokku@service.nicemohawk.com config:unset --no-restart match-tracks LEGACY_SHARED_API_KEYS
 ```
 This is the hard cut from section 0: dual-accept off, no legacy shared key. The
 two cert directories ship in the repo (`certs/`, see section 3), so they are in
