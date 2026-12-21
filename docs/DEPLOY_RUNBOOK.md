@@ -109,6 +109,14 @@ restore; App Store purchases come back when the app re-posts receipts.
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
 5. **V3 teams migration:** `dokku run match-tracks python -m match_tracks.migrate_v3`.
+   It prints the memberships it created per team; check that they look like
+   real rosters. **Default:** it turns default-team players
+   (`Player.team_code`) into members. That only restores access PR #14 already
+   grants through its `Player.team_code` fallback (including to devices that
+   "left" under PR #14, whose leave kept that link), so it widens nothing. For
+   a stricter cut, add `--skip-first-run-backfill`: those players get no
+   membership, their default team is cleared, and they must join again through
+   captain approval.
    It gives default-team players membership rows, elects a captain where none
    exists, and moves every legacy team (no `join_policy`: its code predates
    server-minted codes and may be guessable) to `approval`, recording its

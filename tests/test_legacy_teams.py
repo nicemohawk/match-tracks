@@ -6,6 +6,7 @@ those original members may claim an unowned legacy team or take a memberless
 legacy team's captain seat; teams made by ``POST /teams`` are unaffected.
 """
 
+from match_tracks.migrate_v3 import main as migrate_v3_main
 from match_tracks.migrate_v3 import run_v3_migration
 from match_tracks.models import DeviceTeamMembership, JoinRequest, Player, Team
 from tests.helpers import create_team, new_uuid
@@ -226,6 +227,28 @@ def test_migration_keeps_a_default_team_backed_by_a_membership_row(client):
     assert summary['stale_default_teams_cleared'] == 0
     assert Player.objects(device_id=member_id).first().team_code == 'HERONS'
     assert DeviceTeamMembership.objects(device_id=member_id, team_code='HERONS').first() is not None
+
+
+def test_migration_prints_memberships_created_per_team(client, capsys):
+    Team(code='WRENS', name='Legacy FC').save()
+    Player(device_id=new_uuid(), team_code='WRENS').save()
+    migrate_v3_main([])
+    assert 'memberships created for team WRENS: 1' in capsys.readouterr().out
+
+
+def test_skip_first_run_backfill_flag_leaves_default_team_players_out(client, capsys):
+    original_id, player_only_id = new_uuid(), new_uuid()
+    _legacy_team('LARKS', original_id)
+    Player(device_id=player_only_id, team_code='LARKS').save()  # V1 link only
+
+    migrate_v3_main(['--skip-first-run-backfill'])
+
+    output = capsys.readouterr().out
+    assert 'memberships_created_from_players: 0' in output
+    assert 'stale_default_teams_cleared: 1' in output
+    assert DeviceTeamMembership.objects(device_id=player_only_id, team_code='LARKS').first() is None
+    assert Player.objects(device_id=player_only_id).first().team_code is None
+    assert Team.objects(code='LARKS').first().legacy_member_device_ids == [original_id]
 
 
 def test_default_team_alone_no_longer_grants_membership(client):

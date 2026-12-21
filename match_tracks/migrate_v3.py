@@ -15,9 +15,12 @@ stopped: its models reject these fields.
 
 Run with (see docs/DEPLOY_RUNBOOK.md)::
 
-    dokku run match-tracks python -m match_tracks.migrate_v3
+    dokku run match-tracks python -m match_tracks.migrate_v3 [--skip-first-run-backfill]
+
+``--skip-first-run-backfill`` skips (a); see ``run_v3_migration``.
 """
 
+import argparse
 import uuid as uuid_module
 from collections import Counter
 
@@ -127,10 +130,16 @@ def clear_stale_default_teams():
     return cleared
 
 
-def run_v3_migration():
-    """Run every backfill step; returns a summary dict. Idempotent."""
+def run_v3_migration(skip_first_run_backfill=False):
+    """Run every backfill step; returns a summary dict. Idempotent.
+
+    ``skip_first_run_backfill`` is the stricter cut: default-team players get no
+    membership row, so step (d) clears their ``Player.team_code`` and they must
+    join again (through captain approval).
+    """
     codes = backfill_current_code()
-    memberships_created_per_team = backfill_memberships_from_players()
+    memberships_created_per_team = (
+        {} if skip_first_run_backfill else backfill_memberships_from_players())
     stamped, teams_fixed = backfill_member_ids_and_captains()
     legacy_teams_moved = move_legacy_teams_to_approval()
     stale_default_teams_cleared = clear_stale_default_teams()
@@ -145,13 +154,22 @@ def run_v3_migration():
     }
 
 
-if __name__ == '__main__':
-    # Importing the package initializes the mongoengine connection from config.
-    import match_tracks  # noqa: F401
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description='Idempotent V3 data migration.')
+    parser.add_argument('--skip-first-run-backfill', action='store_true',
+                        help='do not turn default-team players into members (stricter cut)')
+    options = parser.parse_args(arguments)
 
-    summary = run_v3_migration()
+    summary = run_v3_migration(skip_first_run_backfill=options.skip_first_run_backfill)
     per_team = summary.pop('memberships_created_per_team')
     for key, value in summary.items():
         print(f'{key}: {value}')
     for team_code, count in sorted(per_team.items()):
         print(f'  memberships created for team {team_code}: {count}')
+
+
+if __name__ == '__main__':
+    # Importing the package initializes the mongoengine connection from config.
+    import match_tracks  # noqa: F401
+
+    main()
