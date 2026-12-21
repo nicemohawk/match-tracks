@@ -52,10 +52,12 @@ def _presented_code_variants(presented_code):
 def canonical_team_code(presented_code):
     """Map a presented join code to its team's immutable ``code``, or None.
 
-    Resolves the live ``current_code`` and, within the 30-day grace, a rotated
-    team's ``previous_code``. Pre-V3 teams (no ``current_code``) resolve by their
-    original code. Codes are case-insensitive (see ``_presented_code_variants``).
-    Returns None for unknown or expired codes.
+    The immutable ``code`` always resolves to itself: it is the id clients key
+    on, and rotation never changes it (joining by it after a rotation is still
+    refused, see ``resolve_join``). Otherwise resolves the live ``current_code``
+    and, within the 30-day grace, a rotated team's ``previous_code``. Codes are
+    case-insensitive (see ``_presented_code_variants``). Returns None for
+    unknown codes and expired previous codes.
     """
     if not presented_code:
         return None
@@ -69,11 +71,6 @@ def canonical_team_code(presented_code):
 def _canonical_team_code_exact(presented_code):
     team = Team.objects(code=presented_code).first()
     if team is not None:
-        if team.current_code and team.current_code != team.code:
-            # Rotated away from this original code: valid only during grace.
-            if team.previous_code == presented_code and _grace_active(team):
-                return team.code
-            return None
         return team.code
     team = Team.objects(current_code=presented_code).first()
     if team is not None:

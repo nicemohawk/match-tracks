@@ -4,7 +4,7 @@ routes are bound to the authenticated device (S09-07)."""
 
 from datetime import datetime
 
-from match_tracks.memberships import ensure_team_roles
+from match_tracks.memberships import canonical_team_code, ensure_team_roles
 from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
                                  Match, Player, Team)
 from tests.helpers import (create_team, make_extended_session_payload, make_match_track,
@@ -105,6 +105,29 @@ def test_member_upload_is_tagged_and_resolves_rotated_codes(client, membership):
     rotated_payload = _session(team_code=new_code)
     assert _upload(client, member, rotated_payload).get_json()['untagged_sessions'] == []
     assert Match.objects(uuid=rotated_payload['uuid']).first().team_code == code
+
+
+def test_canonical_team_code_tag_survives_two_rotations(client, membership):
+    """The immutable ``team_code`` keeps tagging uploads after the code is
+    rotated twice, when the original is no longer even a previous code (S14C-2)."""
+    captain = new_uuid()
+    code = create_team(client, headers={'X-Device-ID': captain})
+    membership(captain, code)
+    ensure_team_roles(code)
+    member = new_uuid()
+    membership(member, code)
+    for _rotation in range(2):
+        assert client.post(f'/teams/{code}/code',
+                           headers={'X-Device-ID': captain}).status_code == 200
+    assert Team.objects(code=code).first().previous_code != code
+
+    payload = _session(team_code=code)
+    assert _upload(client, member, payload).get_json()['untagged_sessions'] == []
+    assert Match.objects(uuid=payload['uuid']).first().team_code == code
+    assert canonical_team_code(code) == code
+    joiner = new_uuid()
+    assert client.post(f'/devices/{joiner}/teams', json={'team_code': code},
+                       headers={'X-Device-ID': joiner}).status_code == 409
 
 
 def test_removed_member_upload_is_untagged(client, membership):

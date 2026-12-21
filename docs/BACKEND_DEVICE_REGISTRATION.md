@@ -138,7 +138,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `403 not_a_member` on every team read.
 - **One code pair everywhere.** Every team row and join response carries
   `team_code` (canonical, immutable id; use it as the key) and `join_code` (the
-  code currently advertised for sharing). This covers `GET /devices/<id>/teams`
+  code currently advertised for sharing). `team_code` resolves for members on
+  every route and in session tags however often the code is rotated; only an
+  old `join_code` stops working, 30 days after rotation. This covers `GET /devices/<id>/teams`
   rows, every `POST /devices/<id>/teams` response (`201`/`200`/`202`),
   `POST /teams` (`team.code`, `team.team_code`, `team.join_code`),
   `GET /teams/<code>`, `PUT /teams/<code>`, `PUT /teams/<code>/join-policy` and
