@@ -309,7 +309,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   with the erased device removed from its contributors, its observation count and
   confidence lowered, and its uploader set to null. Satellite-seeded fields nobody
   observed are untouched. A match of another device that names a deleted field keeps
-  its `field_uuid`, which no longer resolves.
+  its `field_uuid`, which no longer resolves. The cached satellite image of a deleted
+  field is removed, and `GET /fields/<uuid>/imagery` answers
+  `404 {"reason": "unknown_field"}` for any field that no longer exists (or an alias
+  whose target is gone), even if an image is still cached.
 - **Content reports are capped per device.** `POST /devices/<id>/reports` accepts
   20 reports per device in any rolling 24 hours; the 21st gets
   `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a

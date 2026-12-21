@@ -8,6 +8,9 @@ imagery license.
 """
 
 from datetime import datetime, timedelta
+from uuid import uuid4
+
+import pytest
 
 from match_tracks.models import CommunityField, SeedRequest
 from match_tracks.imagery import NullImageryProvider
@@ -212,6 +215,45 @@ def test_imagery_unknown_field_is_404(app, client, device_headers, tmp_path):
 
     assert response.status_code == 404
     assert response.get_json()['reason'] == 'unknown_field'
+
+
+@pytest.mark.parametrize('alias', [False, True], ids=['deleted-field', 'dangling-alias'])
+def test_imagery_cached_for_a_missing_field_is_404(app, client, device_headers, tmp_path,
+                                                   alias):
+    app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    if alias:
+        CommunityField(uuid='field-1', merged_into='gone').save()
+    (tmp_path / 'field-1.png').write_bytes(FAKE_PNG_BYTES)
+
+    response = client.get('/fields/field-1/imagery', headers=device_headers)
+
+    assert response.status_code == 404
+    assert response.get_json()['reason'] == 'unknown_field'
+
+
+def test_erasure_removes_cached_imagery_of_the_fields_it_deletes(app, client, tmp_path):
+    app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    device_id = str(uuid4())
+    headers = {'X-Device-ID': device_id}
+    private = _make_canonical_field('private-field')
+    private.update(set__device_id=device_id, set__contributing_device_ids=[device_id])
+    CommunityField(uuid='private-alias', device_id=device_id,
+                   merged_into='private-field').save()
+    _make_canonical_field('public-field')
+    for uuid in ('private-field', 'private-alias', 'public-field'):
+        assert client.get(f'/fields/{uuid}/imagery', headers=headers).status_code == 200
+
+    assert client.delete(f'/devices/{device_id}', headers=headers).status_code == 202
+
+    assert not (tmp_path / 'private-field.png').exists()
+    assert not (tmp_path / 'private-alias.png').exists()
+    other = {'X-Device-ID': str(uuid4())}
+    for uuid in ('private-field', 'private-alias'):
+        assert client.get(f'/fields/{uuid}/imagery', headers=other).status_code == 404
+    public = client.get('/fields/public-field/imagery', headers=other)
+    assert public.status_code == 200 and public.data == FAKE_PNG_BYTES
 
 
 def test_imagery_null_provider_empty_cache_is_404(app, client, device_headers, tmp_path):

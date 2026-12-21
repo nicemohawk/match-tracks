@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import field_service, payload_limits
+from match_tracks import field_service, payload_limits, seeding
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import (active_membership, actor_denial, advertised_code,
                                        effective_join_policy,
@@ -192,8 +192,10 @@ def delete_device_data(device_id):
                 {'device_id': normalized_device_id}],
         'contributing_device_ids': {'$not': {'$elemMatch': {'$ne': normalized_device_id}}},
     }).scalar('uuid'))
-    CommunityField.objects(merged_into__in=sole_contributor_field_uuids).delete()
-    CommunityField.objects(uuid__in=sole_contributor_field_uuids).delete()
+    alias_uuids = list(CommunityField.objects(
+        merged_into__in=sole_contributor_field_uuids).scalar('uuid'))
+    CommunityField.objects(uuid__in=sole_contributor_field_uuids + alias_uuids).delete()
+    seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
 
     # Shared field observations: decrement counts, keep the merged community geometry.
     for field in CommunityField.objects(contributing_device_ids=normalized_device_id):

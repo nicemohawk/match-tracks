@@ -74,19 +74,19 @@ def create_seed_request():
 @device_auth_required
 @rate_limited('read')
 def get_field_imagery(field_uuid):
-    """Return a cached (or freshly captured) satellite snapshot for a field."""
-    cache_directory = current_app.config.get('IMAGERY_CACHE_DIR') or os.path.join(
-        current_app.instance_path, 'imagery')
-    os.makedirs(cache_directory, exist_ok=True)
+    """Return a cached (or freshly captured) satellite snapshot for a field.
 
-    cache_path = os.path.join(cache_directory, f'{field_uuid.lower()}.png')
-    if os.path.exists(cache_path):
-        with open(cache_path, 'rb') as cached_file:
-            return _imagery_response(cached_file.read())
-
+    The field must still exist: a cached image outlives a field that erasure
+    deleted (or an alias whose target is gone) only on disk, never on the wire.
+    """
     field = field_service.resolve_field_uuid(field_uuid)
     if field is None:
         return jsonify({'reason': 'unknown_field'}), 404
+
+    cache_path = _imagery_cache_path(field_uuid)
+    if os.path.exists(cache_path):
+        with open(cache_path, 'rb') as cached_file:
+            return _imagery_response(cached_file.read())
 
     provider = get_imagery_provider()
     span_m = max(field.rect_length_m or 0, field.rect_width_m or 0) * 1.5
@@ -94,10 +94,26 @@ def get_field_imagery(field_uuid):
     if png_bytes is None:
         return jsonify({'reason': 'imagery_unavailable'}), 404
 
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     with open(cache_path, 'wb') as cache_file:
         cache_file.write(png_bytes)
 
     return _imagery_response(png_bytes)
+
+
+def _imagery_cache_path(field_uuid):
+    cache_directory = current_app.config.get('IMAGERY_CACHE_DIR') or os.path.join(
+        current_app.instance_path, 'imagery')
+    return os.path.join(cache_directory, f'{field_uuid.lower()}.png')
+
+
+def delete_cached_imagery(field_uuids):
+    """Remove the cached snapshots of fields that no longer exist."""
+    for field_uuid in field_uuids:
+        try:
+            os.remove(_imagery_cache_path(field_uuid))
+        except FileNotFoundError:
+            pass
 
 
 def _requester_identity():
