@@ -128,7 +128,8 @@ installs have secrets, then unset both.
 | Key | Default | Prod |
 |---|---|---|
 | `TRUSTED_PROXY_COUNT` | `0` | **`1`** (behind dokku's nginx) — otherwise every client shares nginx's IP and the rate limiter throttles everyone together |
-| `MAX_CONTENT_LENGTH` | `16777216` (16 MiB) | default (room for batched offline session uploads) |
+| `MAX_CONTENT_LENGTH` | `2097152` (2 MiB) | default (every route except the two uploads) |
+| `MAX_UPLOAD_CONTENT_LENGTH` | `16777216` (16 MiB) | default (session and field uploads only: room for batched offline uploads) |
 | `MAX_TRACK_POINTS` | `50000` | default |
 | `MAX_EVENTS_PER_REQUEST` | `2000` | default |
 | `MAX_STRING_LENGTH` | `4000` | default |

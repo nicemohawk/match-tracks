@@ -138,6 +138,15 @@ def _mint_missing_uuids(entry_dicts):
             entry_dict['uuid'] = str(uuid_module.uuid4())
 
 
+def _allow_upload_sized_body():
+    """Raise this request's body cap to ``MAX_UPLOAD_CONTENT_LENGTH``.
+
+    Only the session and field upload views call this, before reading the body;
+    every other route keeps the global ``MAX_CONTENT_LENGTH``.
+    """
+    request.max_content_length = app.config['MAX_UPLOAD_CONTENT_LENGTH']
+
+
 def _format_timestamp(value):
     """Serialize a datetime for NEW endpoint responses as ...Z, or ``None``."""
     if value is None:
@@ -331,6 +340,7 @@ def get_device_sessions(identifier):
 @device_auth_required
 @rate_limited('write')
 def add_session(identifier):
+    _allow_upload_sized_body()
     json_data = _json_body_value('sessions')
 
     if not json_data:
@@ -516,6 +526,7 @@ def get_device_fields(identifier):
 @device_auth_required
 @rate_limited('write')
 def add_fields(identifier):
+    _allow_upload_sized_body()
     json_data = _json_body_value('fields')
 
     if not json_data:
