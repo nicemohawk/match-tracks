@@ -6,7 +6,7 @@ session ingest (§6), and consent/initials enforcement in team stats (§5).
 
 from datetime import datetime, timedelta
 
-from tests.helpers import (make_extended_session_payload, make_field_outline,
+from tests.helpers import (create_team, create_team, make_extended_session_payload, make_field_outline,
                            make_field_payload, make_match_track, make_event,
                            make_match_stats, new_uuid, register_device)
 
@@ -219,9 +219,7 @@ def test_team_stats_respect_initials_and_consent(client, admin_headers, device_k
     from match_tracks.models import Player, Team
 
     latitude, longitude = _venue(6)
-    team_code = 'v2-minors-team'
-    assert client.post('/teams', json={'code': team_code, 'requires_consent': True},
-                       headers=admin_headers).status_code == 201
+    team_code = create_team(client, admin_headers, requires_consent=True)
 
     consented_device = register_device(client, admin_headers)
     consented_headers = device_key('v2-consented-device', consented_device)

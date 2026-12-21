@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 
 from match_tracks.models import (DeviceSecret, DeviceTeamMembership, JoinRequest,
                                  MatchEvent, Player, Team, TeamLineup)
-from tests.helpers import (make_extended_session_payload, make_match_track,
+from match_tracks.memberships import TEAM_CODE_ALPHABET
+from tests.helpers import (create_team, make_extended_session_payload, make_match_track,
                            new_uuid)
 
 VENUE_LAT, VENUE_LON = 40.0, -83.0
@@ -63,15 +64,16 @@ def test_device_secret_issued_once(client, device_key):
 
 def test_write_requires_device_secret(client, bare_client, device_key):
     headers = device_key('v3-nosec-key', 'f007338e-6c7f-5198-899b-c22bc53413dc')
-    _join(client, headers, 'f007338e-6c7f-5198-899b-c22bc53413dc', 'v3-nosec-team')  # captain, no secret yet
+    code = create_team(client)
+    _join(client, headers, 'f007338e-6c7f-5198-899b-c22bc53413dc', code)  # captain, no secret yet
     # PUT name without the X-Device-Secret header → 401.
-    resp = bare_client.put('/teams/v3-nosec-team', json={'name': 'X'}, headers=headers)
+    resp = bare_client.put(f'/teams/{code}', json={'name': 'X'}, headers=headers)
     assert resp.status_code == 401
     assert resp.get_json() == {'reason': 'device_secret_required'}
 
     # Wrong secret → 403.
     client.post('/devices/f007338e-6c7f-5198-899b-c22bc53413dc/secret', headers=headers)
-    resp = client.put('/teams/v3-nosec-team', json={'name': 'X'},
+    resp = client.put(f'/teams/{code}', json={'name': 'X'},
                       headers={**headers, 'X-Device-Secret': 'wrong'})
     assert resp.status_code == 403
     assert resp.get_json() == {'reason': 'device_secret_invalid'}
@@ -82,7 +84,7 @@ def test_write_requires_device_secret(client, bare_client, device_key):
 def test_joined_without_uploads_can_read_and_is_a_member(client, device_key):
     captain = _secret_headers(client, device_key, 'v3-r1-cap-key', 'f80e4121-2a27-57fe-bbd8-b96c5a3cb788')
     member = _secret_headers(client, device_key, 'v3-r1-mem-key', '8c6a169c-53e4-5f10-a246-cf253fa875ff')
-    code = 'v3-read-team'
+    code = create_team(client)
     assert _join(client, captain, 'f80e4121-2a27-57fe-bbd8-b96c5a3cb788', code).status_code == 201
     assert _join(client, member, '8c6a169c-53e4-5f10-a246-cf253fa875ff', code).status_code == 201
 
@@ -106,7 +108,7 @@ def test_joined_without_uploads_can_read_and_is_a_member(client, device_key):
 def test_first_joiner_is_captain_second_is_player_no_coach(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-c2-key', 'aeeea393-a297-58b0-b378-11d857258c75')
     pl = _secret_headers(client, device_key, 'v3-p2-key', '241b976c-b893-5c04-8251-ba09d602cd28')
-    code = 'v3-roles-team'
+    code = create_team(client)
     assert _join(client, cap, 'aeeea393-a297-58b0-b378-11d857258c75', code).status_code == 201
     assert _join(client, pl, '241b976c-b893-5c04-8251-ba09d602cd28', code).status_code == 201
 
@@ -123,7 +125,7 @@ def test_first_joiner_is_captain_second_is_player_no_coach(client, device_key):
 def test_only_captain_may_rename_and_everyone_sees_it(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-c3-key', 'e55b0cc0-81d1-565a-a560-38c34769d2ad')
     pl = _secret_headers(client, device_key, 'v3-p3-key', '23decf83-f792-5ca5-b1ac-a2b230c73397')
-    code = 'v3-rename-team'
+    code = create_team(client)
     _join(client, cap, 'e55b0cc0-81d1-565a-a560-38c34769d2ad', code)
     _join(client, pl, '23decf83-f792-5ca5-b1ac-a2b230c73397', code)
 
@@ -139,7 +141,7 @@ def test_only_captain_may_rename_and_everyone_sees_it(client, device_key):
 
 def test_invalid_team_name_rejected(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-nm-key', '324a94fa-14c8-5901-a249-02bf220a9a6b')
-    code = 'v3-name-team'
+    code = create_team(client)
     _join(client, cap, '324a94fa-14c8-5901-a249-02bf220a9a6b', code)
     for bad in ('', 'x' * 61, 'two\nlines'):
         resp = client.put(f'/teams/{code}', json={'name': bad}, headers=cap)
@@ -152,7 +154,7 @@ def test_invalid_team_name_rejected(client, device_key):
 def test_removed_member_blocked_until_restored(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-c4-key', '9cd8d68c-a9fb-5f2e-97a8-5661f9af2deb')
     victim = _secret_headers(client, device_key, 'v3-v4-key', 'd4e1bedc-fd2b-5ca2-8019-9a502013718a')
-    code = 'v3-remove-team'
+    code = create_team(client)
     _join(client, cap, '9cd8d68c-a9fb-5f2e-97a8-5661f9af2deb', code)
     _join(client, victim, 'd4e1bedc-fd2b-5ca2-8019-9a502013718a', code)
     victim_member_id = _member_id('d4e1bedc-fd2b-5ca2-8019-9a502013718a', code)
@@ -186,7 +188,7 @@ def test_removed_member_blocked_until_restored(client, device_key):
 def test_removed_members_matches_leave_the_totals(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-c4b-key', '03ac0b63-f865-52c4-ab81-7183c8cd25bd')
     member = _secret_headers(client, device_key, 'v3-m4b-key', '9358c445-3310-5d24-a55a-7ea9c7f360c6')
-    code = 'v3-totals-team'
+    code = create_team(client)
     _join(client, cap, '03ac0b63-f865-52c4-ab81-7183c8cd25bd', code)
     _join(client, member, '9358c445-3310-5d24-a55a-7ea9c7f360c6', code)
     _upload(client, member, '9358c445-3310-5d24-a55a-7ea9c7f360c6', code, player_name='Mover')
@@ -205,7 +207,7 @@ def test_captain_deletion_promotes_longest_standing_member(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-c5-key', 'bfb63aac-0a22-5f4f-bcf6-917ba12acc04')
     second = _secret_headers(client, device_key, 'v3-s5-key', '343fa58a-2c00-59e2-a205-c201b242a998')
     third = _secret_headers(client, device_key, 'v3-t5-key', 'beb95d74-6da9-597f-9d83-d6f669e838c9')
-    code = 'v3-handover-team'
+    code = create_team(client)
     _join(client, cap, 'bfb63aac-0a22-5f4f-bcf6-917ba12acc04', code)
     _join(client, second, '343fa58a-2c00-59e2-a205-c201b242a998', code)
     _join(client, third, 'beb95d74-6da9-597f-9d83-d6f669e838c9', code)
@@ -230,7 +232,7 @@ def test_captain_deletion_promotes_longest_standing_member(client, device_key):
 def test_live_free_but_annotation_needs_entitlement(app, client, device_key):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     member = _secret_headers(client, device_key, 'v3-e6-key', '286515a2-dfaa-55dc-9c31-9df65d6105c3')
-    code = 'v3-entitle-team'
+    code = create_team(client)
     _join(client, member, '286515a2-dfaa-55dc-9c31-9df65d6105c3', code)
 
     live = client.post('/devices/286515a2-dfaa-55dc-9c31-9df65d6105c3/live', headers=member,
@@ -284,7 +286,7 @@ def test_no_private_fields_about_other_players(client, device_key):
 
 def test_initials_only_enforced_everywhere(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-i8-key', '88c5669a-1d24-53d4-9b33-69dcd83caa27')
-    code = 'v3-initials-team'
+    code = create_team(client)
     _join(client, cap, '88c5669a-1d24-53d4-9b33-69dcd83caa27', code)
     Player.objects(device_id='88c5669a-1d24-53d4-9b33-69dcd83caa27').update_one(
         set__name='Ben Lachman', set__initials_only=True, upsert=True)
@@ -307,8 +309,7 @@ def test_initials_only_enforced_everywhere(client, device_key):
 
 
 def test_requires_consent_holds_joins_pending_and_hides_members(client, admin_headers, device_key):
-    code = 'v3-consent-team'
-    client.post('/teams', json={'code': code, 'requires_consent': True}, headers=admin_headers)
+    code = create_team(client, admin_headers, requires_consent=True)
 
     cap = _secret_headers(client, device_key, 'v3-cc-key', '42b4ca09-8315-5c46-8333-b09d4976a176')
     kid = _secret_headers(client, device_key, 'v3-kid-key', '0ebf78cf-179d-5661-9544-0408cfe4eb2f')
@@ -354,7 +355,7 @@ def test_consent_gated_member_hidden_from_members_for_others(client, admin_heade
 
 def test_lineup_if_match_conflict_returns_412(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-l9-key', '44373e11-2dd6-5c3f-9786-5f0960cdf80a')
-    code = 'v3-lineup-team'
+    code = create_team(client)
     _join(client, cap, '44373e11-2dd6-5c3f-9786-5f0960cdf80a', code)
     mid = _member_id('44373e11-2dd6-5c3f-9786-5f0960cdf80a', code)
 
@@ -374,7 +375,7 @@ def test_lineup_if_match_conflict_returns_412(client, device_key):
 
 def test_lineup_validation(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-lv-key', 'e76396fd-f5ee-5f63-b289-792429155027')
-    code = 'v3-lineupval-team'
+    code = create_team(client)
     _join(client, cap, 'e76396fd-f5ee-5f63-b289-792429155027', code)
     mid = _member_id('e76396fd-f5ee-5f63-b289-792429155027', code)
 
@@ -396,7 +397,7 @@ def test_coach_can_write_lineup_player_cannot(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-lc-cap-key', '8a167bf1-c1f8-53c6-a968-a13ddb09db85')
     coach = _secret_headers(client, device_key, 'v3-lc-coach-key', '6788e35d-9848-529d-92b2-02308e149940')
     player = _secret_headers(client, device_key, 'v3-lc-pl-key', '8d85ede8-f3e4-5313-9904-370c37079ea5')
-    code = 'v3-lineuprole-team'
+    code = create_team(client)
     _join(client, cap, '8a167bf1-c1f8-53c6-a968-a13ddb09db85', code)
     _join(client, coach, '6788e35d-9848-529d-92b2-02308e149940', code)
     _join(client, player, '8d85ede8-f3e4-5313-9904-370c37079ea5', code)
@@ -417,7 +418,7 @@ def test_coach_can_write_lineup_player_cannot(client, device_key):
 
 def test_replays_are_idempotent(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-r10-key', '7a5b9bc8-2429-54ce-99e4-0b116369f5a3')
-    code = 'v3-replay-team'
+    code = create_team(client)
     assert _join(client, cap, '7a5b9bc8-2429-54ce-99e4-0b116369f5a3', code).status_code == 201
     assert _join(client, cap, '7a5b9bc8-2429-54ce-99e4-0b116369f5a3', code).status_code == 200  # rejoin no-op
 
@@ -435,13 +436,14 @@ def test_replays_are_idempotent(client, device_key):
 
 def test_code_rotation_grace_and_join_refusal(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-rot-key', 'fa8d639f-6dd0-5c20-9f7b-47d5aac0e888')
-    old_code = 'v3-rotate-team'
+    old_code = create_team(client)
     _join(client, cap, 'fa8d639f-6dd0-5c20-9f7b-47d5aac0e888', old_code)
 
     rotated = client.post(f'/teams/{old_code}/code', headers=cap)
     assert rotated.status_code == 200
     new_code = rotated.get_json()['code']
     assert new_code and new_code != old_code
+    assert len(new_code) == 8 and set(new_code) <= set(TEAM_CODE_ALPHABET)
 
     # Existing members keep reading under both codes during the grace.
     assert client.get(f'/teams/{new_code}', headers=cap).status_code == 200
@@ -459,7 +461,7 @@ def test_code_rotation_grace_and_join_refusal(client, device_key):
 def test_role_self_and_captain_only_matrix(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-rm-cap-key', '53ba0556-f0fd-58a9-b09b-d820fc87cff8')
     player = _secret_headers(client, device_key, 'v3-rm-pl-key', 'dbdc624d-1fcf-5759-b743-ce7a859440a1')
-    code = 'v3-rolematrix-team'
+    code = create_team(client)
     _join(client, cap, '53ba0556-f0fd-58a9-b09b-d820fc87cff8', code)
     _join(client, player, 'dbdc624d-1fcf-5759-b743-ce7a859440a1', code)
     cap_mid = _member_id('53ba0556-f0fd-58a9-b09b-d820fc87cff8', code)
@@ -484,7 +486,7 @@ def test_role_self_and_captain_only_matrix(client, device_key):
 
 def test_next_round_trip_and_expiry(client, device_key):
     cap = _secret_headers(client, device_key, 'v3-next-key', '3090d1ed-2fed-5985-8218-0a67dfb503e9')
-    code = 'v3-next-team'
+    code = create_team(client)
     _join(client, cap, '3090d1ed-2fed-5985-8218-0a67dfb503e9', code)
 
     assert client.get(f'/teams/{code}/next', headers=cap).status_code == 404
@@ -571,7 +573,7 @@ def test_join_page_and_aasa(client):
 def test_join_rate_limit_per_device(app, client, device_key):
     app.config['JOIN_RATE_LIMIT_PER_DEVICE_PER_HOUR'] = 3
     headers = device_key('v3-rl-key', 'b73b9af9-836a-523b-8d57-19fddd603f04')
-    codes = [f'v3-rl-team-{i}' for i in range(4)]
+    codes = [create_team(client) for _ in range(4)]
     statuses = [_join(client, headers, 'b73b9af9-836a-523b-8d57-19fddd603f04', code).status_code for code in codes]
     assert statuses[:3] == [201, 201, 201]
     assert statuses[3] == 429

@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from match_tracks import field_service
 from match_tracks.models import (CommunityField, Device, DeviceTeamMembership, Entitlement,
                                  LiveStatus, Match, MatchComment, Player, Team)
+from match_tracks.memberships import TEAM_CODE_ALPHABET
 from match_tracks.privacy import consent_blocked, display_name
 from tests.helpers import new_uuid, register_device
 
@@ -84,40 +85,47 @@ def test_consent_actor_rule_forbids_other_device(client, device_key):
 # --- POST /teams ---------------------------------------------------------
 
 def test_create_team_new_stores_requires_consent(client, admin_headers):
-    team_code = 'privtest-team-new'
-
-    response = client.post('/teams', json={'code': team_code, 'name': 'Privacy Team',
+    response = client.post('/teams', json={'name': 'Privacy Team',
                                             'requires_consent': True}, headers=admin_headers)
     assert response.status_code == 201
     body = response.get_json()['team']
-    assert body == {'code': team_code, 'name': 'Privacy Team', 'requires_consent': True}
+    assert body == {'code': body['code'], 'name': 'Privacy Team', 'requires_consent': True}
 
 
-def test_create_team_replay_returns_200_and_does_not_overwrite(client, admin_headers):
-    team_code = 'privtest-team-replay'
-
-    first = client.post('/teams', json={'code': team_code, 'name': 'Original Name',
-                                         'requires_consent': True}, headers=admin_headers)
-    assert first.status_code == 201
-
-    second = client.post('/teams', json={'code': team_code, 'name': 'Changed Name',
-                                          'requires_consent': False}, headers=admin_headers)
-    assert second.status_code == 200
-    body = second.get_json()['team']
-    assert body['name'] == 'Original Name'
-    assert body['requires_consent'] is True
+def test_create_team_ignores_supplied_code_and_mints_server_code(app, client, admin_headers):
+    response = client.post('/teams', json={'code': 'my-chosen-code', 'name': 'Chosen'},
+                           headers=admin_headers)
+    assert response.status_code == 201
+    code = response.get_json()['team']['code']
+    assert code != 'my-chosen-code'
+    assert len(code) == app.config['TEAM_CODE_LENGTH'] == 8
+    assert set(code) <= set(TEAM_CODE_ALPHABET)
+    assert not set(code) & set('01OIL')
+    assert Team.objects(code='my-chosen-code').first() is None
 
 
-def test_create_team_missing_code_returns_400(client, admin_headers):
-    response = client.post('/teams', json={'name': 'No Code'}, headers=admin_headers)
-    assert response.status_code == 400
+def test_create_team_without_code_succeeds_and_codes_are_unique(client, admin_headers):
+    first = client.post('/teams', json={'name': 'No Code'}, headers=admin_headers)
+    second = client.post('/teams', json={'name': 'No Code'}, headers=admin_headers)
+    assert first.status_code == second.status_code == 201
+    assert first.get_json()['team']['code'] != second.get_json()['team']['code']
+
+
+def test_create_team_honors_configured_code_length(app, client, admin_headers):
+    app.config['TEAM_CODE_LENGTH'] = 12
+    try:
+        response = client.post('/teams', json={'name': 'Long'}, headers=admin_headers)
+    finally:
+        app.config['TEAM_CODE_LENGTH'] = 8
+    assert len(response.get_json()['team']['code']) == 12
 
 
 def test_create_team_allows_device_key_auth(client, device_key):
     headers = device_key('privtest-team-device-key', 'privtest-team-device')
 
-    response = client.post('/teams', json={'code': 'privtest-team-any-key'}, headers=headers)
+    response = client.post('/teams', json={'name': 'Device Team'}, headers=headers)
     assert response.status_code == 201
+    assert Team.objects(code=response.get_json()['team']['code']).first().owner_device_id == 'privtest-team-device'
 
 
 # --- consent_blocked -------------------------------------------------------

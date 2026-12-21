@@ -36,8 +36,59 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 - `DEVICE_API_KEYS` is optional (defaults to `{}`); per-device auth uses the V3
   `X-Device-Secret`, not this map.
 
+### 1a. Device credentials (App Attest) — required for secret issuance in prod
+| Key | Set to | If unset |
+|---|---|---|
+| `ATTEST_APP_ID` | `<10-char Apple Team ID>.com.nicemohawk.MatchTracker` | `POST /devices/<id>/secret` → 503 `attestation_unconfigured`; no new device can register |
+| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory) | Every attestation fails `no_pinned_roots_configured` |
+| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS | Receipt verification 503s |
+| `DEVICE_SECRET_DUAL_ACCEPT` | `1` during client rollout, `0` after | Default `0`: any install without a registered secret gets 401 on every device route |
+
+`ATTEST_ALLOW_UNVERIFIED` is test-only and is ignored under `ENV=prod`; never set it.
+The root PEMs must be in the deployed image (commit them under e.g. `certs/`) or
+mounted with `dokku storage:mount`; dokku does not persist files written at runtime.
+
+**Rollout order:** deploy with `DEVICE_SECRET_DUAL_ACCEPT=1` → ship the iOS build
+that registers (`GET /devices/challenge` → attested `POST /devices/<id>/secret`)
+→ confirm installs have secrets → set `DEVICE_SECRET_DUAL_ACCEPT=0`. Hard cut =
+skip the `=1` step; every un-registered install 401s immediately.
+
+### 1b. Abuse limits (defaults are fine; set the proxy count)
+| Key | Default | Prod |
+|---|---|---|
+| `TRUSTED_PROXY_COUNT` | `0` | **`1`** (behind dokku's nginx) — otherwise every client shares nginx's IP and the rate limiter throttles everyone together |
+| `MAX_CONTENT_LENGTH` | `2097152` (2 MiB) | default |
+| `MAX_TRACK_POINTS` | `50000` | default |
+| `MAX_EVENTS_PER_REQUEST` | `2000` | default |
+| `MAX_STRING_LENGTH` | `4000` | default |
+| `RATE_LIMIT_MAX_BUCKETS` | `50000` | default |
+| `TEAM_CODE_LENGTH` | `8` | default |
+
+The rate limiter is in-process: with `--workers=4` each worker enforces its own
+budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.
+
+Full prod config in one command (fill the placeholders):
+```
+ssh dokku@service.nicemohawk.com config:set match-tracks \
+  API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}' \
+  ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
+  ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/apple-app-attest-root.pem' \
+  ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/apple-root.pem' \
+  DEVICE_SECRET_DUAL_ACCEPT=1 \
+  TRUSTED_PROXY_COUNT=1
+```
+
+### 1c. Behavior changes current installs will notice
+- **Team codes are server-generated.** `POST /teams` ignores a client code and
+  returns an 8-char code; joining an unknown code is `404 team_not_found` (no
+  auto-create). The app must create teams via `POST /teams` and share the
+  returned code. Existing teams keep their codes.
+- **Device ids must be UUIDs** (path and `X-Device-ID`), else `400 invalid_device_id`.
+- **Content reports:** operators triage with `GET /reports?status=open` and
+  `POST /reports/<id>/review` using an `API_TOKENS` key.
+
 ## 2. Re-lock the Pipfile
-This branch adds `cryptography` to the `Pipfile` but **not** `Pipfile.lock`. The
+This branch adds `cryptography` and `cbor2` to the `Pipfile` but **not** `Pipfile.lock`. The
 dokku Python buildpack runs `pipenv install --deploy`, which fails if the lock is
 out of sync. On a machine with pipenv + Python 3.13:
 

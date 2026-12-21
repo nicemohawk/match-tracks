@@ -9,10 +9,11 @@ and a per-device secret.
 """
 
 import secrets
+import string
 import uuid as uuid_module
 from datetime import datetime, timedelta
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import attest, join_rate
@@ -61,8 +62,26 @@ def _grace_active(team):
             and team.previous_code_access_until > datetime.utcnow())
 
 
+# Uppercase letters + digits minus the visually ambiguous 0, O, 1, I, L.
+TEAM_CODE_ALPHABET = ''.join(
+    character for character in string.ascii_uppercase + string.digits
+    if character not in '01OIL')
+
+
+def generate_unique_team_code():
+    """Mint a random join code that no team uses as code/current/previous code."""
+    length = current_app.config.get('TEAM_CODE_LENGTH', 8)
+    while True:
+        candidate = ''.join(secrets.choice(TEAM_CODE_ALPHABET) for _ in range(length))
+        if (Team.objects(code=candidate).first() is None
+                and Team.objects(current_code=candidate).first() is None
+                and Team.objects(previous_code=candidate).first() is None
+                and canonical_team_code(candidate) is None):
+            return candidate
+
+
 def resolve_join(presented_code):
-    """Classify a join code: ('ok', team) | ('rotated', team) | ('create', None).
+    """Classify a join code: ('ok', team) | ('rotated', team) | ('unknown', None).
 
     'rotated' means an old code whose team has moved on — joins are refused at
     once (V3 §3), independent of the read grace.
@@ -78,7 +97,7 @@ def resolve_join(presented_code):
     team = Team.objects(previous_code=presented_code).first()
     if team is not None:
         return ('rotated', team)
-    return ('create', None)
+    return ('unknown', None)
 
 
 def advertised_code(team):
@@ -278,12 +297,10 @@ def join_team(identifier):
     status, team = resolve_join(presented_code)
     if status == 'rotated':
         return jsonify({'reason': 'code_rotated'}), 409
-    if status == 'create':
-        # Auto-create an unowned, unarchived stub (offline-first: no join friction).
-        team = Team(code=presented_code, current_code=presented_code, name=None)
-        team.save()
-        team = Team.objects(code=presented_code).first()
-    elif team.archived:
+    if status == 'unknown':
+        # Codes are server-generated (POST /teams); joining never creates a team.
+        return jsonify({'reason': 'team_not_found'}), 404
+    if team.archived:
         return jsonify({'reason': 'team_archived'}), 409
 
     team_code = team.code  # canonical internal key
