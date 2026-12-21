@@ -12,8 +12,11 @@ the product map), but running it makes the data explicit:
   3. ensures the new indexes.
 
 Legacy rows have no ``original_transaction_id`` (the app addresses them as
-``legacy-<id>``) and no team attached: their payer attaches them once with
-``PUT /devices/<id>/entitlements/<id>/team``. Safe to re-run:
+``legacy-<id>``), no ``app_account_token`` and no team attached: their payer attaches them once with
+``PUT /devices/<id>/entitlements/<id>/team``. Existing rows need no backfill for purchase binding: a missing
+``app_account_token`` reads as null and ``claimed_without_token`` as false (the
+current payer keeps the row; the token is set from the next tokened
+transaction). Safe to re-run:
 
     ENV=prod PYTHONPATH=. python scripts/migrate_entitlements_v4.py
 """

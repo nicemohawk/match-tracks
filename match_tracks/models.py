@@ -300,6 +300,11 @@ class Entitlement(db.Document):
     product_id = db.StringField(required=True)
     kind = db.StringField(null=True)  # plus | team
     device_id = db.StringField(null=True)  # payer (lowercase device id)
+    # Purchase binding: the StoreKit ``appAccountToken`` (lowercase) from the first
+    # verified transaction that carried one; never changed. The app sets it to the
+    # purchasing device id, so only that device may link the row via a receipt.
+    app_account_token = db.StringField(null=True)
+    claimed_without_token = db.BooleanField(default=False)  # legacy purchase, first submitter won
     team_code = db.StringField(null=True)  # kind team only; immutable team code
     status = db.StringField(default='active')  # active|grace|billing_retry|expired|refunded|revoked
     expires_at = db.DateTimeField(null=True)

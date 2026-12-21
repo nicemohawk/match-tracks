@@ -74,6 +74,31 @@ where it would be an operator (admin) key.
   `{plus: {product_id, status, expires_at}|null, team_subscriptions: [{original_transaction_id, product_id, status, expires_at, team_code|null}], team: {active, expires_at}}`
   (`team` is the old shape, kept for older builds). `status` ∈
   active|grace|billing_retry|expired|refunded|revoked.
+- **Purchase binding.** Pass `Product.PurchaseOption.appAccountToken(UUID(uuidString: deviceID))`
+  on every purchase, so Apple's signed transaction carries `appAccountToken` =
+  the purchasing device id. The device id and secret MUST live in the Keychain
+  so a normal reinstall keeps them. A receipt only links when the token equals
+  the submitting device (compared case-insensitively). Errors on
+  `POST /devices/<id>/receipt`:
+  `403 account_token_mismatch` (token is another device's, nothing is linked, any
+  team attachment is untouched), `403 subscription_claimed` (legacy token-less
+  purchase already claimed by another device; first submitter wins),
+  `409 account_token_conflict` (token differs from the one first recorded for
+  that `originalTransactionId`). Notifications never change the payer.
+- **New device id** (Keychain lost, new phone): the new device calls
+  `POST /devices/<new>/entitlements/<original_transaction_id>/transfer`
+  `{from_device_id, from_device_secret}` (the old device's secret). Errors:
+  `403 transfer_proof_invalid`, `403 device_secret_revoked`, `403 not_payer`,
+  `400 transfer_proof_required|invalid_device_id|same_device`, `404 unknown_entitlement`.
+  The team is detached if the new device cannot manage it. Receipts from the new
+  device then succeed (keep sending the original purchase's `appAccountToken`
+  untouched; the server accepts it for the new payer).
+- **No old secret, or a token-less purchase claimed by the wrong device:** operator
+  only, `POST /operator/entitlements/<original_transaction_id>/payer`
+  `{device_id, reason}` with an admin `Authorization: APIKey`. Audited as
+  `subscription_payer_reassigned`; the team is detached if the new payer cannot
+  manage it. Device credentials get 401.
+- Export rows include `app_account_token`.
 - A Team subscription auto-attaches when the payer captains or owns exactly one
   team. Otherwise the app attaches it with
   `PUT /devices/<id>/entitlements/<original_transaction_id>/team {team_code}`;
