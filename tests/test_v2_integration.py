@@ -329,6 +329,7 @@ def test_formation_excludes_unconsented_minors_and_leaks_no_device_ids(client, d
         consent = datetime.utcnow() if index < 5 else None
         Player(device_id=device_id, name=None, team_code=team_code,
                consent_acknowledged_at=consent).save()
+        membership(device_id, team_code)
         Match(uuid=new_uuid(), device_id=device_id, team_code=team_code,
               recorded_at=datetime.utcnow(),
               stats={'mean_x': mean_x, 'mean_y': mean_y}).save()

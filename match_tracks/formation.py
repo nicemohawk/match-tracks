@@ -317,17 +317,19 @@ def _score_template(raw_points, template):
     return mean_cost, aligned_points, assignment
 
 
-def _collect_player_means(team_code, window_days):
+def _collect_player_means(team_code, window_days, device_ids):
     """Mean pitch position per device for a team's in-window matches.
 
     Returns a dict ``device_id -> (mean_x, mean_y)`` averaging each device's
-    per-match ``stats.mean_x`` / ``stats.mean_y`` across every qualifying match.
+    per-match ``stats.mean_x`` / ``stats.mean_y`` across every qualifying match
+    recorded by one of ``device_ids`` (the team's active members).
     Matches lacking numeric mean coordinates are skipped.
     """
     cutoff = datetime.utcnow() - timedelta(days=window_days)
     accumulator = {}  # device_id -> [sum_x, sum_y, count]
 
-    for match in Match.objects(team_code=team_code, recorded_at__gte=cutoff):
+    for match in Match.objects(team_code=team_code, recorded_at__gte=cutoff,
+                               device_id__in=list(device_ids)):
         stats = match.stats or {}
         mean_x = stats.get('mean_x')
         mean_y = stats.get('mean_y')
@@ -366,7 +368,9 @@ def get_formation(code):
     if window_days <= 0:
         window_days = DEFAULT_WINDOW_DAYS
 
-    device_means = _collect_player_means(code, window_days)
+    # Removed or departed members' positions leave the formation.
+    active_members = memberships.active_members_by_device(code)
+    device_means = _collect_player_means(code, window_days, active_members)
 
     # Minors privacy: players on consent-gated teams stay out of the formation
     # (name AND position) until a guardian has acknowledged consent.
@@ -403,11 +407,6 @@ def get_formation(code):
 
     confidence = round(max(0.0, 1.0 - best_mean_cost / CONFIDENCE_COST_SCALE), 2)
 
-    from match_tracks.models import DeviceTeamMembership
-    member_id_by_device = {
-        row.device_id: row.member_id
-        for row in DeviceTeamMembership.objects(team_code=code, removed_at=None)}
-
     slots = []
     for player_index, device_id in enumerate(ordered_device_ids):
         player = Player.objects(device_id=device_id).first()
@@ -417,7 +416,7 @@ def get_formation(code):
         aligned_x, aligned_y = best_aligned_points[player_index]
         assigned_slot = best_template[best_assignment[player_index]]
         slots.append({
-            'member_id': member_id_by_device.get(device_id),  # V3 §2, opaque
+            'member_id': active_members[device_id].member_id,  # V3 §2, opaque
             'player_name': player_name,
             'x': round(aligned_x, 3),
             'y': round(aligned_y, 3),

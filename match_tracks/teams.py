@@ -17,7 +17,7 @@ from flask import Blueprint, current_app, jsonify, request
 from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
-                                 Match, Player, Team, TeamLineup, TeamNext)
+                                 LiveStatus, Match, Player, Team, TeamLineup, TeamNext)
 from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
 
@@ -247,6 +247,7 @@ def remove_member(code, member_id):
         row.save()
         # Drop a matching legacy default team so it can't re-admit the device.
         Player.objects(device_id=row.device_id, team_code=canonical).update(team_code=None)
+        LiveStatus.objects(device_id=row.device_id, team_code=canonical).delete()
         memberships.log_audit(canonical, 'remove', subject_member_id=member_id)
         memberships.reassign_captain(canonical)  # in case the captain removed self
         memberships.hand_ownership_to_captain(canonical, row.device_id)
@@ -416,8 +417,17 @@ def get_lineup(code):
         'updated_at': _format_timestamp(lineup.updated_at),
         'updated_by': player_display_name(updater),  # initials-only honored (§7)
         'name': lineup.name,
-        'slots': lineup.slots or [],
+        'slots': _without_departed_members(lineup.slots, canonical),
     })
+
+
+def _without_departed_members(entries, canonical):
+    """Lineup/next entries minus member slots whose member was removed or left
+    (kept stored, so a restored member's slot returns); name slots stay."""
+    active_member_ids = {
+        row.member_id for row in memberships.active_members_by_device(canonical).values()}
+    return [entry for entry in entries or []
+            if not entry.get('member_id') or entry['member_id'] in active_member_ids]
 
 
 def _clean_slots(raw_slots):
@@ -502,7 +512,7 @@ def get_next(code):
         'kickoff': _format_timestamp(nxt.kickoff),
         'title': nxt.title,
         'place': nxt.place,
-        'in': nxt.entries or [],
+        'in': _without_departed_members(nxt.entries, canonical),
         'updated_at': _format_timestamp(nxt.updated_at),
     })
 
@@ -595,12 +605,7 @@ def get_team_matches(code):
         return denial
 
     memberships.ensure_team_roles(canonical)
-    member_id_by_device = {}
-    for row in DeviceTeamMembership.objects(team_code=canonical, removed_at=None):
-        member_id_by_device[row.device_id] = row.member_id
-    removed_devices = {
-        row.device_id
-        for row in DeviceTeamMembership.objects(team_code=canonical, removed_at__ne=None)}
+    active_members = memberships.active_members_by_device(canonical)
 
     since = _parse_timestamp(request.args.get('since'))
     limit = request.args.get('limit', default=20, type=int)
@@ -609,7 +614,8 @@ def get_team_matches(code):
     if limit < 0:
         limit = 0
 
-    query = Match.objects(team_code=canonical).order_by('recorded_at')
+    query = Match.objects(team_code=canonical,
+                          device_id__in=list(active_members)).order_by('recorded_at')
     if since is not None:
         query = query.filter(recorded_at__gte=since)
 
@@ -617,7 +623,7 @@ def get_team_matches(code):
     groups = []
     current = None
     for match in query:
-        if match.recorded_at is None or match.device_id in removed_devices:
+        if match.recorded_at is None:
             continue
         player = Player.objects(device_id=match.device_id).first()
         if consent_blocked(player, team):
@@ -638,7 +644,7 @@ def get_team_matches(code):
         players = []
         for match, player in group['matches']:
             players.append(_match_player_row(
-                match, member_id_by_device.get(match.device_id),
+                match, active_members[match.device_id].member_id,
                 player_display_name(player) or 'No name'))
         result.append({
             'kickoff': _format_timestamp(group['kickoff']),

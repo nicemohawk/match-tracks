@@ -97,6 +97,8 @@ def test_different_match_uuid_with_lower_sequence_overwrites(app, client, device
 def test_stale_flag_reflects_snapshot_age(app, client, device_headers, membership):
     team_code = 'LIVE-STALE'
     membership('11111111-1111-4111-8111-111111111111', team_code)
+    membership('dev-old', team_code)
+    membership('dev-fresh', team_code)
     old_when = datetime.utcnow() - timedelta(seconds=31)
     LiveStatus(device_id='dev-old', team_code=team_code, match_uuid='m-old',
                sequence=1, updated_at=old_when, x=0.1, y=0.2).save()
@@ -113,6 +115,7 @@ def test_stale_flag_reflects_snapshot_age(app, client, device_headers, membershi
 def test_initials_only_player_name_is_rendered(app, client, device_headers, membership):
     team_code = 'LIVE-INITIALS'
     membership('11111111-1111-4111-8111-111111111111', team_code)
+    membership('dev-initials', team_code)
     Player(device_id='dev-initials', name='Ben Lachman', initials_only=True,
            team_code=team_code).save()
     LiveStatus(device_id='dev-initials', team_code=team_code, match_uuid='m1',
@@ -127,6 +130,7 @@ def test_initials_only_player_name_is_rendered(app, client, device_headers, memb
 def test_consent_gated_player_is_excluded(app, client, device_headers, membership):
     team_code = 'LIVE-CONSENT'
     membership('11111111-1111-4111-8111-111111111111', team_code)
+    membership('dev-noconsent', team_code)  # excluded for consent, not membership
     Team(code=team_code, requires_consent=True).save()
     Player(device_id='dev-noconsent', name='Kid Player', team_code=team_code).save()
     LiveStatus(device_id='dev-noconsent', team_code=team_code, match_uuid='m1',
