@@ -4,7 +4,7 @@ Covers the stacked local branches up to `feature/claude_cli_ugc-export-observabi
 The backend **fails closed**: under `ENV=prod` it refuses to boot unless
 `API_TOKENS`, `MONGO_URL`, `ATTEST_APP_ID`, `ATTEST_APPLE_ROOT_CERTS_PATH`,
 `ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, `APPLE_APP_ID_PREFIX` and `APP_STORE_URL`
-are set (and both cert paths exist) and `TRUSTED_PROXY_COUNT` is at least 1, and the built-in `hi-bob` admin default is
+are set (and both cert paths load at least one certificate) and `TRUSTED_PROXY_COUNT` is at least 1, and the built-in `hi-bob` admin default is
 gone. Do the steps below **before** deploying, or the app will crash-loop on
 boot. Nothing here has been applied to prod — these are for Ben.
 
@@ -88,8 +88,8 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 | Key | Set to | If unset |
 |---|---|---|
 | `ATTEST_APP_ID` | `<10-char Apple Team ID>.com.nicemohawk.MatchTracker` | **Boot refused** under `ENV=prod` |
-| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory); must exist | **Boot refused** |
-| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must exist | **Boot refused** |
+| `ATTEST_APPLE_ROOT_CERTS_PATH` | Path in the container to Apple's App Attest Root CA PEM (file or directory); must load at least one certificate (directories: `.pem`/`.crt`/`.cer` files only) | **Boot refused** |
+| `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must load at least one certificate (directories: `.pem`/`.crt`/`.cer` files only) | **Boot refused** |
 | `APPLE_APP_ID_PREFIX` | The 10-char Apple Team ID, used in the `apple-app-site-association` document | **Boot refused** (otherwise the AASA would ship the `TEAMID` placeholder and Universal Links would not work) |
 | `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
 | `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |

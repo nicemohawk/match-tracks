@@ -44,13 +44,19 @@ if env == "prod":
     if missing_apple_settings:
         raise RuntimeError(
             "ENV=prod requires " + ", ".join(missing_apple_settings) + "; refusing to start")
-    missing_certificate_paths = [name for name in (
-        'ATTEST_APPLE_ROOT_CERTS_PATH', 'ENTITLEMENT_APPLE_ROOT_CERTS_PATH')
-        if not os.path.exists(app.config[name])]
-    if missing_certificate_paths:
+    # Load the pinned roots with the verifiers' own loaders: a path that exists
+    # but holds no usable certificate would fail every attestation or receipt.
+    from match_tracks.attest import _load_pinned_roots
+    from match_tracks.entitlements import _load_pinned_root_certificates
+    with app.app_context():
+        unloadable_certificate_paths = [name for name, load_roots in (
+            ('ATTEST_APPLE_ROOT_CERTS_PATH', _load_pinned_roots),
+            ('ENTITLEMENT_APPLE_ROOT_CERTS_PATH', _load_pinned_root_certificates))
+            if not load_roots()]
+    if unloadable_certificate_paths:
         raise RuntimeError(
-            "ENV=prod requires existing certificate paths for "
-            + ", ".join(missing_certificate_paths) + "; refusing to start")
+            "ENV=prod requires certificate paths holding at least one PEM/DER "
+            "certificate for " + ", ".join(unloadable_certificate_paths) + "; refusing to start")
     if (app.config.get('TRUSTED_PROXY_COUNT') or 0) < 1:
         # Behind dokku's nginx, 0 makes every client share nginx's address, so
         # one IP's failed-auth budget would be everyone's.

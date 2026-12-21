@@ -1,5 +1,6 @@
 """Process-boot guards: run the import in a fresh interpreter so ENV is read for real."""
 
+import datetime
 import os
 import pathlib
 import subprocess
@@ -22,12 +23,29 @@ def _boot(environment, program='import match_tracks'):
                           capture_output=True, text=True, timeout=60)
 
 
+def _self_signed_certificate_pem():
+    """A throwaway self-signed root, so the boot check has a certificate to load."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Boot Test Root')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                   .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+                   .sign(key, hashes.SHA256()))
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
 @pytest.fixture()
 def prod_environment(tmp_path):
     attest_root = tmp_path / 'attest-root.pem'
     entitlement_root = tmp_path / 'entitlement-root.pem'
-    attest_root.write_text('x')
-    entitlement_root.write_text('x')
+    attest_root.write_bytes(_self_signed_certificate_pem())
+    entitlement_root.write_bytes(_self_signed_certificate_pem())
     return {
         'ENV': 'prod', 'API_TOKENS': '{"k": "ops"}', 'MONGO_URL': 'mongodb://localhost/x',
         'ATTEST_APP_ID': 'ABCDE12345.com.example.app',
@@ -82,6 +100,34 @@ def test_prod_refuses_to_boot_without_a_trusted_proxy(prod_environment, proxy_co
     result = _boot(prod_environment)
     assert result.returncode != 0
     assert 'TRUSTED_PROXY_COUNT' in result.stderr
+
+
+@pytest.mark.parametrize('path_key', ('ATTEST_APPLE_ROOT_CERTS_PATH',
+                                       'ENTITLEMENT_APPLE_ROOT_CERTS_PATH'))
+@pytest.mark.parametrize('contents', ('empty_directory', 'non_pem_file', 'directory_of_non_pem'))
+def test_prod_refuses_to_boot_when_a_cert_path_holds_no_certificate(
+        prod_environment, tmp_path, path_key, contents):
+    """S16E-3: an existing path with nothing loadable must not pass the boot check."""
+    unusable = tmp_path / 'unusable'
+    if contents == 'non_pem_file':
+        unusable.write_text('not a certificate')
+    else:
+        unusable.mkdir()
+        if contents == 'directory_of_non_pem':
+            (unusable / 'root.pem').write_text('not a certificate')
+    prod_environment[path_key] = str(unusable)
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'RuntimeError' in result.stderr and path_key in result.stderr
+
+
+def test_prod_boots_with_a_directory_of_roots(prod_environment, tmp_path):
+    roots = tmp_path / 'roots'
+    roots.mkdir()
+    (roots / 'apple-root.pem').write_bytes(_self_signed_certificate_pem())
+    prod_environment['ATTEST_APPLE_ROOT_CERTS_PATH'] = str(roots)
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
 
 
 def test_test_environment_does_not_require_the_prod_keys():
