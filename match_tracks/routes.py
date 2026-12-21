@@ -158,19 +158,6 @@ def health():
     return jsonify({'status': 'ok'}), 200
 
 
-# READ all devices
-@app.route('/devices/', methods=['GET'])
-def get_devices():
-    devices = Device.objects
-
-    if devices.count() == 0:
-        abort(404)
-
-    result = device_schema.dump(devices, many=True)
-
-    return jsonify({'devices': result})
-
-
 # CREATE single device
 @app.route('/devices/', methods=['POST'])
 @auth.login_required
@@ -206,7 +193,13 @@ def create_device():
 
 # READ single device
 @app.route('/devices/<uuid:identifier>/', methods=['GET'])
+@auth.login_required
 def get_device(identifier):
+    from match_tracks.memberships import actor_denial
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
     device = first_or_404(Device.objects(vendor_identifier=str(identifier)))
 
     result = device_schema.dump(device)
@@ -249,9 +242,15 @@ def update_device(identifier):
 # which also removes the legacy Device document. The old route lived here.
 
 
-# READ device sessions (legacy, unauthenticated)
+# READ device sessions
 @app.route('/devices/<identifier>/sessions/', methods=['GET'])
+@auth.login_required
 def get_device_sessions(identifier):
+    from match_tracks.memberships import actor_denial
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
     device = first_or_404(Device.objects(
         vendor_identifier=_normalized_device_id(identifier)))
 
@@ -421,9 +420,15 @@ def _upsert_match_from_session(device_id, session_dict):
         duration_s=session_dict.get('duration_s'))
 
 
-# READ device fields (legacy, unauthenticated)
+# READ device fields
 @app.route('/devices/<identifier>/fields/', methods=['GET'])
+@auth.login_required
 def get_device_fields(identifier):
+    from match_tracks.memberships import actor_denial
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
     device = first_or_404(Device.objects(
         vendor_identifier=_normalized_device_id(identifier)))
 

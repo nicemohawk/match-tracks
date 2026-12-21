@@ -13,8 +13,8 @@ from match_tracks.auth import auth, effective_device_id
 from match_tracks.memberships import actor_denial, principal_owns_team
 from match_tracks.models import (CommunityField, Device, DeviceSecret,
                                  DeviceTeamMembership, Entitlement, JoinRequest,
-                                 LiveStatus, Match, MatchComment, Player, Team,
-                                 TeamLineup, TeamNext)
+                                 LiveStatus, Match, MatchComment, MatchEvent,
+                                 Player, SeedRequest, Team, TeamLineup, TeamNext)
 
 privacy_blueprint = Blueprint('privacy', __name__)
 
@@ -170,6 +170,8 @@ def delete_device_data(device_id):
     LiveStatus.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
+    MatchEvent.objects(device_id=normalized_device_id).delete()
+    SeedRequest.objects(device_id=normalized_device_id).delete()
     DeviceSecret.objects(device_id=normalized_device_id).delete()
 
     for team_code in affected_teams:

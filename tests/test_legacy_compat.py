@@ -72,7 +72,7 @@ def test_legacy_sessions_get_echoes_stored_track(client, admin_headers):
     )
     assert post_response.status_code == 200
 
-    get_response = client.get(f'/devices/{device_uuid}/sessions/')
+    get_response = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers)
 
     assert get_response.status_code == 200
     stored_sessions = get_response.get_json()['sessions']
@@ -128,7 +128,7 @@ def test_batch_with_empty_track_session_does_not_500(client, admin_headers):
                        json={'sessions': [good, trackless, single_point]},
                        headers=admin_headers)
     assert resp.status_code == 200
-    stored = client.get(f'/devices/{device_uuid}/sessions/').get_json()['sessions']
+    stored = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
     assert len(stored) == 3
     assert stored[1]['track']['coordinates'] == []  # empty track round-trips
 
@@ -145,8 +145,8 @@ def test_session_upload_auto_provisions_unregistered_device(client, admin_header
                        json={'sessions': [payload]}, headers=admin_headers)
     assert resp.status_code == 200
     # Readable via either casing; the V2 match is attributed to the device.
-    assert client.get(f'/devices/{upper.lower()}/sessions/').get_json()['sessions']
-    assert client.get(f'/devices/{upper}/sessions/').get_json()['sessions']
+    assert client.get(f'/devices/{upper.lower()}/sessions/', headers=admin_headers).get_json()['sessions']
+    assert client.get(f'/devices/{upper}/sessions/', headers=admin_headers).get_json()['sessions']
     matches = client.get(f'/devices/{upper}/matches', headers=admin_headers).get_json()
     assert matches['total'] == 1
 
@@ -159,7 +159,7 @@ def test_field_upload_auto_provisions_unregistered_device(client, admin_headers)
     resp = client.post(f'/devices/{upper}/fields/',
                        json={'fields': [field_payload]}, headers=admin_headers)
     assert resp.status_code == 200
-    assert client.get(f'/devices/{upper.lower()}/fields/').get_json()['fields']
+    assert client.get(f'/devices/{upper.lower()}/fields/', headers=admin_headers).get_json()['fields']
 
 
 def test_registration_is_idempotent_after_auto_provision(client, admin_headers):

@@ -104,9 +104,13 @@ status codes identical to the intended legacy contract.
 
 3. Install dependencies: `pipenv sync --dev`
 
-4. Run locally: `pipenv run python run.py`
+4. Run locally: `scripts/dev-server.sh` (or `ENV=dev pipenv run python run.py`).
 
-   In development (the default when `ENV` is unset), the server runs in **dev
+   `ENV` must be set explicitly to `prod`, `test` or `dev`; an unset or unknown
+   value is fatal at startup. With `ENV=prod`, `API_TOKENS` and `MONGO_URL` must
+   also be configured.
+
+   With `ENV=dev`, the server runs in **dev
    auth mode**: any `Authorization: APIKey <anything>` header is accepted as an
    admin principal, so the watch/iOS app can talk to a local server without
    provisioning keys. This is hard-disabled whenever `ENV=prod`, and can be

@@ -8,8 +8,7 @@ app = Flask(__name__,  instance_relative_config=True)
 
 app.url_map.strict_slashes = False
 
-env = os.environ.get('ENV', None)
-
+env = os.environ.get('ENV')
 
 if env == "prod":
     print("Loading production config")
@@ -17,15 +16,26 @@ if env == "prod":
 elif env == "test":
     print("Loading testing config")
     app.config.from_object('config.TestingConfig')
-else:  # dev
+elif env == "dev":
     print("Loading development config")
     app.config.from_object('config.DevelopmentConfig')
+else:
+    raise RuntimeError("ENV must be set to one of prod/test/dev; refusing to start")
 
 
 try:
     app.config.from_pyfile('config.py')
 except FileNotFoundError as err:
     print("No instance config file found")
+
+if env == "prod":
+    missing_settings = [name for name, value in (
+        ('API_TOKENS', app.config.get('API_TOKENS')),
+        ('MONGODB_HOST (MONGO_URL)', app.config.get('MONGODB_HOST')),
+    ) if not value]
+    if missing_settings:
+        raise RuntimeError(
+            "ENV=prod requires " + ", ".join(missing_settings) + "; refusing to start")
 
 db_module.init_app(app)
 
