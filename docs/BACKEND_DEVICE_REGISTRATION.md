@@ -144,6 +144,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `GET /teams/<code>`, `PUT /teams/<code>`, `PUT /teams/<code>/join-policy` and
   `POST /teams/<code>/code`. `code` stays for compatibility (the advertised code).
   Join responses used to echo the presented code in `team_code`; it is now canonical.
+- **Codes are case-insensitive.** Every route that takes a team or join code (path
+  `<code>` or a `team_code` body/query field) trims it and, if the code as typed is
+  unknown, retries it upper-cased. Server-minted codes are upper-case letters and
+  digits without `0 O 1 I L`, so the app may upper-case input but need not. A
+  legacy mixed-case code from before server-generated codes resolves only as
+  stored (exact case).
 - `GET /devices/<id>/teams` row `status`: `active` (with `team_name`, `archived`,
   `joined_at`), `pending` (live request, `requested_at`), `declined` (cooldown
   active; `retry_after` seconds, no `requested_at`) and `expired` (request older

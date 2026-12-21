@@ -9,7 +9,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal, device_auth_required
-from match_tracks.memberships import actor_denial, log_audit
+from match_tracks.memberships import actor_denial, canonical_team_code, log_audit
 from match_tracks.models import ContentReport, MatchComment, MatchEvent
 from match_tracks.rate_limit import rate_limited
 
@@ -72,9 +72,10 @@ def submit_report(identifier):
     if limit_denial:
         return limit_denial
 
+    presented_team_code = json_data.get('team_code')
     report = ContentReport(report_id=str(uuid_module.uuid4()),
                            reporter_device_id=str(identifier).lower(),
-                           team_code=json_data.get('team_code'),
+                           team_code=canonical_team_code(presented_team_code) or presented_team_code,
                            target_type=json_data['target_type'],
                            target_id=json_data.get('target_id'),
                            reason=reason,
@@ -97,6 +98,8 @@ def list_reports():
     for field_name in ('status', 'team_code'):
         if request.args.get(field_name):
             filters[field_name] = request.args[field_name]
+    if 'team_code' in filters:
+        filters['team_code'] = canonical_team_code(filters['team_code']) or filters['team_code']
     reports = ContentReport.objects(**filters).order_by('-created_at')
     return jsonify({'reports': [_report_json(report) for report in reports]})
 

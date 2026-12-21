@@ -4,8 +4,8 @@ import pytest
 from mongoengine import NotUniqueError
 
 from match_tracks import memberships, privacy
-from match_tracks.models import (DeviceTeamMembership, IdempotencyRecord, JoinDecline,
-                                 JoinRequest, Team)
+from match_tracks.models import (ContentReport, DeviceTeamMembership, IdempotencyRecord,
+                                 JoinDecline, JoinRequest, Team)
 from tests.helpers import create_team, new_uuid
 
 
@@ -231,3 +231,33 @@ def test_removed_member_with_legacy_player_team_stays_out(client, device_key):
     Player.objects(device_id=member_id).update(team_code=code)
     assert is_member(member_id, code) is False
     assert client.get(f'/teams/{code}', headers=member).status_code == 403
+
+
+def test_join_and_team_routes_accept_a_lower_case_code(client):
+    """S05-5: server codes are upper case; a code typed in lower case (with
+    stray whitespace) still joins and resolves on path routes."""
+    owner_id, owner = _headers()
+    code = create_team(client, owner, join_policy='open')
+    joiner_id, joiner = _headers()
+
+    response = _join(client, joiner_id, joiner, '  %s ' % code.lower())
+    assert response.status_code == 201
+    assert response.get_json()['team_code'] == code
+    assert client.get(f'/teams/{code.lower()}', headers=joiner).status_code == 200
+    patched = client.patch(f'/teams/{code.lower()}', json={'name': 'Renamed'}, headers=owner)
+    assert patched.status_code == 200
+    assert Team.objects(code=code).first().name == 'Renamed'
+    report = client.post(f'/devices/{joiner_id}/reports', headers=joiner, json={
+        'target_type': 'team_name', 'reason': 'spam', 'team_code': code.lower()})
+    assert ContentReport.objects(report_id=report.get_json()['report_id']).first().team_code == code
+
+
+def test_legacy_mixed_case_code_still_resolves_exactly(client):
+    """A pre-server-generated team keeps its mixed-case code: the exact code
+    resolves first, so upper-casing never hides it."""
+    Team(code='Rovers9', current_code='Rovers9', join_policy='open').save()
+    joiner_id, joiner = _headers()
+
+    assert memberships.canonical_team_code('Rovers9') == 'Rovers9'
+    assert _join(client, joiner_id, joiner, 'Rovers9').status_code == 201
+    assert memberships.canonical_team_code('ROVERS9') is None

@@ -56,7 +56,7 @@ def _team_detail_json(team):
 @device_auth_required
 @rate_limited('write')
 def patch_team(code):
-    team = Team.objects(code=code).first()
+    team = Team.objects(code=canonical_team_code(code) or code).first()
     if team is None:
         return jsonify({'reason': 'unknown_team'}), 404
     denial = owner_denial(team)
@@ -150,7 +150,7 @@ def operator_patch_team(code):
 @device_auth_required
 @rate_limited('write')
 def delete_team(code):
-    team = Team.objects(code=code).first()
+    team = Team.objects(code=canonical_team_code(code) or code).first()
     if team is None:
         return jsonify({'reason': 'unknown_team'}), 404
     denial = owner_denial(team)
@@ -170,10 +170,10 @@ def delete_team(code):
 @device_auth_required
 @rate_limited('write')
 def claim_team(code):
-    team = Team.objects(code=code).first()
+    team = Team.objects(code=canonical_team_code(code) or code).first()
     if team is None:
         return jsonify({'reason': 'unknown_team'}), 404
-    denial = require_member(code)
+    denial = require_member(team.code)
     if denial:
         return denial
 
