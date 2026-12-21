@@ -48,17 +48,32 @@ def test_request_log_line_shape_and_no_secrets(client, device_headers, caplog):
     records = [r for r in caplog.records if r.name == 'match_tracks.request']
     assert len(records) == 1
     line = json.loads(records[0].getMessage())
-    assert set(line) == {'request_id', 'method', 'path', 'status', 'duration_ms',
-                         'device_id', 'remote_addr'}
+    assert set(line) == {'request_id', 'method', 'route', 'status', 'duration_ms',
+                         'device_id'}
     assert line['request_id'] == 'log-me'
     assert line['method'] == 'GET'
-    assert line['path'] == f'/devices/{DEVICE}/export'
+    assert line['route'] == '/devices/<identifier>/export'
+    assert DEVICE not in line['route']
     assert line['status'] == response.status_code == 200
     assert line['device_id'] == DEVICE
     assert isinstance(line['duration_ms'], (int, float))
     rendered = records[0].getMessage()
     assert 'obs-key' not in rendered and 'test-secret' not in rendered
     assert 'querysecret' not in rendered
+
+
+def test_request_log_omits_team_codes_and_client_ip(client, device_headers, caplog):
+    caplog.set_level(logging.INFO, logger='match_tracks.request')
+    client.get('/teams/SECRETCODE/stats', headers=device_headers,
+               environ_base={'REMOTE_ADDR': '203.0.113.7'})
+    client.get('/no-such-route/SECRETCODE', headers=device_headers,
+               environ_base={'REMOTE_ADDR': '203.0.113.7'})
+    lines = [r.getMessage() for r in caplog.records if r.name == 'match_tracks.request']
+    assert len(lines) == 2
+    assert json.loads(lines[0])['route'] == '/teams/<code>/stats'
+    assert json.loads(lines[1])['route'] is None
+    for rendered in lines:
+        assert 'SECRETCODE' not in rendered and '203.0.113.7' not in rendered
 
 
 def test_log_device_id_is_null_without_a_device(client, admin_headers, caplog):

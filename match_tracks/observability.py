@@ -2,8 +2,9 @@
 
 Every response carries ``X-Request-ID`` (echoing a safe incoming one, else a
 fresh uuid4 hex) and one JSON line is logged per request on the
-``match_tracks.request`` logger. Headers, bodies, query strings, API keys and
-secrets are never logged.
+``match_tracks.request`` logger. Headers, bodies, query strings, API keys,
+secrets and client IPs are never logged; the path is logged as its route
+template (``/teams/<code>/stats``), so team join codes stay out of the logs.
 
 Optional dependency (NOT in the Pipfile): ``sentry-sdk[flask]``. Install it and
 set ``SENTRY_DSN`` to turn error reporting on; without a DSN nothing happens.
@@ -46,11 +47,10 @@ def _log_and_echo_request_id(response):
     request_logger.info(json.dumps({
         'request_id': request_id,
         'method': request.method,
-        'path': request.path,
+        'route': request.url_rule.rule if request.url_rule is not None else None,
         'status': response.status_code,
         'duration_ms': duration_ms,
         'device_id': device_id,
-        'remote_addr': request.remote_addr,
     }))
     return response
 
