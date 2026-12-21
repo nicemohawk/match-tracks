@@ -216,14 +216,42 @@ and audits it. The dokku buildpack installs from the same lock. After changing t
 - Optional: `SENTRY_DSN` enables error reporting, but only if `sentry-sdk` is
   added to the Pipfile; unset = no-op.
 
-## 3a. Index changes on an existing database
-mongoengine creates missing indexes at boot but never changes an existing
-one. If `join_requests` already has its TTL index from an earlier deploy
-(14 days), raise it to 30 days before deploying:
+## 3a. Index changes on an existing database (mandatory before deploy)
+At boot mongoengine asks Mongo to create each declared index. A missing index
+is built; an existing index with the same keys but different options is **not**
+changed: Mongo raises `IndexOptionsConflict` (code 85) on the first access to
+that collection, so every query on it answers 500. Run both steps below in
+`mongosh` against prod **before** pushing. If `join_requests` does not exist
+yet, skip them.
+
+1. **Remove duplicate join requests.** The new unique index on
+   `(device_id, team_code)` fails to build (`DuplicateKeyError`, then 500s on
+   join, decide, list and leave) if racing joins left duplicates. Keep the
+   oldest request per pair:
+   ```
+   db.join_requests.aggregate([
+     {$sort: {requested_at: 1}},
+     {$group: {_id: {device_id: "$device_id", team_code: "$team_code"},
+               member_ids: {$push: "$_id"}, count: {$sum: 1}}},
+     {$match: {count: {$gt: 1}}}
+   ]).forEach(group =>
+     db.join_requests.deleteMany({_id: {$in: group.member_ids.slice(1)}}))
+   ```
+   Re-run the aggregation without the `forEach`; it must return nothing.
+2. **Raise the join request TTL from 14 to 30 days**, if the index exists:
+   ```
+   db.runCommand({collMod: "join_requests",
+     index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 2592000}})
+   ```
+
+**Rollback:** a build that declares the 14-day TTL hits the same conflict
+after step 2. Before rolling back to it, set the TTL back:
 ```
 db.runCommand({collMod: "join_requests",
-  index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 2592000}})
+  index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 1209600}})
 ```
+The unique `(device_id, team_code)` index can stay: builds that declare it use
+the same options, and mongoengine leaves undeclared indexes alone.
 
 ## 4. Deploy + verify
 ```
