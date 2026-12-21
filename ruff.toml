@@ -1,7 +1,7 @@
-# Lint baseline: errors only (syntax, undefined names, bad comparisons).
+# Lint baseline: errors (syntax, undefined names, bad comparisons) + unused imports.
 # Widen deliberately in its own change; CI runs `ruff check .`.
 target-version = "py313"
 extend-exclude = ["MatchTracks"]
 
 [lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E9", "F63", "F7", "F82", "F401"]

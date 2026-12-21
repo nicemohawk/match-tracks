@@ -7,12 +7,11 @@ from datetime import timedelta
 
 import pytest
 
-from match_tracks.models import AuditLog, Entitlement, DeviceSecret
+from match_tracks.models import AuditLog, DeviceSecret
 from tests.conftest import ensure_device_secret
 from tests.helpers import new_uuid
 from tests.test_entitlements_v4 import (NOW, captain_of_new_team, entitlement_for,
-                                        headers_for, notify, put_team,
-                                        submit_receipt, unsigned_receipts)  # noqa: F401
+                                        headers_for, submit_receipt, unsigned_receipts)  # noqa: F401
 
 CONNECTED = 'otid-1'
 

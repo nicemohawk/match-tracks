@@ -4,7 +4,6 @@ metadata (§10), seeded-field visibility (§8), membership validation on
 session ingest (§6), and consent/initials enforcement in team stats (§5).
 """
 
-from datetime import datetime, timedelta
 
 from tests.helpers import (create_team, create_team, make_extended_session_payload, make_field_outline,
                            make_field_payload, make_match_track, make_event,
@@ -216,7 +215,7 @@ def test_session_ingest_validates_team_membership(client, admin_headers, device_
 
 # (§5) Team stats honor initials_only and consent gating.
 def test_team_stats_respect_initials_and_consent(client, admin_headers, device_key, membership):
-    from match_tracks.models import Player, Team
+    from match_tracks.models import Player
 
     latitude, longitude = _venue(6)
     team_code = create_team(client, requires_consent=True)
