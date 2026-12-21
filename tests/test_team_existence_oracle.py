@@ -3,7 +3,8 @@ names no team, so probing codes cannot reveal which teams exist.
 
 The contract documents ``403 not_a_member`` for non-members, so a missing team
 gets the same 403 (with the route's own reason on captain/coach/owner routes).
-Joining (``POST /devices/<id>/teams``) still answers ``404 team_not_found``.
+Joining (``POST /devices/<id>/teams``) still answers ``404 team_not_found``;
+claim, like every other team route, answers a missing team ``403 not_a_member``.
 """
 
 import pytest
@@ -34,6 +35,7 @@ ROUTES = [
     ('post', '/teams/{code}/requests/some-member', {'accept': True}),
     ('patch', '/teams/{code}', {'name': 'New name'}),
     ('delete', '/teams/{code}', None),
+    ('post', '/teams/{code}/claim', None),
     ('get', '/teams/{code}/formation', None),
     ('get', '/teams/{code}/events', None),
     ('get', '/teams/{code}/live', None),

@@ -181,8 +181,8 @@ def delete_team(code):
 @rate_limited('write')
 def claim_team(code):
     team = Team.objects(code=canonical_team_code(code) or code).first()
-    if team is None:
-        return jsonify({'reason': 'unknown_team'}), 404
+    if team is None:  # answered as for a non-member: no team-existence oracle
+        return jsonify({'reason': 'not_a_member'}), 403
     denial = require_member(team.code)
     if denial:
         return denial

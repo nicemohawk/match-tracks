@@ -67,7 +67,8 @@ docs/BACKEND_DEVICE_REGISTRATION.md.)
 **200** `{'code': code, 'archived': true}`.
 
 ### `POST /teams/<code>/claim` (team_admin.py) — auth + membership
-404 if absent; `require_member` else 403.
+`require_member` else 403; an absent team gets the same 403 `not_a_member`
+(superseded, was 404).
 - owner None → set owner = `effective_device_id()`; **200** `{'claimed': true, 'is_owner': true}`.
   (If the caller has no resolvable device id — admin without `X-Device-ID` — 400 `{'reason':'device_required'}`.)
 - owner == caller → idempotent **200** `{'claimed': false, 'is_owner': true}`.
