@@ -146,6 +146,7 @@ class CommunityField(db.Document):
             ('rect_center_lat', 'rect_center_lon'),
             'merged_into',
             'sport_id',
+            ('device_id', 'created_at', 'uuid'),  # legacy GET /fields/ pages
         ],
     }
     uuid = db.StringField(primary_key=True)
@@ -171,7 +172,8 @@ class CommunityField(db.Document):
 class Match(db.Document):
     meta = {
         'collection': 'matches',
-        'indexes': ['device_id', 'team_code', '-recorded_at'],
+        'indexes': ['device_id', 'team_code', '-recorded_at',
+                    ('device_id', 'recorded_at', 'uuid')],  # legacy GET /sessions/ pages
     }
     uuid = db.StringField(primary_key=True)
     device_id = db.StringField(required=True)

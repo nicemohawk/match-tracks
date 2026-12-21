@@ -191,6 +191,21 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
   server-minted uuid, returned in `added_sessions` / `added_fields`.
+- **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions
+  and one `POST /devices/<id>/fields/` at most 200 fields; a larger request is
+  refused whole with `400 {"reason": "too_many_sessions"}` / `too_many_fields`
+  and nothing is stored, so the app should split its backlog into batches of 200
+  or fewer. Today's app sends one match per session upload, but posts its whole
+  field list (`UploadService.uploadFields`) in one request: past 200 saved fields
+  it must batch. This is a 400, like the other payload caps (`too_many_events`,
+  `too_many_track_points`), not a 413: 413 stays reserved for the byte-size cap
+  Flask enforces before the route runs.
+- **Per-device match ceiling.** A device stores at most 20,000 matches. Once it is
+  full, a session that would add a new match is skipped and listed in
+  `rejected_sessions` as `{uuid, reason: "device_match_limit"}`, like `uuid_taken`:
+  the request still gets `200`, and re-uploads of already-stored matches still
+  update. Do not retry a `device_match_limit` session; it will be refused again.
+  The ceiling is soft: uploads racing at the limit may store a few more.
 - Field uploads (`POST /devices/<id>/fields/`) answer `{added_fields, rejected_fields}`.
   An outline no rectangle can be fitted to is not stored and is listed in
   `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`.
@@ -209,6 +224,20 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
   embedded entries plus the device's matches/fields in the same
   `{uuid, track, recorded_at}` shape.
+- **The legacy GETs are paginated.** `GET /devices/<id>/sessions/` and `/fields/`
+  return at most 200 matches/fields per call, plus an additive `next_cursor` key:
+  `{"sessions": [...], "next_cursor": "<opaque>" | null}` (`"fields"` for fields).
+  The body was already an object, so the key is additive and a client that ignores
+  it keeps working, but sees only the first 200. To read everything, repeat the
+  GET with `?cursor=<next_cursor>` until `next_cursor` is `null`. `?limit=N`
+  asks for smaller pages (1 to 200; larger values are clamped). A cursor the
+  server did not issue gets `400 {"reason": "invalid_cursor"}`. Order is
+  deterministic: matches by `recorded_at` (matches without one first), fields by
+  upload time, ties broken by uuid; legacy embedded entries lead the first page
+  only. Matches without a `recorded_at` used to be placed by upload time; they
+  now come first. No app build calls either GET today (the 2019 app and
+  MatchTrackerKit only POST to these routes), so no client change is needed; any
+  new reader must follow `next_cursor`.
 - Export includes `join_requests` and `join_declines`.
 - **Erasure reports shared-timeline deletions.** `DELETE /devices/<id>` still answers
   `202` and still deletes every event the device authored, including those on team

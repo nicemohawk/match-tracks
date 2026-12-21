@@ -74,6 +74,12 @@ class Config(object):
     MAX_TRACK_POINTS = int(os.environ.get('MAX_TRACK_POINTS', 50000))  # points per track
     MAX_EVENTS_PER_REQUEST = int(os.environ.get('MAX_EVENTS_PER_REQUEST', 2000))  # events per session / live post
     MAX_STRING_LENGTH = int(os.environ.get('MAX_STRING_LENGTH', 4000))  # any free-text field
+    MAX_SESSIONS_PER_UPLOAD = int(os.environ.get('MAX_SESSIONS_PER_UPLOAD', 200))  # sessions per POST
+    MAX_FIELDS_PER_UPLOAD = int(os.environ.get('MAX_FIELDS_PER_UPLOAD', 200))  # fields per POST
+    # Stored matches per device; sessions that would add more are rejected per session.
+    MAX_MATCHES_PER_DEVICE = int(os.environ.get('MAX_MATCHES_PER_DEVICE', 20000))
+    # Default and maximum page size of the legacy GET /devices/<id>/sessions/ and /fields/.
+    LEGACY_LIST_PAGE_SIZE = int(os.environ.get('LEGACY_LIST_PAGE_SIZE', 200))
     # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
 
