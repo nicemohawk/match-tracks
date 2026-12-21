@@ -176,3 +176,55 @@ def test_registration_is_idempotent_after_auto_provision(client, admin_headers):
                        json={'vendor_identifier': upper, 'name': 'Late Registration'},
                        headers={'X-Device-ID': upper})
     assert resp.status_code == 200
+
+
+def test_uploads_no_longer_grow_the_device_document(client, admin_headers):
+    """Sessions/fields are not appended to the embedded Device lists (16 MB cap),
+    yet the legacy GETs still return everything, in the legacy wire shape."""
+    from match_tracks.models import Device
+    device_uuid = register_device(client, admin_headers)
+    session_uuids = []
+    for index in range(3):
+        session_uuid = new_uuid()
+        session_uuids.append(session_uuid)
+        payload = make_session_payload(
+            session_uuid, f'2026-07-14T01:0{index}:00Z',
+            make_match_track(BASE_LATITUDE, BASE_LONGITUDE, num_points=10))
+        assert client.post(f'/devices/{device_uuid}/sessions/', json={'sessions': [payload]},
+                           headers=admin_headers).status_code == 200
+    field_uuid = new_uuid()
+    outline = make_field_outline(BASE_LATITUDE, BASE_LONGITUDE)
+    assert client.post(
+        f'/devices/{device_uuid}/fields/',
+        json={'fields': [make_field_payload(field_uuid, '2026-07-14T02:00:00Z', outline)]},
+        headers=admin_headers).status_code == 200
+
+    device = Device.objects(vendor_identifier=device_uuid).first()
+    assert len(device.sessions) == 0 and len(device.fields) == 0
+
+    stored = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
+    assert [entry['uuid'] for entry in stored] == session_uuids
+    assert set(stored[0]) == {'uuid', 'track', 'recorded_at'}
+    stored_fields = client.get(f'/devices/{device_uuid}/fields/', headers=admin_headers).get_json()['fields']
+    assert [entry['uuid'] for entry in stored_fields] == [field_uuid]
+    assert stored_fields[0]['track']['coordinates']
+
+
+def test_legacy_get_merges_old_embedded_entries_without_duplicates(client, admin_headers):
+    from match_tracks.models import Device, Session
+    device_uuid = register_device(client, admin_headers)
+    old_uuid, dual_written_uuid, new_session_uuid = new_uuid(), new_uuid(), new_uuid()
+    for session_uuid, when in ((dual_written_uuid, '2026-07-14T01:00:00Z'),
+                               (new_session_uuid, '2026-07-14T03:00:00Z')):
+        client.post(f'/devices/{device_uuid}/sessions/',
+                    json={'sessions': [make_session_payload(
+                        session_uuid, when,
+                        make_match_track(BASE_LATITUDE, BASE_LONGITUDE, num_points=10))]},
+                    headers=admin_headers)
+    device = Device.objects(vendor_identifier=device_uuid).first()
+    device.sessions.append(Session(uuid=old_uuid, track={'coordinates': [[1.0, 2.0]]}))
+    device.sessions.append(Session(uuid=dual_written_uuid, track={'coordinates': [[1.0, 2.0]]}))
+    device.save()
+
+    stored = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
+    assert [entry['uuid'] for entry in stored] == [old_uuid, dual_written_uuid, new_session_uuid]
