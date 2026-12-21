@@ -442,12 +442,14 @@ def add_session(identifier):
     result = SessionSchema().dump(new_sessions, many=True)
 
     # --- Extended dual-write into the top-level Match collection ---
+    rejected_events = []
     for session_dict in json_data:
-        _upsert_match_from_session(device_id, session_dict)
+        rejected_events += _upsert_match_from_session(device_id, session_dict)
 
     return jsonify({'added_sessions': result,
                     'untagged_sessions': untagged_sessions,
-                    'rejected_sessions': rejected_sessions})
+                    'rejected_sessions': rejected_sessions,
+                    'rejected_events': rejected_events})
 
 
 def _split_off_taken_sessions(device_id, session_dicts):
@@ -529,15 +531,16 @@ def _drop_unauthorized_team_tags(device_id, session_dicts):
 
 
 def _upsert_match_from_session(device_id, session_dict):
-    """Upsert a Match (and related Team/Player rows) from one session dict."""
+    """Upsert a Match (and related Team/Player rows) from one session dict.
+    Returns the session's events refused because another device owns their id."""
     match_uuid = session_dict.get('uuid')
     if not match_uuid:
-        return
+        return []
     match_uuid = str(match_uuid).lower()
 
     existing_match = Match.objects(uuid=match_uuid).first()
     if existing_match is not None and existing_match.device_id != device_id:
-        return  # the uuid belongs to another device (M-4)
+        return []  # the uuid belongs to another device (M-4)
     is_new = existing_match is None
 
     team_code = session_dict.get('team_code')
@@ -586,7 +589,7 @@ def _upsert_match_from_session(device_id, session_dict):
     # player undid (absent here) are dropped by device + time window, since the
     # live match_uuid is an unreliable per-launch id.
     from match_tracks.events import reconcile_session_events
-    reconcile_session_events(
+    return reconcile_session_events(
         match_uuid, team_code, device_id, events,
         recorded_at=_parse_timestamp(session_dict.get('recorded_at')),
         duration_s=session_dict.get('duration_s'))

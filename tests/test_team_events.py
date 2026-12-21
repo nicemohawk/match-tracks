@@ -8,6 +8,8 @@ session events over provisional live-log copies (coach_label preserved).
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from match_tracks.models import MatchEvent, Player
 from tests.helpers import grant_team_features
 
@@ -307,3 +309,147 @@ def test_events_feed_is_free_but_details_gated_by_team_features(
         assert feed[0]['note'] == 'top corner' and feed[0]['coach_label'] == 'good finish'
     finally:
         app.config['ENTITLEMENTS_ENFORCED'] = False
+
+
+OWNER_ID = 'b2222222-0000-4000-8000-000000000001'
+TEAMMATE_ID = 'b2222222-0000-4000-8000-000000000002'
+
+
+def _owner_and_teammate(client, device_key, membership, team):
+    """Two members of ``team``; the owner has posted live event ``e-mine``."""
+    owner = device_key('k-own-o', OWNER_ID)
+    teammate = device_key('k-own-t', TEAMMATE_ID)
+    membership(OWNER_ID, team)
+    membership(TEAMMATE_ID, team)
+    client.post(f'/devices/{OWNER_ID}/live', headers=owner, json=_live_body(
+        team, match_uuid='m-owner', new_events=[
+            _event('e-mine', 'goalMine', _recent(2), note='mine')]))
+    return owner, teammate
+
+
+def _assert_still_owned(team):
+    row = MatchEvent.objects(event_uuid='e-mine').first()
+    assert row.device_id == OWNER_ID
+    assert (row.team_code, row.match_uuid) == (team, 'm-owner')
+    assert (row.kind, row.note) == ('goalMine', 'mine')
+
+
+def test_live_resend_of_teammates_event_id_is_rejected(client, device_key, membership):
+    team = 'EVT-OWN-LIVE'
+    _, teammate = _owner_and_teammate(client, device_key, membership, team)
+
+    response = client.post(f'/devices/{TEAMMATE_ID}/live', headers=teammate, json=_live_body(
+        team, match_uuid='m-hijack', new_events=[
+            _event('e-mine', 'ownGoal', _recent(1), note='hijacked'),
+            _event('e-theirs', 'flag', _recent(1))]))
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        'rejected_events': [{'id': 'e-mine', 'reason': 'uuid_taken'}]}
+    _assert_still_owned(team)
+    assert MatchEvent.objects(event_uuid='e-theirs').first().device_id == TEAMMATE_ID
+
+
+def test_session_upload_of_teammates_event_id_is_rejected(client, device_key, membership):
+    team = 'EVT-OWN-UPLOAD'
+    _, teammate = _owner_and_teammate(client, device_key, membership, team)
+
+    response = client.post(f'/devices/{TEAMMATE_ID}/sessions', headers=teammate, json={'sessions': [{
+        'uuid': 'm-teammate', 'recorded_at': _recent(4), 'duration_s': 600.0, 'team_code': team,
+        'track': {'coordinates': [[1, 2]]},
+        'events': [_event('e-mine', 'ownGoal', _recent(2), note='hijacked'),
+                   _event('e-theirs', 'flag', _recent(1))],
+    }]})
+
+    assert response.status_code == 200
+    assert response.get_json()['rejected_events'] == [{'id': 'e-mine', 'reason': 'uuid_taken'}]
+    _assert_still_owned(team)
+    assert MatchEvent.objects(event_uuid='e-mine').first().provisional is True
+    assert MatchEvent.objects(event_uuid='e-theirs').first().device_id == TEAMMATE_ID
+
+
+def test_own_event_resend_and_upload_still_update(client, device_key, membership):
+    team = 'EVT-OWN-SELF'
+    owner, _ = _owner_and_teammate(client, device_key, membership, team)
+
+    resend = client.post(f'/devices/{OWNER_ID}/live', headers=owner, json=_live_body(
+        team, match_uuid='m-owner', sequence=2,
+        new_events=[_event('e-mine', 'goalFor', _recent(2), note='corrected')]))
+    assert resend.status_code == 204
+    assert MatchEvent.objects(event_uuid='e-mine').first().kind == 'goalFor'
+
+    upload = client.post(f'/devices/{OWNER_ID}/sessions', headers=owner, json={'sessions': [{
+        'uuid': 'm-owner-final', 'recorded_at': _recent(4), 'duration_s': 600.0,
+        'team_code': team, 'track': {'coordinates': [[1, 2]]},
+        'events': [_event('e-mine', 'goalMine', _recent(2), note='final')],
+    }]})
+    assert upload.get_json()['rejected_events'] == []
+    row = MatchEvent.objects(event_uuid='e-mine').first()
+    assert (row.note, row.provisional, row.match_uuid) == ('final', False, 'm-owner-final')
+
+
+def _race_first_lookup(monkeypatch, team, stale_teammate_row=False):
+    """Make the next lookup of ``e-mine`` race the owner's write: the owner's
+    row is inserted just after the read, which returns None (a lost insert
+    race) or, with ``stale_teammate_row``, a stale copy owned by the teammate."""
+    from mongoengine.queryset import QuerySet
+    original_first = QuerySet.first
+    armed = [True]
+
+    def racing_first(queryset):
+        if (armed[0] and queryset._document is MatchEvent
+                and queryset._query.get('_id') == 'e-mine'):
+            armed[0] = False
+            MatchEvent(event_uuid='e-mine', device_id=OWNER_ID, match_uuid='m-owner',
+                       team_code=team, kind='goalMine', note='mine',
+                       coach_label='keep').save(force_insert=True)
+            if stale_teammate_row:
+                return MatchEvent(event_uuid='e-mine', device_id=TEAMMATE_ID,
+                                  match_uuid='m-stale', team_code=team)
+            return None
+        return original_first(queryset)
+
+    monkeypatch.setattr(QuerySet, 'first', racing_first)
+
+
+def _teammate_upload_of_e_mine(client, headers, team):
+    return client.post(f'/devices/{TEAMMATE_ID}/sessions', headers=headers, json={'sessions': [{
+        'uuid': 'm-race', 'recorded_at': _recent(4), 'duration_s': 600.0, 'team_code': team,
+        'track': {'coordinates': [[1, 2]]},
+        'events': [_event('e-mine', 'ownGoal', _recent(2), note='hijacked')]}]})
+
+
+@pytest.mark.parametrize('stale_teammate_row', [False, True])
+@pytest.mark.parametrize('path', ['live', 'upload'])
+def test_racing_write_of_my_event_id_is_rejected(
+        client, device_key, membership, monkeypatch, path, stale_teammate_row):
+    team = 'EVT-OWN-RACE'
+    device_key('k-own-o', OWNER_ID)
+    teammate = device_key('k-own-t', TEAMMATE_ID)
+    membership(OWNER_ID, team)
+    membership(TEAMMATE_ID, team)
+    _race_first_lookup(monkeypatch, team, stale_teammate_row)
+
+    if path == 'live':
+        response = client.post(f'/devices/{TEAMMATE_ID}/live', headers=teammate, json=_live_body(
+            team, match_uuid='m-race',
+            new_events=[_event('e-mine', 'ownGoal', _recent(1), note='hijacked')]))
+        rejected = (response.get_json() or {}).get('rejected_events', [])  # 204: none
+    else:
+        rejected = _teammate_upload_of_e_mine(client, teammate, team).get_json()['rejected_events']
+
+    assert rejected == [{'id': 'e-mine', 'reason': 'uuid_taken'}]
+    _assert_still_owned(team)
+    assert MatchEvent.objects(event_uuid='e-mine').first().coach_label == 'keep'
+
+
+def test_teammate_may_still_annotate_my_event(client, device_key, membership):
+    team = 'EVT-OWN-ANNO'
+    _, teammate = _owner_and_teammate(client, device_key, membership, team)
+
+    response = client.post('/matches/m-owner/events/e-mine/annotation', headers=teammate,
+                           json={'label': 'great finish'})
+    assert response.status_code == 204
+    row = MatchEvent.objects(event_uuid='e-mine').first()
+    assert row.coach_label == 'great finish'
+    _assert_still_owned(team)
