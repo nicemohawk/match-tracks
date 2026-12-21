@@ -42,10 +42,10 @@ def _jws(payload):
 
 
 def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed=None,
-                    revoked=False, bundle=BUNDLE, token=None):
+                    revoked=False, bundle=BUNDLE, token=None, transaction=None):
     payload = {
         'productId': product, 'originalTransactionId': original,
-        'transactionId': f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
+        'transactionId': transaction or f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
         'expiresDate': _milliseconds(expires or NOW + timedelta(days=30)),
         'signedDate': _milliseconds(signed or NOW),
     }
@@ -58,12 +58,13 @@ def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed
 
 def notification_payload(notification_type, subtype=None, original='otid-1', product=TEAM_YEARLY,
                          expires=None, signed=None, uuid=None, bundle=BUNDLE, grace_until=None,
-                         auto_renew=None, with_transaction=True):
+                         auto_renew=None, with_transaction=True, transaction=None):
     signed = signed or NOW
     data = {'bundleId': bundle, 'environment': 'Sandbox'}
     if with_transaction:
         data['signedTransactionInfo'] = transaction_jws(
-            original, product, expires, signed, revoked=notification_type in ('REFUND', 'REVOKE'))
+            original, product, expires, signed, revoked=notification_type in ('REFUND', 'REVOKE'),
+            transaction=transaction)
     renewal = {}
     if grace_until:
         renewal['gracePeriodExpiresDate'] = _milliseconds(grace_until)
@@ -664,6 +665,24 @@ def test_refund_removes_access_and_reversal_restores_it(client):
     notify(client, 'REFUND_REVERSED', signed=NOW + timedelta(minutes=3),
            expires=NOW - timedelta(days=2))
     assert entitlement_for().status == 'expired'
+
+
+def test_refund_of_an_earlier_period_keeps_the_current_period(client):
+    """T11-11: Apple refunded a past renewal, not the transaction granting access."""
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10))
+    response = notify(client, 'REFUND', signed=NOW, transaction='otid-1-earlier',
+                      expires=NOW - timedelta(days=20))
+    assert response.get_json() == {'status': 'earlier_transaction_refunded'}
+    row = entitlement_for()
+    assert row.status == 'active' and row.transaction_id == 'otid-1-tx'
+    assert team_features_active(code)
+    assert AppStoreNotification.objects(notification_type='REFUND').count() == 1
+
+    # A refund naming another transaction that runs at least as long still revokes.
+    notify(client, 'REFUND', signed=NOW + timedelta(seconds=1), transaction='otid-1-other',
+           expires=NOW + timedelta(days=30))
+    assert entitlement_for().status == 'refunded' and not team_features_active(code)
 
 
 def test_renewal_status_and_extension(client):
