@@ -62,16 +62,37 @@ def _event_id(event):
     return str(raw).strip().lower() if raw else None
 
 
-def _apply_live_fields(row, event):
-    row.kind = event.get('kind')
-    row.date = _parse_timestamp(event.get('date'))
-    row.note = event.get('note')
-    row.source = event.get('source')
+def _event_fields(event):
+    """The player-authored fields of a wire event, as stored on MatchEvent."""
+    return {'kind': event.get('kind'), 'date': _parse_timestamp(event.get('date')),
+            'note': event.get('note'), 'source': event.get('source')}
 
 
 def _taken(event_id):
     """Rejection entry for an event id another device already owns."""
     return {'id': event_id, 'reason': 'uuid_taken'}
+
+
+def _upsert_own_event(event_id, device_id, fields, only_if_provisional=False):
+    """Write ``fields`` to event ``event_id`` for ``device_id``; False when
+    another device owns the id. Race-safe: a new row is a strict insert (a
+    concurrent insert raises rather than being replaced) and an existing row is
+    updated only while it still belongs to ``device_id``. With
+    ``only_if_provisional`` an own row already reconciled is left as is.
+    ``coach_label`` and the moderation fields are never touched."""
+    row = MatchEvent.objects(event_uuid=event_id).first()
+    if row is None:
+        try:
+            MatchEvent(event_uuid=event_id, device_id=device_id, **fields).save(
+                force_insert=True)
+            return True
+        except NotUniqueError:
+            pass  # a concurrent insert won; fall through to the owned update
+    owned = MatchEvent.objects(event_uuid=event_id, device_id=device_id)
+    writable = owned.filter(provisional=True) if only_if_provisional else owned
+    if writable.update_one(**{f'set__{name}': value for name, value in fields.items()}):
+        return True
+    return owned.first() is not None  # own but already reconciled, else taken
 
 
 def ingest_live_events(team_code, match_uuid, device_id, new_events):
@@ -92,30 +113,11 @@ def ingest_live_events(team_code, match_uuid, device_id, new_events):
         event_id = _event_id(event)
         if not event_id:
             continue
-        row = MatchEvent.objects(event_uuid=event_id).first()
-        if row is not None and row.device_id != device_id:
+        fields = dict(_event_fields(event), match_uuid=match_uuid,
+                      team_code=team_code, provisional=True)
+        # An own row already reconciled is left alone: the upload won.
+        if not _upsert_own_event(event_id, device_id, fields, only_if_provisional=True):
             rejected.append(_taken(event_id))
-            continue
-        if row is not None and not row.provisional:
-            continue  # authoritative upload already won
-        if row is None:
-            row = MatchEvent(event_uuid=event_id)
-        row.match_uuid = match_uuid
-        row.team_code = team_code
-        row.device_id = device_id
-        _apply_live_fields(row, event)
-        row.provisional = True
-        try:
-            row.save()
-        except NotUniqueError:
-            # Concurrent insert of the same id won the race — reload and update
-            # (latest wins) unless it has since been reconciled.
-            row = MatchEvent.objects(event_uuid=event_id).first()
-            if row is not None and row.device_id != device_id:
-                rejected.append(_taken(event_id))
-            elif row is not None and row.provisional:
-                _apply_live_fields(row, event)
-                row.save()
     return rejected
 
 
@@ -167,25 +169,15 @@ def reconcile_session_events(match_uuid, team_code, device_id, events,
         event_id = _event_id(event)
         if not event_id:
             continue
-        row = MatchEvent.objects(event_uuid=event_id).first()
-        if row is not None and row.device_id != device_id:
+        fields = dict(_event_fields(event), match_uuid=match_uuid,
+                      team_code=team_code, provisional=False)
+        # coach_label is intentionally left untouched — preserved across reconcile.
+        if not _upsert_own_event(event_id, device_id, fields):
             rejected.append(_taken(event_id))
             continue
-        row = row or MatchEvent(event_uuid=event_id)
         uploaded_ids.add(event_id)
-        date = _parse_timestamp(event.get('date'))
-        if date is not None:
-            uploaded_dates.append(date)
-        row.match_uuid = match_uuid
-        row.team_code = team_code
-        row.device_id = device_id
-        row.kind = event.get('kind')
-        row.date = date
-        row.note = event.get('note')
-        row.source = event.get('source')
-        row.provisional = False
-        # coach_label is intentionally left untouched — preserved across reconcile.
-        row.save()
+        if fields['date'] is not None:
+            uploaded_dates.append(fields['date'])
 
     window = _match_window(recorded_at, duration_s, uploaded_dates)
     if window is None or not device_id:
