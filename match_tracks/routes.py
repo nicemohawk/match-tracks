@@ -197,6 +197,14 @@ def create_device():
     except ValidationError as err:
         return jsonify(err.messages), 422
 
+    # The embedded Device.sessions/fields lists are retired (16 MB document
+    # cap): nested lists are never stored here. Uploads go to
+    # /devices/<id>/sessions/ and /fields/; the response names what it ignored.
+    ignored_keys = [key for key in ('sessions', 'fields') if json_data.get(key)]
+    created_device.sessions = []
+    created_device.fields = []
+    extra = {'ignored_keys': ignored_keys} if ignored_keys else {}
+
     # Normalize the client-generated id to lowercase (see _normalized_device_id).
     if created_device.vendor_identifier:
         created_device.vendor_identifier = created_device.vendor_identifier.lower()
@@ -211,11 +219,11 @@ def create_device():
         if created_device.name is not None:
             existing.name = created_device.name
             existing.save()
-        return jsonify({'device': device_schema.dump(existing)})
+        return jsonify({'device': device_schema.dump(existing), **extra})
 
     created_device.save()
 
-    return jsonify({'device': device_schema.dump(created_device)})
+    return jsonify({'device': device_schema.dump(created_device), **extra})
 
 
 # READ single device

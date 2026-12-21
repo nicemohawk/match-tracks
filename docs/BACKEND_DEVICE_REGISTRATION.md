@@ -276,6 +276,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
   embedded entries plus the device's matches/fields in the same
   `{uuid, track, recorded_at}` shape.
+- `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
+  either: they are ignored, and the response gains an additive
+  `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped
+  (absent when nothing was dropped). Upload them to
+  `POST /devices/<id>/sessions/` and `/fields/` instead.
 - **The legacy GETs are paginated.** `GET /devices/<id>/sessions/` and `/fields/`
   return at most 200 matches/fields per call, plus an additive `next_cursor` key:
   `{"sessions": [...], "next_cursor": "<opaque>" | null}` (`"fields"` for fields).
