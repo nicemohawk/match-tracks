@@ -9,7 +9,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal
-from match_tracks.memberships import actor_denial
+from match_tracks.memberships import actor_denial, log_audit
 from match_tracks.models import ContentReport, MatchComment, MatchEvent
 from match_tracks.rate_limit import rate_limited
 
@@ -150,4 +150,6 @@ def review_report(report_id):
     report.reviewed_at = now
     report.reviewed_by = reviewer
     report.save()
+    log_audit(report.team_code, 'report_reviewed',
+              detail='action=%s report_id=%s reviewer=%s' % (action, report.report_id, reviewer))
     return jsonify(_report_json(report))

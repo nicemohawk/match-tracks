@@ -47,6 +47,10 @@ if trusted_proxy_count > 0:
 
 db_module.init_app(app)
 
+from match_tracks import observability
+observability.init_error_reporting(app)
+observability.init_request_logging(app)  # before other hooks so every response gets an id
+
 from . import routes
 
 # V2 endpoint modules (see docs/backend-v2-architecture.md).

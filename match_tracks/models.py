@@ -424,9 +424,26 @@ class AuditLog(db.Document):
                 'team_code',
                 {'fields': ['created_at'], 'expireAfterSeconds': 60 * 60 * 24 * 90},
             ]}
-    team_code = db.StringField(required=True)
-    action = db.StringField(required=True)  # e.g. 'remove', 'restore', 'role', 'handover'
+    team_code = db.StringField(null=True)  # None for device-level actions
+    action = db.StringField(required=True)  # e.g. 'remove', 'restore', 'role', 'handover', 'device_deleted'
     actor_device = db.StringField(null=True)      # who did it
     subject_member_id = db.StringField(null=True)  # whom it was done to
     detail = db.StringField(null=True)
+    subject_device_id = db.StringField(null=True)  # target device of device-level actions (id only)
+    request_id = db.StringField(null=True)  # X-Request-ID of the originating request
+    created_at = db.DateTimeField(default=datetime.utcnow)
+
+
+class IdempotencyRecord(db.Document):
+    """Remembers which team an ``Idempotency-Key`` created, per caller scope.
+
+    ``scope`` is the acting device id (or ``admin:<label>``); the unique
+    (scope, key) index settles create races. Rows expire after 24 hours.
+    """
+    meta = {'collection': 'idempotency_records',
+            'indexes': [{'fields': ['scope', 'key'], 'unique': True},
+                        {'fields': ['created_at'], 'expireAfterSeconds': 60 * 60 * 24}]}
+    scope = db.StringField(required=True)
+    key = db.StringField(required=True)
+    team_code = db.StringField(required=True)
     created_at = db.DateTimeField(default=datetime.utcnow)
