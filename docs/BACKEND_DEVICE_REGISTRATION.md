@@ -311,8 +311,13 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   as a back garden. A field another device also observed is a shared pitch: it stays,
   with the erased device removed from its contributors, its observation count and
   confidence lowered, and its uploader set to null. Satellite-seeded fields nobody
-  observed are untouched. A match of another device that names a deleted field keeps
-  its `field_uuid`, which no longer resolves. The cached satellite image of a deleted
+  observed are untouched, and a seeded field only the erased device confirmed is not
+  deleted: it reverts to an unconfirmed seed (no contributors, outline or trained
+  flag; observation count 0, confidence 0.25) and keeps its current rectangle.
+  Seeding marks its fields `seeded_origin`, which confirmation does not clear; fields
+  seeded before this change carry no mark and are treated as uploads. A match of
+  another device that names a deleted field keeps its `field_uuid`, which no longer
+  resolves. The cached satellite image of a deleted
   field is removed, and `GET /fields/<uuid>/imagery` answers
   `404 {"reason": "unknown_field"}` for any field that no longer exists (or an alias
   whose target is gone), even if an image is still cached.

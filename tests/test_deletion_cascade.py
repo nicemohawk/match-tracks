@@ -78,6 +78,26 @@ def test_field_only_the_erased_device_observed_is_deleted_with_its_aliases(clien
     assert CommunityField.objects(contributing_device_ids=device_id).count() == 0
 
 
+def test_seeded_pitch_only_the_erased_device_confirmed_reverts_to_seeded(client):
+    device_id = new_uuid()
+    seeded = CommunityField(uuid=new_uuid(), seeded=False, seeded_origin=True,
+                            rect_center_lat=5.0, rect_center_lon=5.0, source='trained',
+                            outline=[[5.0, 5.0]], observation_count=2, confidence=0.8,
+                            has_trained_observation=True, contributing_device_ids=[device_id])
+    seeded.save()
+    alias = CommunityField(uuid=new_uuid(), device_id=device_id, merged_into=seeded.uuid)
+    alias.save()
+
+    _delete(client, device_id)
+
+    seeded.reload()
+    assert seeded.seeded and seeded.observation_count == 0
+    assert seeded.contributing_device_ids == [] and seeded.outline is None
+    assert not seeded.has_trained_observation and seeded.confidence == 0.25
+    assert seeded.source == 'community' and seeded.rect_center_lat == 5.0
+    assert CommunityField.objects(uuid=alias.uuid).count() == 0
+
+
 def test_authored_comments_are_deleted_but_others_stay(client):
     device_id, other = new_uuid(), new_uuid()
     MatchComment(uuid=new_uuid(), match_uuid='m', author_device=device_id, body='mine').save()

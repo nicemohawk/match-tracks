@@ -131,6 +131,7 @@ def test_run_pending_seed_jobs_creates_one_field_and_ignores_noise(app):
 
     seeded_field = CommunityField.objects.first()
     assert seeded_field.seeded is True
+    assert seeded_field.seeded_origin is True  # survives confirmation (S28-7)
     assert seeded_field.confidence == 0.25
     assert seeded_field.observation_count == 0
     assert seeded_field.source == 'community'

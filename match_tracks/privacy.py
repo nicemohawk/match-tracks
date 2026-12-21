@@ -186,14 +186,25 @@ def delete_device_data(device_id):
     # A field outline no other device observed may be a private place (a back
     # garden), so it goes, with the alias stubs that point at it (S28-3). One
     # another device also observed is a shared pitch: it stays, unlinked below.
-    sole_contributor_field_uuids = list(CommunityField.objects(__raw__={
+    # A pitch found in satellite imagery was never private: it reverts to an
+    # unconfirmed seed, without the device's outline and counts (S28-7).
+    sole_contributor_fields = CommunityField.objects(__raw__={
         'merged_into': None,
         '$or': [{'contributing_device_ids': normalized_device_id},
                 {'device_id': normalized_device_id}],
         'contributing_device_ids': {'$not': {'$elemMatch': {'$ne': normalized_device_id}}},
-    }).scalar('uuid'))
+    })
+    reverted_seed_uuids = list(sole_contributor_fields.filter(seeded_origin=True).scalar('uuid'))
+    sole_contributor_field_uuids = list(
+        sole_contributor_fields.filter(seeded_origin__ne=True).scalar('uuid'))
     alias_uuids = list(CommunityField.objects(
         merged_into__in=sole_contributor_field_uuids).scalar('uuid'))
+    alias_uuids += CommunityField.objects(
+        merged_into__in=reverted_seed_uuids, device_id=normalized_device_id).scalar('uuid')
+    CommunityField.objects(uuid__in=reverted_seed_uuids).update(
+        set__seeded=True, set__contributing_device_ids=[], set__observation_count=0,
+        set__confidence=0.25, set__source='community', set__has_trained_observation=False,
+        set__outline=None, set__device_id=None)
     CommunityField.objects(uuid__in=sole_contributor_field_uuids + alias_uuids).delete()
     seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
 

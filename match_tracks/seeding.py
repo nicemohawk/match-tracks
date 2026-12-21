@@ -187,6 +187,7 @@ def run_pending_seed_jobs(provider=None):
                 confidence=0.25,
                 observation_count=0,
                 seeded=True,
+                seeded_origin=True,
                 has_trained_observation=False,
                 outline=None,
                 sport_id=rectangle['sport_id'],

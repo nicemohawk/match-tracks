@@ -170,6 +170,7 @@ class CommunityField(db.Document):
     contributing_device_ids = db.ListField(db.StringField())
     sport_id = db.StringField(null=True)  # V2 §4: None means soccer
     seeded = db.BooleanField(default=False)  # V2 §8: from satellite imagery, unconfirmed
+    seeded_origin = db.BooleanField(default=False)  # from imagery, confirmed or not
     created_at = db.DateTimeField(default=datetime.utcnow)
     merged_into = db.StringField(null=True)  # canonical uuid when this row is an alias stub
 
