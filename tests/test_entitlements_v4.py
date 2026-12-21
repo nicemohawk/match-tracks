@@ -14,8 +14,7 @@ import pytest
 
 from match_tracks import app as flask_app
 from match_tracks.entitlements import (is_active, product_kind, team_features)
-from match_tracks.models import (AppStoreNotification, AuditLog, DeviceTeamMembership,
-                                 Entitlement, MatchEvent, Team)
+from match_tracks.models import (AppStoreNotification, AuditLog, Entitlement, MatchEvent, Team)
 from tests.conftest import ensure_device_secret
 from tests.helpers import create_team, grant_team_features, new_uuid
 

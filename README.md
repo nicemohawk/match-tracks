@@ -1,140 +1,103 @@
 # match-tracks
 
-Match Tracks: an Apple Watch soccer tracker with an iOS companion app and a
-Flask + MongoDB backend providing a crowd-sourced **community field database**
-and team stat aggregation.
+Flask + MongoDB backend for **MatchTracker**, an Apple Watch soccer tracker with
+an iOS companion app. The apps live in the separate
+[`nicemohawk/MatchTracker`](https://github.com/nicemohawk/MatchTracker) repo;
+this repo is the backend only.
 
-## The apps (`MatchTracks/`)
+The backend stores uploaded match tracks, runs a crowd-sourced **community field
+database**, and serves team features: rosters with captain/coach roles and
+approved joins, leaderboards, a live view, formation, the moment timeline with
+notes, content reporting and blocking, and Plus/Team subscriptions.
 
-An xcodegen project (`MatchTracks/project.yml`) with three parts:
+## Docs
 
-- **MatchTracksKit** (`MatchTracks/Packages/MatchTracksKit`) — shared Swift
-  package: data models, field-touchline detection (density filter + convex
-  hull + rotating-calipers rectangle fit, robust to rotated and adjacent
-  pitches), run segmentation, heatmap binning, position classification,
-  workrate analysis, substitution-aware playing time, and the backend sync
-  client. Fully unit-tested: `cd MatchTracks/Packages/MatchTracksKit && swift test`.
-- **MatchTracksWatch** (watchOS 11) — the in-game experience: a `.soccer`
-  HealthKit workout session with GPS + heart-rate capture and a native-Workout
-  style vertically paged UI (Controls / Metrics / Game). Double Tap flags a
-  moment mid-play; score, personal goals/assists, substitutions, and periods
-  are one tap each with undo. Completed matches transfer to the phone over
-  WatchConnectivity with retry.
-- **MatchTracks** (iOS 18) — the analysis app: receives matches from the
-  watch, detects the field against the local + community field database, and
-  renders the track map with touchlines, positional heatmap, individual runs,
-  workrate/speed-zone stats, and the event timeline. Uploads matches to the
-  backend and shows aggregated team stats across players.
+| Doc | What it covers |
+|---|---|
+| [`docs/BACKEND_DEVICE_REGISTRATION.md`](docs/BACKEND_DEVICE_REGISTRATION.md) | **Client contract:** device registration (App Attest), auth headers, error codes, subscriptions and Team gating, joins |
+| [`docs/DEPLOY_RUNBOOK.md`](docs/DEPLOY_RUNBOOK.md) | Prod config keys, rollout order, deploy and verify steps |
+| [`docs/CAPTAIN_APPROVED_JOINS.md`](docs/CAPTAIN_APPROVED_JOINS.md) | Join policy rules |
+| [`docs/review/`](docs/review/) | Independent security/correctness reviews, one file per change |
+| `docs/backend-v2-architecture.md`, `docs/BACKEND_UPGRADE_PROMPT_V3.md`, `docs/team-management-contract.md` | Historical design contracts (V2/V3); the client contract above supersedes them where they differ |
 
-Build: `brew install xcodegen`, then
+## Layout
 
-```
-cd MatchTracks && xcodegen generate && open MatchTracks.xcodeproj
-```
+- `match_tracks/__init__.py` — app setup: config by `ENV`, boot guard, request
+  hooks, blueprint registration
+- `match_tracks/auth.py` — `@device_auth_required` (app routes) and
+  `@auth.login_required` (operator routes)
+- `match_tracks/attest.py` — Apple App Attest verification
+- `match_tracks/entitlements.py` — StoreKit receipts, Team gating, App Store
+  Server Notifications
+- One module per feature area: `routes.py` (legacy + matches + fields),
+  `memberships.py`, `teams.py`, `team_admin.py`, `live.py`, `events.py`,
+  `comments.py`, `formation.py`, `privacy.py`, `reports.py`, `blocks.py`,
+  `seeding.py`
+- `config.py` — all settings, most of them overridable from the environment
+- `scripts/` — `dev-server.sh`, one-off migrations (`migrate_*.py`), seed jobs
+- `tests/` — pytest suite against mongomock (no mongod needed)
 
-## The backend
+## Auth in one paragraph
 
-## API overview
+App requests authenticate with `X-Device-ID` (a UUID) plus `X-Device-Secret`.
+The secret is issued once per device after Apple App Attest registration and is
+sent with **no `Authorization` header**. Operator routes (`/reports`,
+`/operator/teams/<code>`, secret revoke) take `Authorization: APIKey <key>` with a
+key from `API_TOKENS`. Admin keys are rejected on app routes. The full contract
+is in `docs/BACKEND_DEVICE_REGISTRATION.md`.
 
-Legacy endpoints (unchanged wire format):
+## Develop
 
-- `POST /devices/` / `GET|PUT|DELETE /devices/<uuid>/` — device registry
-- `POST /devices/<uuid>/sessions/` — upload GPS sessions (now also accepts optional
-  `uuid`, `duration_s`, `field_uuid`, `team_code`, `player_name`, `events`, `stats`
-  keys per session; legacy-only payloads behave exactly as before)
-- `POST /devices/<uuid>/fields/` — upload trained field outlines (walked touchlines)
-- `GET /devices/<uuid>/sessions/`, `GET /devices/<uuid>/fields/`
-
-New endpoints:
-
-- `GET /health` — liveness + DB ping (`200 {"status":"ok"}` / `503 {"status":"degraded"}`)
-- `GET /devices/<uuid>/matches` — paginated match history (`limit`, `offset`)
-- `GET /devices/<uuid>/matches/<match_uuid>` — full match record (track, events, stats)
-- `GET /teams/<code>/stats` — per-player aggregates (matches, minutes, distance,
-  sprints, workrate, goals, assists); optional `since`, `limit`, `offset`
-- `GET /fields/nearby?lat=..&lon=..&radius_m=..&min_confidence=..` — community fields
-  near a location, sorted by distance
-- `GET /teams/<code>/events?since_hours=N` — unified team event timeline (§11): every
-  member's tagged match events (live-relayed + reconciled from upload, deduped by event
-  id), oldest-first, names initials_only-respecting; membership required
-- `POST /matches/<match_uuid>/events/<event_id>/annotation` — set an event's coach
-  `label` (kept separate from the player's note); membership + active team entitlement
-
-### Community field database
-
-Every uploaded field outline and every match GPS track is treated as an *observation*
-of a physical pitch. The server fits an oriented rectangle to each observation
-(`match_tracks/geometry.py`), de-duplicates by geometric proximity (centers within
-40 m, sides within 15 m, long-axis headings within 10°, 180° flips equivalent), and
-merges observations into one canonical field per pitch, weighted by observation count
-(`match_tracks/field_service.py`). Duplicate uploads become alias rows whose
-`merged_into` points at the canonical field, so client-held uuids keep resolving.
-Confidence follows `1 - (1 - base) * 0.85^(n-1)` with base 0.7 for trained outlines
-and 0.3 for inferred tracks.
-
-### Authentication & scoping
-
-All keys are presented as `Authorization: APIKey <key>`.
-
-- **Admin keys** (`API_TOKENS` config, defaults to the legacy built-in key) may call
-  anything.
-- **Device keys** (`DEVICE_API_KEYS` config, mapping key → device uuid) authenticate
-  a single watch/phone.
-- **Team stats scoping choice:** `GET /teams/<code>/stats` requires an admin key or a
-  device key whose `Player` profile belongs to that team. A valid key from a device on
-  a *different* team gets `403`.
-
-Write endpoints (`/sessions`, `/fields`) are rate-limited per key (default 60/min);
-new read endpoints default to 120/min. The limiter is an in-memory token bucket — it
-does **not** coordinate across multiple app instances (use a shared store such as
-Redis before scaling out).
-
-### Note on the marshmallow 3 baseline fix
-
-The route layer previously used marshmallow 2 style `data, errors = schema.load(...)`
-tuple unpacking, which raises under the marshmallow 3 dependency set this repo pins.
-Those call sites were fixed to the marshmallow 3 API while keeping response keys and
-status codes identical to the intended legacy contract.
-
-## Setup
-
-1. Install mongodb: `brew tap mongodb/brew` then `brew install mongo`. ([full instructions](https://docs.mongodb.com/manual/tutorial/install-mongodb-on-os-x/))
-
-2. Start `mongod`: follow directions at the end of brew's installation based on your usage (as a service, or single shot).
-
-3. Install dependencies: `pipenv sync --dev`
-
-4. Run locally: `scripts/dev-server.sh` (or `ENV=dev pipenv run python run.py`).
-
-   `ENV` must be set explicitly to `prod`, `test` or `dev`; an unset or unknown
-   value is fatal at startup. With `ENV=prod`, `API_TOKENS` and `MONGO_URL` must
-   also be configured.
-
-   With `ENV=dev`, the server runs in **dev
-   auth mode**: any `Authorization: APIKey <anything>` header is accepted as an
-   admin principal, so the watch/iOS app can talk to a local server without
-   provisioning keys. This is hard-disabled whenever `ENV=prod`, and can be
-   turned off locally with `DEV_ACCEPT_ANY_API_KEY=0`. Never enable it on a
-   deployed instance.
-
-## Tests
-
-Tests run against an in-memory mongomock database — no mongod needed:
+Requirements: Python 3.13, `pipenv`, MongoDB (`brew install mongodb-community`).
 
 ```
-ENV=test PYTHONPATH=. pipenv run python -m pytest tests/
+scripts/dev-server.sh
 ```
 
-## To deploy:
+The script creates `.venv` from the Pipfile on first run, starts `mongod` if
+needed, prints the URL to put in the app's settings, and runs Flask with
+`ENV=dev` on port 8080. Dev mode:
 
-match-tracks is configured to deploy via [dokku](https://github.com/dokku/dokku), a Docker container management service.
+- skips Apple's attestation checks, so a simulator or Xcode build can register
+  (`ATTEST_ALLOW_UNVERIFIED`, ignored under `ENV=prod`)
+- turns on `DEVICE_SECRET_DUAL_ACCEPT`, so a build that sends `X-Device-ID` plus
+  any `Authorization: APIKey …` still works before it registers
+- accepts any `APIKey` as an operator key (`DEV_ACCEPT_ANY_API_KEY`, hard-disabled
+  under `ENV=prod`)
 
-1. Add dokku remote: `git remote add dokku dokku@<service-url>:match-tracks`
+`ENV` must be `prod`, `test` or `dev`; anything else is fatal at startup.
 
-2. Push the repo: `git push dokku`
+## Test and lint
 
-3. Set any instance environment variables (like API tokens) on the **remote** service in `instance/config.py`
+```
+ENV=test PYTHONPATH=. pipenv run python -m pytest tests/ -q
+pipenv run ruff check .
+```
 
-MongoDB is schemaless, so no schema migration is needed for this upgrade: the new
-collections (`matches`, `community_fields`, `players`, `teams`) are created on first
-write, and legacy embedded data on `devices` is untouched.
+CI (`.github/workflows/ci.yml`) runs on every push and PR in three jobs: the test
+suite, `ruff check .` (rules in `ruff.toml`), and `pip-audit` over the resolved
+dependencies. Dependabot opens weekly grouped update PRs.
+
+## Branches and PRs
+
+- Branch names follow `<type>/<agent>_<description>`. `<type>` is one of
+  `feature`, `fix`, `refactor`, `docs`, `test`, `chore`. `<agent>` is e.g.
+  `claude_cli`; use your own handle for human branches. Example:
+  `fix/claude_cli_limiter-eviction`.
+- Keep PRs reviewable (a few hundred changed lines where the change allows) and
+  stack them bottom-up when one depends on another.
+- Every PR needs green CI. Security-sensitive changes get an independent review
+  recorded in `docs/review/`.
+- `master` is the integration branch. Don't force-push it.
+
+## Deploy
+
+Production runs on [dokku](https://dokku.com/) (app `match-tracks`, deploy
+branch `main`). **Deploys and any change to production config are made by Ben
+only.** Follow `docs/DEPLOY_RUNBOOK.md`. In short: set the env config it lists
+(`API_TOKENS`, `ATTEST_APP_ID`, Apple root cert paths, `TRUSTED_PROXY_COUNT=1`,
+…), regenerate `Pipfile.lock` with `pipenv lock`, push to the dokku remote's
+`main`, verify `/health`, then run any one-off migration the runbook names.
+
+MongoDB is schemaless, so collections appear on first write. Data migrations
+that change existing documents ship as scripts in `scripts/`, run once by hand.

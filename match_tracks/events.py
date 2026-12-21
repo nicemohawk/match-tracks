@@ -22,8 +22,8 @@ from flask import Blueprint, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import blocks, entitlements, memberships, payload_limits
-from match_tracks.auth import device_auth_required, effective_device_id
-from match_tracks.models import MatchEvent, Player, Team
+from match_tracks.auth import device_auth_required
+from match_tracks.models import MatchEvent, Player
 from match_tracks.privacy import player_display_name
 from match_tracks.rate_limit import rate_limited
 

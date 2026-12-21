@@ -47,16 +47,9 @@ PY
 
 # --- 1. venv ---------------------------------------------------------------
 if [[ ! -x "$VENV_PY" ]]; then
-  log "No venv found — creating $VENV_DIR with locked dependencies (one-time)…"
-  command -v python3 >/dev/null || die "python3 not found"
-  python3 -m venv "$VENV_DIR"
-  "$VENV_PY" -m pip install --quiet --upgrade pip
-  "$VENV_PY" -m pip install --quiet \
-    flask==2.0.1 werkzeug==2.0.1 jinja2==3.0.1 itsdangerous==2.0.1 click==8.0.1 \
-    markupsafe==2.0.1 flask-mongoengine==1.0.0 mongoengine==0.23.1 pymongo==3.11.4 \
-    marshmallow==3.12.2 flask-httpauth==4.4.0 six==1.16.0 gunicorn==20.1.0 \
-    email-validator==1.1.3 flask-wtf==0.15.1 wtforms==2.3.3 \
-    "git+https://github.com/benlachman/marshmallow-mongoengine.git@72787fdb5e9d598821df614c676642842ec44b0d"
+  log "No venv found — creating $VENV_DIR from the Pipfile (one-time)…"
+  command -v pipenv >/dev/null || die "pipenv not found (brew install pipenv)"
+  PIPENV_VENV_IN_PROJECT=1 pipenv install --dev
   log "venv ready."
 fi
 
@@ -81,7 +74,8 @@ cat <<INFO
 
   In the app's Settings, use:
     Backend URL : http://$LAN_IP:$FLASK_PORT
-    API key     : any non-empty string  (dev mode accepts any APIKey)
+    Auth        : register normally (dev skips Apple attestation checks), or
+                  send X-Device-ID + any "APIKey" (dual-accept is on in dev)
 
   Health check : curl http://127.0.0.1:$FLASK_PORT/health
 
@@ -89,4 +83,5 @@ INFO
 
 # --- 4. Flask (foreground) -------------------------------------------------
 log "Starting Flask dev server on 0.0.0.0:$FLASK_PORT (Ctrl-C to stop)…"
-exec env ENV=dev PYTHONPATH=. PORT="$FLASK_PORT" "$VENV_PY" run.py
+exec env ENV=dev DEVICE_SECRET_DUAL_ACCEPT="${DEVICE_SECRET_DUAL_ACCEPT:-1}" \
+  PYTHONPATH=. PORT="$FLASK_PORT" "$VENV_PY" run.py

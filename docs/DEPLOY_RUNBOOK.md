@@ -133,17 +133,10 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   and backfills `kind`/`status`. Until it runs, legacy rows still read as active.
 - New teams require captain approval by default; existing teams stay open.
 
-## 2. Re-lock the Pipfile
-This branch adds `cryptography` and `cbor2` to the `Pipfile` but **not** `Pipfile.lock`. The
-dokku Python buildpack runs `pipenv install --deploy`, which fails if the lock is
-out of sync. On a machine with pipenv + Python 3.13:
-
-```
-pipenv lock
-```
-
-Commit the updated `Pipfile.lock` before deploy. (It was not regenerated here —
-no pipenv on the session host.)
+## 2. Dependencies
+`Pipfile.lock` is committed and current; CI installs from it (`pipenv sync --dev`)
+and audits it. The dokku buildpack installs from the same lock. After changing the
+`Pipfile`, run `pipenv lock` and commit the lock in the same PR.
 
 ## 3. Certs (so features stop 503ing)
 - Entitlement receipts need `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` pointing at

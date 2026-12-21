@@ -94,6 +94,9 @@ class DevelopmentConfig(Config):
     # provisioning API keys. Set DEV_ACCEPT_ANY_API_KEY=0 in the environment
     # to opt out even in development.
     DEV_ACCEPT_ANY_API_KEY = os.environ.get('DEV_ACCEPT_ANY_API_KEY', '1') not in ('0', 'false', 'False')
+    # Let a local device register without real App Attest material. Ignored
+    # whenever ENV=prod (match_tracks.attest). Opt out with ATTEST_ALLOW_UNVERIFIED=0.
+    ATTEST_ALLOW_UNVERIFIED = os.environ.get('ATTEST_ALLOW_UNVERIFIED', '1') not in ('0', 'false', 'False')
 
 
 class TestingConfig(Config):

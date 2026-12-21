@@ -51,7 +51,7 @@ from match_tracks import observability
 observability.init_error_reporting(app)
 observability.init_request_logging(app)  # before other hooks so every response gets an id
 
-from . import routes
+from . import routes  # noqa: F401  (registers the legacy routes on app)
 
 # V2 endpoint modules (see docs/backend-v2-architecture.md).
 from match_tracks.live import live_blueprint
