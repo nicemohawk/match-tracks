@@ -72,6 +72,12 @@ class Config(object):
     # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
 
+    # Apple environments whose purchases grant entitlements. Production AND Sandbox
+    # by default because App Review buys in Sandbox against the production server;
+    # set to "Production" once review is done. Comma-separated or JSON list.
+    ENTITLEMENT_ALLOWED_ENVIRONMENTS = _list_env('ENTITLEMENT_ALLOWED_ENVIRONMENTS') or {
+        'Production', 'Sandbox'}
+
     # Optional error reporting (see match_tracks/observability.py); unset => off.
     SENTRY_DSN = os.environ.get('SENTRY_DSN')
 

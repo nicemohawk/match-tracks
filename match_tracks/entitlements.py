@@ -63,6 +63,7 @@ STATUS_REFUNDED = 'refunded'
 STATUS_REVOKED = 'revoked'
 
 LEGACY_REFERENCE_PREFIX = 'legacy-'
+DEFAULT_ALLOWED_ENVIRONMENTS = ('Production', 'Sandbox')
 
 # Apple's marker extensions on StoreKit/App Store signing certificates.
 APPLE_STOREKIT_LEAF_OID = '1.2.840.113635.100.6.11.1'
@@ -83,6 +84,17 @@ def product_kinds():
 def product_kind(product_id):
     """``plus``, ``team`` or None for a product this app does not sell."""
     return product_kinds().get(product_id)
+
+
+def allowed_environments():
+    """Apple environments whose transactions may grant anything here.
+
+    ``ENTITLEMENT_ALLOWED_ENVIRONMENTS`` (iterable); default Production and
+    Sandbox, because App Review purchases in Sandbox against the production
+    server. Set to just ``Production`` once review is done.
+    """
+    configured = current_app.config.get('ENTITLEMENT_ALLOWED_ENVIRONMENTS')
+    return set(configured) if configured else set(DEFAULT_ALLOWED_ENVIRONMENTS)
 
 
 def expected_bundle_id():
@@ -724,6 +736,9 @@ def submit_receipt(identifier):
             or verified.get('expires_at') is None):
         return jsonify({'reason': 'invalid_receipt'}), 400
 
+    if verified.get('environment') not in allowed_environments():
+        return jsonify({'reason': 'environment_not_allowed'}), 400
+
     device_id = str(identifier).lower()
     _, denial = _apply_receipt({
         'app_account_token': (str(verified['app_account_token']).lower()
@@ -981,6 +996,24 @@ def _record_notification(notification_uuid, notification_type, subtype,
         pass  # a concurrent duplicate recorded it first
 
 
+def _notification_environment_outcome(notification_uuid, environment, original_transaction_id):
+    """``'recorded'`` when the notification may be applied, else the reason it is
+    only recorded: an environment this server does not honor, or one that
+    differs from the environment already stored for that subscription."""
+    if environment not in allowed_environments():
+        reason = 'environment_not_allowed'
+    else:
+        known_row = Entitlement.objects(
+            original_transaction_id=original_transaction_id).first()
+        if known_row is None or not known_row.environment or known_row.environment == environment:
+            return 'recorded'
+        reason = 'environment_mismatch'
+    current_app.logger.warning(
+        'appstore notification %s: %s (%r) for originalTransactionId %s; not applied',
+        notification_uuid, reason, environment, original_transaction_id)
+    return reason
+
+
 # RECEIVE an App Store Server Notification V2 (public: Apple signs, we verify)
 @entitlements_blueprint.route('/appstore/notifications', methods=['POST'])
 @rate_limited('appstore', unauthenticated=True)
@@ -1024,6 +1057,10 @@ def receive_appstore_notification():
             and kind is not None):
         now = datetime.utcnow()
         token = transaction.get('app_account_token')
+        outcome = _notification_environment_outcome(
+            notification_uuid, environment, original_transaction_id)
+    if (outcome == 'recorded' and notification_type in HANDLED_NOTIFICATION_TYPES
+            and transaction is not None and kind is not None):
         entitlement = _entitlement_for(transaction['product_id'], kind,
                                        original_transaction_id, environment, token)
         if token and entitlement.app_account_token and token != entitlement.app_account_token:

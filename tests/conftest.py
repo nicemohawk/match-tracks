@@ -101,6 +101,7 @@ def app():
     flask_app.config['ENTITLEMENTS_ENFORCED'] = False
     flask_app.config['ENTITLEMENT_VERIFIER'] = None
     flask_app.config['ENTITLEMENT_ALLOW_UNVERIFIED'] = False
+    flask_app.config['ENTITLEMENT_ALLOWED_ENVIRONMENTS'] = None  # default: Production + Sandbox
     flask_app.config['IMAGERY_PROVIDER'] = None
     # Device credentials: issuance needs no real attestation in tests, but the
     # secret is enforced on every device route (no dual-accept window).
