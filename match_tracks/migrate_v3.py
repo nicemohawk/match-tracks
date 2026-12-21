@@ -19,6 +19,7 @@ Run with (see docs/DEPLOY_RUNBOOK.md)::
 """
 
 import uuid as uuid_module
+from collections import Counter
 
 from mongoengine import NotUniqueError
 
@@ -40,10 +41,11 @@ def backfill_memberships_from_players():
 
     Only for teams not yet migrated (``join_policy`` unset): once a team is
     migrated every member has a row, so a default team with no row there means
-    the device left, and a re-run must not re-admit it.
+    the device left, and a re-run must not re-admit it. Returns the number of
+    rows created per team code, for the operator to sanity-check.
     """
     unmigrated_team_codes = {team.code for team in Team.objects(join_policy=None).only('code')}
-    created = 0
+    created = Counter()
     for player in Player.objects(team_code__ne=None):
         if player.team_code not in unmigrated_team_codes:
             continue
@@ -55,10 +57,10 @@ def backfill_memberships_from_players():
             DeviceTeamMembership(device_id=player.device_id,
                                  team_code=player.team_code,
                                  member_id=str(uuid_module.uuid4())).save()
-            created += 1
+            created[player.team_code] += 1
         except NotUniqueError:
             pass
-    return created
+    return dict(created)
 
 
 def backfill_member_ids_and_captains():
@@ -128,13 +130,14 @@ def clear_stale_default_teams():
 def run_v3_migration():
     """Run every backfill step; returns a summary dict. Idempotent."""
     codes = backfill_current_code()
-    memberships_created = backfill_memberships_from_players()
+    memberships_created_per_team = backfill_memberships_from_players()
     stamped, teams_fixed = backfill_member_ids_and_captains()
     legacy_teams_moved = move_legacy_teams_to_approval()
     stale_default_teams_cleared = clear_stale_default_teams()
     return {
         'current_code_backfilled': codes,
-        'memberships_created_from_players': memberships_created,
+        'memberships_created_from_players': sum(memberships_created_per_team.values()),
+        'memberships_created_per_team': memberships_created_per_team,
         'member_ids_stamped': stamped,
         'captains_elected': teams_fixed,
         'legacy_teams_moved_to_approval': legacy_teams_moved,
@@ -147,5 +150,8 @@ if __name__ == '__main__':
     import match_tracks  # noqa: F401
 
     summary = run_v3_migration()
+    per_team = summary.pop('memberships_created_per_team')
     for key, value in summary.items():
         print(f'{key}: {value}')
+    for team_code, count in sorted(per_team.items()):
+        print(f'  memberships created for team {team_code}: {count}')

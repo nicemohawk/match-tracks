@@ -222,6 +222,7 @@ def test_migration_keeps_a_default_team_backed_by_a_membership_row(client):
     Player(device_id=member_id, team_code='HERONS').save()  # V1 member, no row yet
     summary = run_v3_migration()
     assert summary['memberships_created_from_players'] == 1
+    assert summary['memberships_created_per_team'] == {'HERONS': 1}
     assert summary['stale_default_teams_cleared'] == 0
     assert Player.objects(device_id=member_id).first().team_code == 'HERONS'
     assert DeviceTeamMembership.objects(device_id=member_id, team_code='HERONS').first() is not None
