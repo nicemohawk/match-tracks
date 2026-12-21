@@ -412,21 +412,22 @@ def get_lineup(code):
     if lineup is None:
         return jsonify({'reason': 'no_lineup'}), 404
 
+    active_members = memberships.active_members_by_device(canonical)
+    # A writer who has since left or been removed is not named (null).
     updater = Player.objects(device_id=lineup.updated_by_device).first() \
-        if lineup.updated_by_device else None
+        if lineup.updated_by_device in active_members else None
     return jsonify({
         'updated_at': _format_timestamp(lineup.updated_at),
         'updated_by': player_display_name(updater),  # initials-only honored (§7)
         'name': lineup.name,
-        'slots': _without_departed_members(lineup.slots, canonical),
+        'slots': _without_departed_members(lineup.slots, active_members),
     })
 
 
-def _without_departed_members(entries, canonical):
+def _without_departed_members(entries, active_members):
     """Lineup/next entries minus member slots whose member was removed or left
     (kept stored, so a restored member's slot returns); name slots stay."""
-    active_member_ids = {
-        row.member_id for row in memberships.active_members_by_device(canonical).values()}
+    active_member_ids = {row.member_id for row in active_members.values()}
     return [entry for entry in entries or []
             if not entry.get('member_id') or entry['member_id'] in active_member_ids]
 
@@ -513,7 +514,8 @@ def get_next(code):
         'kickoff': _format_timestamp(nxt.kickoff),
         'title': nxt.title,
         'place': nxt.place,
-        'in': _without_departed_members(nxt.entries, canonical),
+        'in': _without_departed_members(
+            nxt.entries, memberships.active_members_by_device(canonical)),
         'updated_at': _format_timestamp(nxt.updated_at),
     })
 

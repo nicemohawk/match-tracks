@@ -151,6 +151,40 @@ def test_comments_on_a_restored_authors_match_return(client, team_with_leaver):
     assert (read.status_code, post.status_code) == (200, 201)
 
 
+def _lineup_set_by_leaver(client, code, captain_id, leaver_id, leaver_member_id):
+    """The leaver, made coach, writes the lineup; returns its `updated_by`."""
+    assert client.put(f'/teams/{code}/members/{leaver_member_id}/role', json={'role': 'coach'},
+                      headers={'X-Device-ID': captain_id}).status_code == 204
+    assert client.put(f'/teams/{code}/lineup', headers={'X-Device-ID': leaver_id},
+                      json={'slots': [{'name': 'Off-app Olly', 'x': 0.2, 'y': 0.2}]}
+                      ).status_code == 204
+    return _lineup_updated_by(client, code, captain_id)
+
+
+def _lineup_updated_by(client, code, captain_id):
+    response = client.get(f'/teams/{code}/lineup', headers={'X-Device-ID': captain_id})
+    assert response.status_code == 200
+    return response.get_json()['updated_by']
+
+
+@pytest.mark.parametrize('departure', [_remove, _leave], ids=['removed', 'departed'])
+def test_lineup_updated_by_is_null_once_its_author_departs(client, team_with_leaver, departure):
+    code, captain_id, leaver_id, leaver_member_id = team_with_leaver
+    assert _lineup_set_by_leaver(client, code, captain_id, leaver_id,
+                                 leaver_member_id) == LEAVER_NAME
+    departure(client, code, captain_id, leaver_id, leaver_member_id)
+    assert _lineup_updated_by(client, code, captain_id) is None
+
+
+def test_lineup_updated_by_returns_when_its_author_is_restored(client, team_with_leaver):
+    code, captain_id, leaver_id, leaver_member_id = team_with_leaver
+    _lineup_set_by_leaver(client, code, captain_id, leaver_id, leaver_member_id)
+    _remove(client, code, captain_id, leaver_id, leaver_member_id)
+    assert client.post(f'/teams/{code}/members/{leaver_member_id}/restore',
+                       headers={'X-Device-ID': captain_id}).status_code == 204
+    assert _lineup_updated_by(client, code, captain_id) == LEAVER_NAME
+
+
 @pytest.mark.parametrize('route', ['', '/formation', '/stats', '/matches', '/events',
                                    '/lineup', '/next'])
 def test_restored_member_reappears_in_team_views(client, team_with_leaver, route):
