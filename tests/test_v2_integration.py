@@ -101,9 +101,9 @@ def test_replaying_session_and_field_posts_changes_nothing(client, admin_headers
     assert nearby[0]['observation_count'] == 1  # replay did not double-count
 
     # Legacy embedded copies are not duplicated either (V2 tightening).
-    embedded_sessions = client.get(f'/devices/{device_uuid}/sessions/').get_json()['sessions']
+    embedded_sessions = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
     assert len(embedded_sessions) == 1
-    embedded_fields = client.get(f'/devices/{device_uuid}/fields/').get_json()['fields']
+    embedded_fields = client.get(f'/devices/{device_uuid}/fields/', headers=admin_headers).get_json()['fields']
     assert len(embedded_fields) == 1
 
 
