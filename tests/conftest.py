@@ -43,7 +43,7 @@ def ensure_device_secret(device_id):
     plaintext = f'test-secret-{device_id}'
     if DeviceSecret.objects(device_id=device_id).first() is None:
         DeviceSecret(device_id=device_id, secret_hash=hash_device_secret(plaintext),
-                     attest_key_id='test-key', attest_public_key='UNVERIFIED-TEST-ONLY').save()
+                     attest_key_id=f'test-key-{device_id}', attest_public_key='UNVERIFIED-TEST-ONLY').save()
     return plaintext
 
 
@@ -109,6 +109,10 @@ def app():
     flask_app.config['DEVICE_SECRET_DUAL_ACCEPT'] = False
     flask_app.config['LEGACY_SHARED_API_KEYS'] = set()
     flask_app.test_client_class = DeviceSecretClient
+    # drop_database below also drops indexes, which mongoengine only creates
+    # once per process; recreate the ones tests rely on.
+    from match_tracks.models import DeviceSecret
+    DeviceSecret.ensure_indexes()
     yield flask_app
     # Isolate tests: wipe every collection and any rate-limiter state.
     connection = mongoengine.get_connection()

@@ -364,7 +364,8 @@ class DeviceSecret(db.Document):
     secret_hash = db.StringField(required=True)
     created_at = db.DateTimeField(default=datetime.utcnow)
     # App Attest binding (match_tracks/attest.py). PEM of the attested key.
-    attest_key_id = db.StringField(null=True)
+    # Sparse-unique: one attested key can back only one device id.
+    attest_key_id = db.StringField(unique=True, sparse=True)
     attest_public_key = db.StringField(null=True)
     # From the verified attestation: AAGUID environment, authData extensions.
     attest_environment = db.StringField(null=True)  # 'production' | 'development'

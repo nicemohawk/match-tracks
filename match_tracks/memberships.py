@@ -596,6 +596,10 @@ def issue_device_secret(identifier):
                      attest_validation_category=verified.validation_category,
                      attest_bundle_version=verified.bundle_version).save(force_insert=True)
     except NotUniqueError:
+        # Two unique keys can collide: the device id (primary key), or the
+        # attested key already backing another device id.
+        if DeviceSecret.objects(device_id=device_id).first() is None:
+            return jsonify({'reason': 'attest_key_already_registered'}), 409
         return jsonify({'reason': 'secret_already_issued'}), 409
     return jsonify({'secret': secret}), 201
 

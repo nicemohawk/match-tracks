@@ -136,7 +136,7 @@ def seed(device_id, label):
     Entitlement(device_id=device_id, product_id='prod', environment='test').save()
     ensure_device_secret(device_id)
     DeviceSecret.objects(device_id=device_id).update(
-        set__attest_key_id='kid', set__attest_public_key='PUBKEY')
+        set__attest_key_id=f'kid-{label}', set__attest_public_key='PUBKEY')
 
 
 def test_export_returns_own_data_and_excludes_others_and_secrets(client, headers):

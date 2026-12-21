@@ -559,3 +559,37 @@ def test_apple_sample_rejected_outside_leaf_validity(app, tmp_path):
         attest.verify_attestation(SAMPLE_KEY_ID, _sample_attestation(), SAMPLE_CHALLENGE,
                                   SAMPLE_APP_ID, client_data_hash=SAMPLE_CHALLENGE.encode())
     assert failure.value.reason == 'certificate_expired_or_not_yet_valid'
+
+
+# --- one attested key, one device id --------------------------------------------
+
+def test_attested_key_id_is_unique_across_device_ids(app):
+    from mongoengine.errors import NotUniqueError
+    DeviceSecret(device_id=DEVICE, secret_hash='a', attest_key_id='one-key').save(force_insert=True)
+    with pytest.raises(NotUniqueError):
+        DeviceSecret(device_id='33333333-3333-4333-8333-333333333333', secret_hash='b',
+                     attest_key_id='one-key').save(force_insert=True)
+
+
+def test_issue_with_already_registered_key_is_409(bare_client, device_key):
+    other_device = '33333333-3333-4333-8333-333333333333'
+    first_headers = device_key('k-uq-a', DEVICE)
+    first_challenge = bare_client.get('/devices/challenge', headers=first_headers).get_json()['challenge']
+    body = {'key_id': 'shared-key', 'attestation': 'x', 'challenge': first_challenge}
+    assert bare_client.post(f'/devices/{DEVICE}/secret', headers=first_headers,
+                            json=body).status_code == 201
+
+    second_headers = device_key('k-uq-b', other_device)
+    second_challenge = bare_client.get('/devices/challenge',
+                                       headers=second_headers).get_json()['challenge']
+    duplicate = bare_client.post(f'/devices/{other_device}/secret', headers=second_headers,
+                                 json={**body, 'challenge': second_challenge})
+    assert duplicate.status_code == 409
+    assert duplicate.get_json()['reason'] == 'attest_key_already_registered'
+    assert DeviceSecret.objects(device_id=other_device).first() is None
+
+
+def test_rows_without_an_attested_key_do_not_collide(app):
+    DeviceSecret(device_id=DEVICE, secret_hash='a').save(force_insert=True)
+    DeviceSecret(device_id='33333333-3333-4333-8333-333333333333',
+                 secret_hash='b').save(force_insert=True)
