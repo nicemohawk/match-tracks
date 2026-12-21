@@ -37,6 +37,21 @@ if env == "prod":
         raise RuntimeError(
             "ENV=prod requires " + ", ".join(missing_settings) + "; refusing to start")
 
+if env == "prod":
+    missing_apple_settings = [name for name in (
+        'ATTEST_APP_ID', 'ATTEST_APPLE_ROOT_CERTS_PATH', 'ENTITLEMENT_APPLE_ROOT_CERTS_PATH',
+        'APPLE_APP_ID_PREFIX', 'APP_STORE_URL') if not app.config.get(name)]
+    if missing_apple_settings:
+        raise RuntimeError(
+            "ENV=prod requires " + ", ".join(missing_apple_settings) + "; refusing to start")
+    missing_certificate_paths = [name for name in (
+        'ATTEST_APPLE_ROOT_CERTS_PATH', 'ENTITLEMENT_APPLE_ROOT_CERTS_PATH')
+        if not os.path.exists(app.config[name])]
+    if missing_certificate_paths:
+        raise RuntimeError(
+            "ENV=prod requires existing certificate paths for "
+            + ", ".join(missing_certificate_paths) + "; refusing to start")
+
 trusted_proxy_count = app.config.get('TRUSTED_PROXY_COUNT') or 0
 if trusted_proxy_count > 0:
     # Trust exactly this many proxy hops so request.remote_addr (the rate

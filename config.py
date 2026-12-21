@@ -81,6 +81,16 @@ class Config(object):
     # Unauthenticated device bootstrap (challenge, secret issuance): requests/minute per client IP.
     RATE_LIMIT_BOOTSTRAP_PER_MINUTE = int(os.environ.get('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', 20))
 
+    # StoreKit/App Store JWS roots (PEM file or directory), the Apple Team ID used in
+    # the apple-app-site-association document, and the App Store listing the
+    # /join/<code> page links to. ENV=prod refuses to boot without them
+    # (match_tracks/__init__.py). Leave unset elsewhere to keep teams.py's placeholders.
+    ENTITLEMENT_APPLE_ROOT_CERTS_PATH = os.environ.get('ENTITLEMENT_APPLE_ROOT_CERTS_PATH')
+    if os.environ.get('APPLE_APP_ID_PREFIX'):
+        APPLE_APP_ID_PREFIX = os.environ['APPLE_APP_ID_PREFIX']
+    if os.environ.get('APP_STORE_URL'):
+        APP_STORE_URL = os.environ['APP_STORE_URL']
+
     # Optional error reporting (see match_tracks/observability.py); unset => off.
     SENTRY_DSN = os.environ.get('SENTRY_DSN')
 
