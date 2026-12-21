@@ -547,6 +547,43 @@ def test_older_signed_date_is_ignored(client):
     assert AppStoreNotification.objects.count() == 2  # still recorded
 
 
+def test_receipt_racing_a_newer_refund_cannot_restore_the_row(client, monkeypatch):
+    """T11-08: the receipt read the row before a newer REFUND landed; its write
+    must not overwrite the refund."""
+    from match_tracks import entitlements
+    captain, code = captain_of_new_team(client)
+    submit_receipt(client, captain, signed=NOW - timedelta(minutes=10),
+                   expires=NOW - timedelta(hours=1))  # stored as expired
+    read_row = entitlements._entitlement_for
+
+    def read_then_refund_lands(*arguments, **options):
+        row = read_row(*arguments, **options)
+        Entitlement.objects(pk=row.pk).update_one(
+            set__status='refunded', set__last_signed_at=NOW + timedelta(minutes=1))
+        return row
+
+    monkeypatch.setattr(entitlements, '_entitlement_for', read_then_refund_lands)
+    assert submit_receipt(client, captain, signed=NOW).status_code == 200
+    row = entitlement_for()
+    assert row.status == 'refunded' and not team_features_active(code)
+    assert abs((row.last_signed_at - (NOW + timedelta(minutes=1))).total_seconds()) < 1
+
+    # The same guard covers a notification that read the row before the refund.
+    response = notify(client, 'DID_RENEW', signed=NOW + timedelta(seconds=30))
+    assert response.get_json() == {'status': 'stale'}
+    assert entitlement_for().status == 'refunded'
+
+
+def test_stale_receipt_does_not_overwrite_product_or_kind(client):
+    """T11-09: an older cached transaction must not undo a newer product change."""
+    captain, _ = captain_of_new_team(client)
+    notify(client, 'DID_RENEW', product=TEAM_YEARLY, signed=NOW)
+    submit_receipt(client, captain, product=TEAM_MONTHLY, signed=NOW - timedelta(days=1))
+    row = entitlement_for()
+    assert row.product_id == TEAM_YEARLY and row.kind == 'team'
+    assert row.device_id == captain  # the link itself still happens
+
+
 def _status_after(client, notification_type, subtype=None, **options):
     notify(client, 'SUBSCRIBED', signed=NOW - timedelta(minutes=10))
     response = notify(client, notification_type, subtype=subtype, signed=NOW, **options)

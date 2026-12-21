@@ -650,6 +650,26 @@ def _is_stale(entitlement, signed_at):
             and signed_at <= entitlement.last_signed_at)
 
 
+def _save_if_newer(entitlement, signed_at):
+    """Write ``entitlement``'s unsaved changes unless a payload signed at or after
+    ``signed_at`` was applied since the row was read, then reload it.
+
+    The staleness test and the write are one atomic update, so an older
+    receipt racing a newer notification can never restore a refunded or
+    expired row (T11-08). Returns whether the changes were written.
+    """
+    sets, unsets = entitlement._delta()
+    query = {'_id': entitlement.pk}
+    if signed_at is not None:
+        query['$or'] = [{'last_signed_at': None}, {'last_signed_at': {'$lt': signed_at}}]
+    update = {operator: fields for operator, fields in (('$set', sets), ('$unset', unsets))
+              if fields}
+    written = (not update or Entitlement._get_collection().update_one(
+        query, update).matched_count == 1)
+    entitlement.reload()
+    return written
+
+
 def _receipt_binding_denial(existing, token, device_id):
     """None when device ``device_id`` may submit this transaction, else
     ``(reason, status)``. ``existing`` is the row (or None), ``token`` the
@@ -723,6 +743,10 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.environment = transaction['environment'] or entitlement.environment
         if transaction['signed_at'] is not None:
             entitlement.last_signed_at = transaction['signed_at']
+        entitlement.kind = kind
+        entitlement.product_id = transaction['product_id']
+        entitlement.updated_at = now
+        _save_if_newer(entitlement, transaction['signed_at'])
 
     if token and not entitlement.app_account_token:
         entitlement.app_account_token = token
@@ -734,8 +758,6 @@ def _apply_receipt(transaction, device_id, now):
         # moved away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
-    entitlement.kind = kind
-    entitlement.product_id = transaction['product_id']
     _absorb_legacy_rows(entitlement, now)
     entitlement.updated_at = now
     entitlement.save()
@@ -1121,8 +1143,7 @@ def receive_appstore_notification():
             if signed_at is not None:
                 entitlement.last_signed_at = signed_at
             entitlement.updated_at = now
-            entitlement.save()
-            outcome = 'applied'
+            outcome = 'applied' if _save_if_newer(entitlement, signed_at) else 'stale'
 
     _record_notification(notification_uuid, notification_type, subtype,
                          original_transaction_id, signed_at, environment)
