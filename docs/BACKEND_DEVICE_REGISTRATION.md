@@ -42,6 +42,11 @@ per IP and per device id.
 | 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
 
+A list, object or number where a route expects a string is refused with 400:
+`invalid_team_code` (`POST /devices/<id>/live` `team_code`), `invalid_id`
+(`POST /matches/<uuid>/comments` `id`), `invalid_member_id`
+(`POST /teams/<code>/captain`), `invalid_name` (`PATCH /teams/<code>`).
+
 ## Rotation and revocation
 - `POST /devices/<id>/secret/rotate` with the current, valid secret →
   `200 {secret}`; the old one stops working immediately. An attestation is not

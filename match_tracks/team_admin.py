@@ -68,6 +68,8 @@ def patch_team(code):
     limit_denial = payload_limits.check_strings(json_data, ('name',))
     if limit_denial:
         return limit_denial
+    if not isinstance(json_data.get('name'), (str, type(None))):
+        return jsonify({'reason': 'invalid_name'}), 400
     if 'name' in json_data and team.name_locked_by_operator:
         return jsonify({'reason': 'name_locked_by_operator'}), 403
     if ('archived' in json_data and not bool(json_data.get('archived'))

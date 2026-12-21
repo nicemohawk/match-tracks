@@ -69,6 +69,8 @@ def post_live_status(device_id):
         return denial
 
     json_data = request.get_json(silent=True) or {}
+    if not isinstance(json_data.get('team_code'), (str, type(None))):
+        return jsonify({'reason': 'invalid_team_code'}), 400
     team_code = memberships.canonical_team_code(json_data.get('team_code')) \
         or json_data.get('team_code')
 

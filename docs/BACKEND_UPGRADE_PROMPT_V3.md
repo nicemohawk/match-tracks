@@ -121,7 +121,8 @@ team at once (name is per-device). Stored exactly as typed. Requires secret +
 - `POST /teams/{code}/members/{member_id}/restore` — captain only (clears
   `removed_at`).
 - `POST /teams/{code}/captain {"member_id"}` — captain only; the old captain
-  becomes a player. `204`.
+  becomes a player. `204`. A non-string `member_id` → `400
+  {"reason":"invalid_member_id"}`.
 - `PUT /teams/{code}/members/{member_id}/role {"role": "coach"|"player"}` —
   captain for anyone, or anyone for themselves. `captain` is refused (`400
   {"reason":"use_handover"}`): use the handover endpoint.

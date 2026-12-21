@@ -282,6 +282,8 @@ def hand_over_captain(code):
         return captain_denial
 
     json_data = request.get_json(silent=True) or {}
+    if not isinstance(json_data.get('member_id'), (str, type(None))):
+        return jsonify({'reason': 'invalid_member_id'}), 400
     new_captain = memberships.membership_by_member_id(canonical, json_data.get('member_id'))
     if new_captain is None or new_captain.removed_at is not None:
         return jsonify({'reason': 'unknown_member'}), 404
