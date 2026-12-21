@@ -158,8 +158,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   member of a memberless team still gets `201` and becomes captain, except on a
   legacy team: there only a device that was a member when it was migrated (an
   "original member") does; anyone else gets `202 pending`.
-- `POST /teams/<code>/claim` (ownership of an unowned legacy team) is open only to
-  its original members; any other member gets `403 not_original_member`.
+- `POST /teams/<code>/claim` on an unowned **legacy** team also needs the captain
+  to be an original member, else `403 not_original_member`. Teams created by
+  `POST /teams` need only the captain (see below).
   A pending device stays pending after the team switches to `open`; an active
   decline cooldown (`429`) applies on open teams too.
 - `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get
