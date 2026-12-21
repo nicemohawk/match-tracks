@@ -154,3 +154,56 @@ def test_concurrent_join_does_not_duplicate_the_request(client, monkeypatch):
 
     assert response.status_code == 202
     assert JoinRequest.objects(device_id=racer_id, team_code=code).count() == 1
+
+
+# --- M-7: removal survives leave + rejoin ------------------------------------
+
+def test_removed_member_cannot_leave_and_rejoin(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='open')
+    member_id_device, member = _headers()
+    assert _join(client, member_id_device, member, code).status_code == 201
+    row = DeviceTeamMembership.objects(device_id=member_id_device, team_code=code).first()
+
+    assert client.delete(f'/teams/{code}/members/{row.member_id}',
+                         headers=captain).status_code == 204
+    assert _join(client, member_id_device, member, code).status_code == 403
+
+    leave = client.delete(f'/devices/{member_id_device}/teams/{code}', headers=member)
+    assert leave.status_code == 204
+    rejoin = _join(client, member_id_device, member, code)
+    assert rejoin.status_code == 403
+    assert rejoin.get_json() == {'reason': 'removed'}
+    kept = DeviceTeamMembership.objects(device_id=member_id_device, team_code=code).first()
+    assert kept.member_id == row.member_id and kept.removed_at is not None
+
+
+def test_active_member_can_still_leave(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='open')
+    leaver_id, leaver = _headers()
+    _join(client, leaver_id, leaver, code)
+    assert client.delete(f'/devices/{leaver_id}/teams/{code}', headers=leaver).status_code == 204
+    assert DeviceTeamMembership.objects(device_id=leaver_id, team_code=code).count() == 0
+
+
+# --- M-15: only the captain grants coach -------------------------------------
+
+def test_player_cannot_make_themselves_coach_but_can_step_down(client):
+    captain_id, captain = _headers()
+    code = create_team(client, captain, join_policy='open')
+    player_id, player = _headers()
+    _join(client, player_id, player, code)
+    player_member_id = DeviceTeamMembership.objects(device_id=player_id).first().member_id
+    url = f'/teams/{code}/members/{player_member_id}/role'
+
+    promote = client.put(url, json={'role': 'coach'}, headers=player)
+    assert promote.status_code == 403 and promote.get_json() == {'reason': 'not_allowed'}
+    assert DeviceTeamMembership.objects(device_id=player_id).first().role == 'player'
+    # ...so coach-only writes stay closed to them.
+    assert client.put(f'/teams/{code}/lineup', json={'slots': []},
+                      headers=player).status_code == 403
+
+    assert client.put(url, json={'role': 'coach'}, headers=captain).status_code == 204
+    assert client.put(url, json={'role': 'player'}, headers=player).status_code == 204
+    assert DeviceTeamMembership.objects(device_id=player_id).first().role == 'player'

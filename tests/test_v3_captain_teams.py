@@ -410,10 +410,12 @@ def test_coach_can_write_lineup_player_cannot(client, device_key):
     _join(client, coach, '6788e35d-9848-529d-92b2-02308e149940', code)
     _join(client, player, '8d85ede8-f3e4-5313-9904-370c37079ea5', code)
 
-    # Coach role is self-assignable (V3 §1 matrix).
+    # Only the captain grants coach (members may only step themselves down).
     coach_mid = _member_id('6788e35d-9848-529d-92b2-02308e149940', code)
     assert client.put(f'/teams/{code}/members/{coach_mid}/role',
-                      json={'role': 'coach'}, headers=coach).status_code == 204
+                      json={'role': 'coach'}, headers=coach).status_code == 403
+    assert client.put(f'/teams/{code}/members/{coach_mid}/role',
+                      json={'role': 'coach'}, headers=cap).status_code == 204
 
     assert client.put(f'/teams/{code}/lineup', headers=coach,
                       json={'slots': [{'name': 'Pat', 'x': 0.5, 'y': 0.5}]}).status_code == 204

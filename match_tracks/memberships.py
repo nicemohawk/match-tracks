@@ -394,7 +394,10 @@ def leave_team(identifier, code):
 
     device_id = str(identifier).lower()
     team_code = canonical_team_code(code) or code
-    DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).delete()
+    # Leaving drops only an active membership: a captain's soft removal must
+    # survive a leave-and-rejoin, so the removed row stays and keeps blocking joins.
+    DeviceTeamMembership.objects(
+        device_id=device_id, team_code=team_code, removed_at=None).delete()
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
     return '', 204

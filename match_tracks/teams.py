@@ -313,11 +313,12 @@ def set_member_role(code, member_id):
     if row is None or row.removed_at is not None:
         return jsonify({'reason': 'unknown_member'}), 404
 
-    # Captain may set anyone; anyone may set their own role.
+    # Only the captain grants coach (it unlocks formation/lineup writes); any
+    # member may step themselves down to player.
     acting = effective_device_id()
     acting_is_captain = memberships.role_of(acting, canonical) == 'captain'
     acting_self = acting is not None and acting == row.device_id
-    if not (acting_is_captain or acting_self):
+    if not (acting_is_captain or (acting_self and new_role == 'player')):
         return jsonify({'reason': 'not_allowed'}), 403
 
     if row.role == 'captain':

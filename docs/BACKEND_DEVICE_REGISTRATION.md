@@ -138,6 +138,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `rejected_sessions` as `{uuid, reason: "uuid_taken"}`; the rest still get `200`.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.
+- Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's
+  removal: a removed device that leaves and rejoins still gets `403 removed`.
+- `PUT /teams/<code>/members/<member_id>/role`: only the captain grants `coach`;
+  members may only step themselves down to `player`.
 - Captain: `GET /teams/<code>/requests`, then
   `POST /teams/<code>/requests/<member_id> {accept}`. Captains only.
 - A declined device gets `429 {reason: join_declined_recently, retry_after}` for 7 days.
