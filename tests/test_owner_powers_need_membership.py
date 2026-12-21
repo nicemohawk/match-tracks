@@ -189,6 +189,32 @@ def test_only_the_captain_may_claim_a_team_left_unowned(client, owned_team):
     assert _owner_of(code) == captain_id
 
 
+def test_captain_may_claim_a_team_whose_owner_left_before_the_handover_existed(
+        client, owned_team):
+    # Review S31-M2: an owner who left under PR #14 kept owner_device_id with
+    # no membership row, so the team must read as unowned to its captain.
+    code = owned_team['code']
+    DeviceTeamMembership.objects(device_id=owned_team['owner_id'], team_code=code).delete()
+    DeviceTeamMembership.objects(device_id=owned_team['mate_id'], team_code=code).update_one(
+        set__role='captain')
+    assert _owner_of(code) == owned_team['owner_id']
+
+    claimed = client.post(f'/teams/{code}/claim', headers=owned_team['mate'])
+    assert claimed.status_code == 200
+    assert claimed.get_json() == {'claimed': True, 'is_owner': True}
+    assert _owner_of(code) == owned_team['mate_id']
+    raised = client.patch(f'/teams/{code}', json={'requires_consent': True},
+                          headers=owned_team['mate'])
+    assert raised.status_code == 200
+
+
+def test_claim_is_refused_while_the_owner_is_still_a_member(client, owned_team):
+    _hand_captaincy_to_mate(client, owned_team)
+    response = client.post(f"/teams/{owned_team['code']}/claim", headers=owned_team['mate'])
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'already_owned'}
+
+
 def test_captain_owner_may_raise_consent(client, owned_team):
     unchanged = _lower_consent(client, owned_team)  # already off: a no-op
     assert unchanged.status_code == 200

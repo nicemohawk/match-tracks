@@ -272,6 +272,30 @@ def test_default_team_alone_no_longer_grants_membership(client):
     assert response.get_json() == {'reason': 'not_a_member'}
 
 
+def test_migration_hands_a_departed_owners_team_to_the_captain(client):
+    # Review S31-M2: an owner who left under PR #14 kept owner_device_id with no
+    # row; the migration gives the team to its captain so consent can be raised.
+    departed_id, captain_id, mate_id = new_uuid(), new_uuid(), new_uuid()
+    _legacy_team('GULLS', captain_id, mate_id)
+    Team.objects(code='GULLS').update_one(set__owner_device_id=departed_id)
+    _legacy_team('TERNS')
+    Team.objects(code='TERNS').update_one(set__owner_device_id=departed_id)
+    staying_owner_id = new_uuid()
+    _legacy_team('DOVES', new_uuid(), staying_owner_id)
+    Team.objects(code='DOVES').update_one(set__owner_device_id=staying_owner_id)
+
+    summary = run_v3_migration()
+
+    assert Team.objects(code='GULLS').first().owner_device_id == captain_id
+    assert Team.objects(code='TERNS').first().owner_device_id is None
+    assert Team.objects(code='DOVES').first().owner_device_id == staying_owner_id
+    assert summary['owners_handed_to_captain'] == 2
+    response = client.patch('/teams/GULLS', json={'requires_consent': True},
+                            headers={'X-Device-ID': captain_id})
+    assert response.status_code == 200
+    assert run_v3_migration()['owners_handed_to_captain'] == 0
+
+
 def test_memberless_team_from_post_teams_still_makes_first_joiner_captain(client):
     code = create_team(client)  # created via POST /teams, then left memberless and unowned
     joiner_id, joiner = _headers()

@@ -16,7 +16,7 @@ from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id)
 from match_tracks.json_body import json_object
 from match_tracks.memberships import (canonical_team_code, is_legacy_team,
-                                     is_original_member, log_audit, owner_denial,
+                                     is_member, is_original_member, log_audit, owner_denial,
                                      principal_owns_team, require_captain,
                                      require_member)
 from match_tracks.models import DeviceTeamMembership, Player, Team
@@ -194,7 +194,9 @@ def claim_team(code):
     if team.owner_device_id is not None and team.owner_device_id == actor:
         return jsonify({'claimed': False, 'is_owner': True}), 200
 
-    if team.owner_device_id is not None:
+    # An owner with no active membership left before the leave-time handover
+    # existed (PR #14 kept owner_device_id), so the team counts as unowned.
+    if team.owner_device_id is not None and is_member(team.owner_device_id, team.code):
         return jsonify({'reason': 'already_owned'}), 403
 
     # Unowned: only the captain may take it (a team whose owner departed with

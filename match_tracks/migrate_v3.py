@@ -26,6 +26,7 @@ from collections import Counter
 
 from mongoengine import NotUniqueError
 
+from match_tracks.memberships import hand_ownership_to_captain, is_member
 from match_tracks.models import DeviceTeamMembership, Player, Team
 
 
@@ -96,6 +97,21 @@ def backfill_member_ids_and_captains():
     return stamped, teams_fixed
 
 
+def hand_departed_owners_teams_to_captains():
+    """Give the captain each team whose owner has no active membership row.
+
+    Under PR #14 leaving kept ``owner_device_id``, so such an owner would hold
+    the team forever and nobody could claim it or raise its consent gate. A
+    team with no active member becomes unowned. Run after captains are elected.
+    """
+    handed = 0
+    for team in Team.objects(owner_device_id__ne=None).only('code', 'owner_device_id'):
+        if not is_member(team.owner_device_id, team.code):
+            hand_ownership_to_captain(team.code, team.owner_device_id)
+            handed += 1
+    return handed
+
+
 def move_legacy_teams_to_approval():
     """Put every legacy team behind captain approval and record its members.
 
@@ -154,6 +170,7 @@ def run_v3_migration(skip_first_run_backfill=False):
     memberships_created_per_team = (
         {} if skip_first_run_backfill else backfill_memberships_from_players())
     stamped, teams_fixed = backfill_member_ids_and_captains()
+    owners_handed_to_captain = hand_departed_owners_teams_to_captains()
     legacy_teams_moved = move_legacy_teams_to_approval()
     stale_default_teams_cleared = clear_stale_default_teams()
     return {
@@ -162,6 +179,7 @@ def run_v3_migration(skip_first_run_backfill=False):
         'memberships_created_per_team': memberships_created_per_team,
         'member_ids_stamped': stamped,
         'captains_elected': teams_fixed,
+        'owners_handed_to_captain': owners_handed_to_captain,
         'legacy_teams_moved_to_approval': legacy_teams_moved,
         'stale_default_teams_cleared': stale_default_teams_cleared,
         'legacy_teams_without_members': legacy_teams_without_members(),
