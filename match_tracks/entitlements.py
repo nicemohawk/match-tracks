@@ -984,7 +984,8 @@ def operator_reassign_payer(original_transaction_id):
 # --- App Store Server Notifications V2 --------------------------------------------
 
 # Notification types that change an entitlement. Every other type (TEST,
-# DID_CHANGE_RENEWAL_PREF, OFFER_REDEEMED, PRICE_INCREASE, ...) is only recorded.
+# SUMMARY, DID_CHANGE_RENEWAL_PREF, OFFER_REDEEMED, PRICE_INCREASE, ...) is
+# logged, recorded and acknowledged with 200 so Apple does not retry it.
 HANDLED_NOTIFICATION_TYPES = frozenset({
     'SUBSCRIBED', 'DID_RENEW', 'EXPIRED', 'GRACE_PERIOD_EXPIRED', 'DID_FAIL_TO_RENEW',
     'REFUND', 'REVOKE', 'REFUND_REVERSED', 'RENEWAL_EXTENDED', 'DID_CHANGE_RENEWAL_STATUS',
@@ -1105,7 +1106,10 @@ def receive_appstore_notification():
         subtype = payload.get('subtype')
         signed_at = _datetime_from_milliseconds(payload.get('signedDate'))
         data = payload.get('data') or {}
-        if data.get('bundleId') != expected_bundle_id():
+        # Summary notifications (RENEWAL_EXTENSION/SUMMARY) carry ``summary``,
+        # not ``data``; either way this app's bundleId is required.
+        bundle_id = (data or payload.get('summary') or {}).get('bundleId')
+        if bundle_id != expected_bundle_id():
             return jsonify({'reason': 'wrong_bundle'}), 400
 
         transaction = None
@@ -1168,6 +1172,10 @@ def receive_appstore_notification():
             entitlement.updated_at = now
             outcome = 'applied' if _save_if_newer(entitlement, signed_at) else 'stale'
 
+    if notification_type not in HANDLED_NOTIFICATION_TYPES:
+        current_app.logger.info(
+            'appstore notification %s: %s/%s is not handled; acknowledged unchanged',
+            notification_uuid, notification_type, subtype)
     _record_notification(notification_uuid, notification_type, subtype,
                          original_transaction_id, signed_at, environment)
     return jsonify({'status': outcome}), 200

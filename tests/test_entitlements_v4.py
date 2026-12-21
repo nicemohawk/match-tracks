@@ -708,6 +708,39 @@ def test_record_only_notifications_change_nothing(client, notification_type):
     assert AppStoreNotification.objects(notification_uuid=uuid).first().notification_type == notification_type
 
 
+def test_summary_notification_is_acknowledged_and_changes_nothing(client, caplog):
+    """T11-13: RENEWAL_EXTENSION/SUMMARY carries ``summary``, not ``data``."""
+    notify(client, 'SUBSCRIBED', signed=NOW - timedelta(minutes=10))
+    before = entitlement_for().to_mongo().to_dict()
+    uuid = new_uuid()
+    payload = {'notificationType': 'RENEWAL_EXTENSION', 'subtype': 'SUMMARY',
+               'notificationUUID': uuid, 'signedDate': _milliseconds(NOW),
+               'summary': {'bundleId': BUNDLE, 'environment': 'Sandbox',
+                           'requestIdentifier': new_uuid(), 'succeededCount': 1}}
+    with caplog.at_level('INFO'):
+        response = client.post('/appstore/notifications', json={'signedPayload': _jws(payload)})
+    assert response.status_code == 200
+    assert entitlement_for().to_mongo().to_dict() == before
+    assert AppStoreNotification.objects(notification_uuid=uuid).count() == 1
+    assert 'RENEWAL_EXTENSION/SUMMARY is not handled' in caplog.text
+
+    payload.update(notificationUUID=new_uuid(), summary={'bundleId': 'com.other.app'})
+    assert client.post('/appstore/notifications',
+                       json={'signedPayload': _jws(payload)}).status_code == 400
+
+
+def test_upgrade_preference_change_is_acknowledged_and_logged(client, caplog):
+    """T11-10 (decision: acknowledge, do not apply): the row is left unchanged."""
+    notify(client, 'SUBSCRIBED', product=TEAM_MONTHLY, signed=NOW - timedelta(minutes=10))
+    before = entitlement_for().to_mongo().to_dict()
+    with caplog.at_level('INFO'):
+        response = notify(client, 'DID_CHANGE_RENEWAL_PREF', subtype='UPGRADE',
+                          product=TEAM_YEARLY, expires=NOW + timedelta(days=365))
+    assert response.status_code == 200
+    assert entitlement_for().to_mongo().to_dict() == before
+    assert 'DID_CHANGE_RENEWAL_PREF/UPGRADE is not handled' in caplog.text
+
+
 def test_test_notification_without_data_is_rejected(client):
     # data.bundleId is required on every notification, TEST included.
     payload = {'notificationType': 'TEST', 'notificationUUID': new_uuid(),
