@@ -448,7 +448,7 @@ class ContentReport(db.Document):
     operator reviews reports via the admin routes.
     """
     meta = {'collection': 'content_reports',
-            'indexes': ['status', 'team_code']}
+            'indexes': ['status', 'team_code', ('reporter_device_id', 'created_at')]}
     report_id = db.StringField(primary_key=True)
     reporter_device_id = db.StringField(required=True)
     team_code = db.StringField(null=True)

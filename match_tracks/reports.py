@@ -3,7 +3,7 @@ content; an operator (admin key) lists and reviews the reports.
 """
 
 import uuid as uuid_module
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -19,6 +19,9 @@ TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 ALLOWED_TARGET_TYPES = {'match_event', 'match_comment', 'coach_annotation',
                         'team_name', 'team_member', 'other'}
 REVIEW_ACTIONS = {'hide', 'dismiss'}
+# Per reporting device, counted from stored reports so the cap holds across workers.
+MAX_REPORTS_PER_DEVICE_PER_DAY = 20
+REPORT_CAP_WINDOW = timedelta(days=1)
 
 
 def _report_json(report):
@@ -38,6 +41,23 @@ def _report_json(report):
     }
 
 
+def _report_cap_denial(reporter_device_id):
+    """429 once the device filed MAX_REPORTS_PER_DEVICE_PER_DAY in the last 24 h.
+
+    ``Retry-After`` is the time until the oldest report in the window ages out.
+    """
+    window_start = datetime.utcnow() - REPORT_CAP_WINDOW
+    recent_reports = ContentReport.objects(reporter_device_id=reporter_device_id,
+                                           created_at__gt=window_start)
+    if recent_reports.count() < MAX_REPORTS_PER_DEVICE_PER_DAY:
+        return None
+    oldest_in_window = recent_reports.order_by('created_at').first()
+    retry_after = int((oldest_in_window.created_at - window_start).total_seconds()) + 1
+    response = jsonify({'message': 'rate limit exceeded', 'reason': 'report_limit_reached'})
+    response.headers['Retry-After'] = str(retry_after)
+    return response, 429
+
+
 def _admin_denial():
     principal = current_principal()
     if not (principal and principal.get('admin')):
@@ -53,6 +73,9 @@ def submit_report(identifier):
     denial = actor_denial(identifier)
     if denial:
         return denial
+    cap_denial = _report_cap_denial(str(identifier).lower())
+    if cap_denial:
+        return cap_denial
 
     json_data = request.get_json(silent=True)
     if not isinstance(json_data, dict):

@@ -179,3 +179,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   embedded entries plus the device's matches/fields in the same
   `{uuid, track, recorded_at}` shape.
 - Export includes `join_requests` and `join_declines`.
+- **Content reports are capped per device.** `POST /devices/<id>/reports` accepts
+  20 reports per device in any rolling 24 hours; the 21st gets
+  `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a
+  `Retry-After` header (seconds until the oldest report in the window ages out).
