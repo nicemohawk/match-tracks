@@ -249,6 +249,17 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   is not a canonical UUID (any case) is not stored either and is listed as
   `{uuid, reason: "invalid_uuid"}`; a field sent without a `uuid` still gets a
   server-minted one.
+- **`GET /fields/nearby` hides single-contributor fields from other devices.**
+  A field's `outline` is the raw `[[lat, lon], ...]` perimeter one device walked
+  (or traced), at GPS precision, and `rectangle`/`created_at` say where and when
+  it was first trained, so a field only one device has observed could expose a
+  private place (a back garden) and the person who trains there. A field is now
+  listed to a device only when it was seeded from satellite imagery, when at
+  least two distinct devices have observed it (trained outline or match track),
+  or when the caller is one of its contributors. Previously every device saw
+  every field. The response shape is unchanged; such fields are simply absent
+  until a second device plays or trains there. A contributor who erases their
+  data (`DELETE /devices/<id>`) stops counting, so a field can drop back out.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.
 - Leaving a team (`DELETE /devices/<id>/teams/<code>`) never clears a captain's

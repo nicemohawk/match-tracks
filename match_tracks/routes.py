@@ -844,6 +844,18 @@ def get_team_stats(code):
     })
 
 
+def _field_shareable_with(field, device_id):
+    """True when `field` may be listed to `device_id` by /fields/nearby.
+
+    A field's outline is the raw perimeter one device walked, so a field only
+    one device has observed could be a private place (a back garden). Such a
+    field is shown to its own contributor only; everyone else sees it once a
+    second device has observed it, or when it was seeded from public imagery.
+    """
+    contributors = set(field.contributing_device_ids or [])
+    return bool(field.seeded or len(contributors) > 1 or device_id in contributors)
+
+
 # NEARBY community fields
 @app.route('/fields/nearby', methods=['GET'])
 @device_auth_required
@@ -876,9 +888,12 @@ def get_nearby_fields():
         rect_center_lon__lte=longitude + longitude_delta,
     )
 
+    caller_device_id = effective_device_id()
     nearby = []
     for field in candidates:
         if field.rect_center_lat is None or field.rect_center_lon is None:
+            continue
+        if not _field_shareable_with(field, caller_device_id):
             continue
         if sport_filter_given and not sports_match(field.sport_id, sport_filter):
             continue
