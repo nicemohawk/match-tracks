@@ -49,13 +49,21 @@ Which commands you use depends on the plugin check below:
   (umask 077; ssh dokku@service.nicemohawk.com config:get match-tracks MONGO_URL > ~/.match-tracks-mongo-url)
   (umask 077; { printf 'uri: "'; tr -d '\n' < ~/.match-tracks-mongo-url; printf '"\n'; } > ~/.match-tracks-mongo-tools.yaml)
   ```
-  - prod shell:
-    `mongosh --nodb --shell --eval 'db = connect(require("fs").readFileSync(require("os").homedir() + "/.match-tracks-mongo-url", "utf8").trim())'`;
+  - prod shell (uses the URL's database, else `matchdb`, as the app does):
+    ```
+    mongosh --nodb --shell --eval 'const url = require("fs").readFileSync(require("os").homedir() + "/.match-tracks-mongo-url", "utf8").trim(); db = connect(url); if (!/^mongodb(\+srv)?:\/\/[^\/?]+\/[^\/?]+/.test(url)) db = db.getSiblingDB("matchdb"); print("database: " + db.getName())'
+    ```
   - backup: `mongodump --config="$HOME/.match-tracks-mongo-tools.yaml" --gzip --archive=FILE`
     (`--config` reads the `uri` from the file).
   - Remove both files once the backup is no longer needed (after section 4's
     checks pass, or after a rollback); for a later rollback, write them again
     the same way.
+
+**Check every prod shell's database.** The app uses the database named in
+`MONGO_URL`'s path, or `matchdb` (`MONGODB_DB` in `config.py`) when the URL has
+none; a bare `connect()` would land on `test`, where every count is empty.
+`db.getName()` must print that name (with the plugin, the URL always names it)
+and `db.getCollectionNames()` must include `teams`, `players` and `matches`.
 
 **COUNTS** (used below) prints every collection's document count; run it in a
 shell connected to the database you want to count:
@@ -91,6 +99,7 @@ The window, in order:
    Docker, mongosh and the Database Tools:
    ```
    test -s FILE && gzip -t FILE && ls -l FILE
+   grep -cE '^(teams|players|matches) [1-9]' prod-counts-<YYYYMMDD-HHMM>.txt   # must print 3
    docker run --rm -d --name mt-restore-check -p 127.0.0.1:27018:27017 mongo:<db.version() major.minor>
    mongorestore --uri="mongodb://127.0.0.1:27018" --gzip --archive=FILE
    mongosh "mongodb://127.0.0.1:27018/<DB>" --quiet --eval '<COUNTS>' > restored-counts.txt
@@ -98,9 +107,14 @@ The window, in order:
    docker rm -f mt-restore-check
    ```
    (The scratch database is local and holds no secret, so its URL may be an
-   argument.) Stop here, with web still at 0 and nothing migrated, if FILE is
-   empty, `gzip -t` fails, `mongorestore` reports an error or `diff` prints
-   anything. Check for Ben: that `mongo:export` writes a gzipped
+   argument.) It passes only if the `grep` prints 3 (prod has teams, players
+   and matches, so the counts came from the app's database and are not two
+   empty files) and `diff` prints nothing. Stop here, with web still at 0 and
+   nothing migrated, if FILE is empty, `gzip -t` fails, the `grep` prints
+   less than 3, `mongorestore` reports an error or `diff` prints anything.
+   If prod really has no teams or no players (no team-tagging build ever used
+   it), confirm that against `db.getName()` before going on. Check for Ben:
+   that `mongo:export` writes a gzipped
    `mongodump --archive` (the restore above fails clearly if not).
 5. **Build the new image without serving:** from a checkout of `master`,
    `git push dokku master:main` (section 4). With web at 0 it builds and
@@ -112,27 +126,23 @@ The window, in order:
 **Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
 the migrated rows (strict models, above). Roll back in this order:
 1. `dokku ps:scale match-tracks web=0`.
-2. **Drop the collections the new build creates.** A restore replaces only the
-   collections in the backup (`mongorestore --drop` drops just those), so
-   these would otherwise survive into PR #14's database and into any later
-   redeploy. They are every collection `match_tracks/models.py` declares that
-   PR #14's (`git show 30c7e11:match_tracks/models.py`) does not; re-derive the
-   list if the models change before the deploy. In a prod shell, before the
-   restore, so any the backup does hold come back from it:
+2. **Empty the database.** A restore replaces only the collections in the
+   backup (`mongorestore --drop` drops just those), so anything the new build
+   created would otherwise survive into PR #14's database: its own collections
+   (`device_secrets`, `join_requests`, …) and the rows and indexes of any PR #14
+   collection that didn't exist at backup time (e.g. `entitlements` rows
+   PR #14's strict model rejects). In a prod shell (check `db.getName()` first,
+   as above), on both routes:
    ```
-   ["appstore_notifications", "audit_log", "content_reports", "device_blocks",
-    "device_challenges", "device_secrets", "idempotency_records", "join_declines",
-    "join_requests", "team_lineups", "team_next"].forEach(c => db[c].drop())
+   db.getCollectionNames().filter(c => !c.startsWith("system.")).forEach(c => db[c].drop())
    ```
-3. **Restore the backup:**
+3. **Restore the backup** into the empty database:
    - no plugin:
-     `mongorestore --config="$HOME/.match-tracks-mongo-tools.yaml" --gzip --archive=FILE --drop`;
-   - plugin: whether `mongo:import` merges into or replaces existing
-     collections is not checked (check for Ben: `dokku mongo:help import` or
-     the plugin README), so make it not matter: empty the database in a prod
-     shell first,
-     `db.getCollectionNames().filter(c => !c.startsWith("system.")).forEach(c => db[c].drop())`,
-     then `dokku mongo:import <service> < FILE`.
+     `mongorestore --config="$HOME/.match-tracks-mongo-tools.yaml" --gzip --archive=FILE`;
+   - plugin: `dokku mongo:import <service> < FILE`. Whether `mongo:import`
+     merges into or replaces existing collections is not checked (check for
+     Ben: `dokku mongo:help import` or the plugin README); into an empty
+     database it doesn't matter.
 4. Run COUNTS in a prod shell; it must match `prod-counts-<YYYYMMDD-HHMM>.txt`
    exactly.
 5. Deploy `30c7e11` and scale web back to 1. dokku's `main` is then ahead of
@@ -195,24 +205,37 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    ```
 5. **V3 teams migration.** **Preview first:**
    `dokku run match-tracks python -m match_tracks.migrate_v3 --dry-run`. It
-   writes nothing and prints, per team, the memberships it would create, the
+   writes nothing (no documents and no indexes) and prints, per team, the
+   default-team rule it applied and why, the memberships it would create, the
    captain it would elect, owner hand-overs, the move to approval and the
    default teams it would clear (step (d) below, which only the backup
    undoes), then the totals. Check they look like real rosters, then run
    `dokku run match-tracks python -m match_tracks.migrate_v3`; its totals must
    equal the dry run's. Pass the same flags to both runs.
-   Teams are printed as `"<name>" [<hash>]` and devices as `device <hash>`
-   (first 8 hex digits of the SHA-256 of the team code or device id), never by
-   code: `Team.code` is the primary key (the Mongo `_id`) and a legacy team's
-   join code. To find a team from its hash, in a prod shell (this prints the
-   code; do it only when you need it):
-   `db.teams.find({}, {name: 1}).forEach(t => { if (require("crypto").createHash("sha256").update(t._id).digest("hex").startsWith("<hash>")) printjson(t) })`.
-   **Default:** it turns default-team players (`Player.team_code`) who
-   uploaded a match tagged to that team into members, joined at that first
-   match. That only restores access PR #14 already grants through its
-   `Player.team_code` fallback, so it widens nothing; a default team with no
-   tagged match (often a device that "left" under PR #14, whose leave kept
-   the link) is cleared instead. For
+   Teams are printed as `'<name>' [<hash>]` (the name as a Python string
+   literal, so control characters in it show as escapes) and devices as
+   `device <hash>`, never by code: `Team.code` is the primary key (the Mongo
+   `_id`) and a legacy team's join code. `<hash>` is the first 8 hex digits
+   of an HMAC-SHA-256 of the code or device id keyed with the app's
+   `MONGO_URL` (it carries the database password, so the hash of a short
+   legacy code can't be reversed without it; a URL with no password gives
+   unkeyed hashes and a warning, and then the output must stay on your
+   terminal). To find a team from its hash (this prints the code; do it only
+   when you need it):
+   `dokku run match-tracks python -c 'import sys, match_tracks; from match_tracks.migrate_v3 import short_hash; from match_tracks.models import Team; [print(t.code, repr(t.name)) for t in Team.objects if short_hash(t.code) == sys.argv[1]]' <hash>`.
+   **Default-team rule.** Under PR #14 joining adds a `device_teams` row,
+   leaving deletes it and keeps `Player.team_code`, and an upload with the
+   shared admin key (every prod client) sets `Player.team_code` without adding
+   a row. So on a team with any row (joined through the API) a default team
+   without a row is a device that left: it is cleared, not re-admitted, and a
+   departed owner loses the team to the captain. On a team with no rows at
+   all (only ever tagged by uploads) its default-team players become members,
+   joined at their first tagged match. That only restores access PR #14
+   already grants through its `Player.team_code` fallback, so it widens
+   nothing. The rule can't tell a leaver from a member on a team with no
+   rows (every device that joined it then left), nor a member who only tagged
+   uploads on a team someone else joined: the dry run shows both cases per
+   team. For
    a stricter cut, add `--skip-first-run-backfill`: those players get no
    membership, their default team is cleared, and they must join again through
    captain approval. A team whose members were all default-team players then
