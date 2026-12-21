@@ -250,8 +250,8 @@ def bootstrap_device_denial(identifier):
 def principal_may_read_team(principal, team_code):
     """Return True if `principal` is allowed to read `team_code`'s stats.
 
-    A device may read teams it belongs to: a device_teams membership row (V2)
-    or its Player profile's default team (V1 behavior). Unknown devices and
+    A device may read teams it belongs to: an active device_teams membership
+    row (``migrate_v3`` gives V1 default-team members one). Unknown devices and
     admin keys (which do not reach app routes) are denied.
     """
     if not principal:

@@ -113,7 +113,10 @@ restore; App Store purchases come back when the app re-posts receipts.
    exists, and moves every legacy team (no `join_policy`: its code predates
    server-minted codes and may be guessable) to `approval`, recording its
    members then as the only devices that may claim it or captain it when it is
-   memberless. It needs nothing from steps 1–4 and they need nothing from it
+   memberless. On teams it has not migrated yet it turns default-team players
+   into members; afterwards it clears every `Player.team_code` left without a
+   membership row (devices that left), since membership is now the row alone.
+   It needs nothing from steps 1–4 and they need nothing from it
    (it touches only `teams`, `players` and `device_teams`; step 2 reads only
    team codes, and it creates or deletes no team). With web at 0 the
    order doesn't matter, so it goes last, which keeps the existing step

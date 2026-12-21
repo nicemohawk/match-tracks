@@ -4,12 +4,14 @@ Additive and safe to re-run. The lazy backfill in ``memberships.ensure_team_
 roles`` keeps live reads correct regardless, so this exists to (a) create
 ``device_teams`` rows for legacy default-team players so they appear in the §2
 members list, (b) stamp ``member_id``/``role``/``current_code`` across the
-whole dataset in one pass, and (c) move legacy teams to captain approval.
-Run it with the old (pre-V3) build stopped: its models reject these fields.
+whole dataset in one pass, (c) move legacy teams to captain approval, and
+(d) clear default teams (``Player.team_code``) left with no membership row, so
+membership is the ``device_teams`` row alone. Run it with the old (pre-V3)
+build stopped: its models reject these fields.
 
-Run with::
+Run with (see docs/DEPLOY_RUNBOOK.md)::
 
-    ENV=prod PYTHONPATH=. python -m match_tracks.migrate_v3
+    dokku run match-tracks python -m match_tracks.migrate_v3
 """
 
 import uuid as uuid_module
@@ -30,10 +32,16 @@ def backfill_current_code():
 
 
 def backfill_memberships_from_players():
-    """Create a device_teams row for each legacy default-team player (V2 §6)."""
+    """Create a device_teams row for each legacy default-team player (V2 §6).
+
+    Only for teams not yet migrated (``join_policy`` unset): once a team is
+    migrated every member has a row, so a default team with no row there means
+    the device left, and a re-run must not re-admit it.
+    """
+    unmigrated_team_codes = {team.code for team in Team.objects(join_policy=None).only('code')}
     created = 0
     for player in Player.objects(team_code__ne=None):
-        if not player.team_code:
+        if player.team_code not in unmigrated_team_codes:
             continue
         existing = DeviceTeamMembership.objects(
             device_id=player.device_id, team_code=player.team_code).first()
@@ -98,18 +106,35 @@ def move_legacy_teams_to_approval():
     return moved
 
 
+def clear_stale_default_teams():
+    """Clear ``Player.team_code`` where the device has no membership row for it.
+
+    Runs after the backfill, so every remaining default team without a row
+    belongs to a device that left (or names a team that doesn't exist).
+    """
+    cleared = 0
+    for player in Player.objects(team_code__ne=None):
+        if DeviceTeamMembership.objects(device_id=player.device_id,
+                                        team_code=player.team_code).first() is None:
+            cleared += Player.objects(id=player.id, team_code=player.team_code).update_one(
+                set__team_code=None)
+    return cleared
+
+
 def run_v3_migration():
     """Run every backfill step; returns a summary dict. Idempotent."""
     codes = backfill_current_code()
     memberships_created = backfill_memberships_from_players()
     stamped, teams_fixed = backfill_member_ids_and_captains()
     legacy_teams_moved = move_legacy_teams_to_approval()
+    stale_default_teams_cleared = clear_stale_default_teams()
     return {
         'current_code_backfilled': codes,
         'memberships_created_from_players': memberships_created,
         'member_ids_stamped': stamped,
         'captains_elected': teams_fixed,
         'legacy_teams_moved_to_approval': legacy_teams_moved,
+        'stale_default_teams_cleared': stale_default_teams_cleared,
     }
 
 

@@ -210,10 +210,11 @@ def test_is_member_true_via_membership_row(app):
         assert is_member('memtest-ismember-row', 'memtest-ismember-team') is True
 
 
-def test_is_member_true_via_legacy_player_team_code_only(app):
+def test_is_member_false_via_legacy_player_team_code_only(app):
+    # migrate_v3 gives real default-team members a row; the code alone is not access.
     with app.app_context():
         Player(device_id='memtest-ismember-legacy', team_code='memtest-ismember-legacy-team').save()
-        assert is_member('memtest-ismember-legacy', 'memtest-ismember-legacy-team') is True
+        assert is_member('memtest-ismember-legacy', 'memtest-ismember-legacy-team') is False
 
 
 def test_is_member_false_when_no_membership_or_legacy_team(app):

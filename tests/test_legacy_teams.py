@@ -175,6 +175,51 @@ def test_captain_may_claim_a_post_teams_team_whose_owner_erased_their_device(cli
     assert client.patch(f'/teams/{code}', json={'name': 'Renamed'}, headers=mate).status_code == 200
 
 
+def _stale_leaver_after_migration(code):
+    """A device that left a migrated team the pre-#54 way: row gone, Player.team_code kept."""
+    stayer_id, leaver_id = new_uuid(), new_uuid()
+    _legacy_team(code, stayer_id)
+    Player(device_id=leaver_id, team_code=code).save()
+    run_v3_migration()
+    DeviceTeamMembership.objects(device_id=leaver_id, team_code=code).delete()
+    return leaver_id
+
+
+def test_rerunning_migration_does_not_readmit_a_device_that_left(client):
+    # Review S23-1: the player backfill is for teams not yet migrated only.
+    leaver_id = _stale_leaver_after_migration('SWANS')
+    assert run_v3_migration()['memberships_created_from_players'] == 0
+    assert DeviceTeamMembership.objects(device_id=leaver_id, team_code='SWANS').first() is None
+
+
+def test_migration_clears_a_default_team_with_no_membership_row(client):
+    leaver_id = _stale_leaver_after_migration('CRANES')
+    summary = run_v3_migration()
+    assert summary['stale_default_teams_cleared'] == 1
+    assert Player.objects(device_id=leaver_id).first().team_code is None
+
+
+def test_migration_keeps_a_default_team_backed_by_a_membership_row(client):
+    member_id = new_uuid()
+    Team(code='HERONS', name='Legacy FC').save()
+    Player(device_id=member_id, team_code='HERONS').save()  # V1 member, no row yet
+    summary = run_v3_migration()
+    assert summary['memberships_created_from_players'] == 1
+    assert summary['stale_default_teams_cleared'] == 0
+    assert Player.objects(device_id=member_id).first().team_code == 'HERONS'
+    assert DeviceTeamMembership.objects(device_id=member_id, team_code='HERONS').first() is not None
+
+
+def test_default_team_alone_no_longer_grants_membership(client):
+    # Review S23-1: after migrate_v3 every real member has a row, so a stale
+    # Player.team_code is not access.
+    leaver_id = _stale_leaver_after_migration('ROBINS')
+    Player.objects(device_id=leaver_id).update_one(set__team_code='ROBINS')
+    response = client.get('/teams/ROBINS', headers={'X-Device-ID': leaver_id})
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'not_a_member'}
+
+
 def test_memberless_team_from_post_teams_still_makes_first_joiner_captain(client):
     code = create_team(client)  # created via POST /teams, then left memberless and unowned
     joiner_id, joiner = _headers()

@@ -232,6 +232,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   stored untagged and listed in `untagged_sessions`. Previously such a device
   kept reading and writing the team after leaving. To regain access it must join
   again.
+- **Team access is the membership alone.** A legacy default team (the team a
+  device's old uploads named) no longer grants access by itself. The deploy
+  migration gives every current default-team member a membership and clears
+  the default team of devices that had already left, which now get
+  `403 not_a_member` on that team and must join again.
 - **Owner powers end when the owner leaves or is removed.** `PATCH /teams/<code>`
   (rename, archive, consent) and `DELETE /teams/<code>` answer
   `403 {"reason": "not_team_owner"}` to a team's creator once it is no longer a

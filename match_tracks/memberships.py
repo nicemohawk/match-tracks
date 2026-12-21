@@ -189,23 +189,16 @@ def active_decline(device_id, team_code):
 # --- membership + role helpers ---------------------------------------------
 
 def is_member(device_id, team_code):
-    """True when the device belongs to the team (active row or legacy default).
+    """True when the device has an active membership row for the team.
 
     A soft-removed membership (``removed_at`` set) does NOT count as a member.
+    A legacy default team (``Player.team_code``) alone no longer does either:
+    ``migrate_v3`` gives every such member a row and clears the rest.
     """
     if not device_id or not team_code:
         return False
-    device_id = device_id.lower()
-    if DeviceTeamMembership.objects(device_id=device_id, team_code=team_code,
-                                    removed_at=None).first():
-        return True
-    # The legacy V1 default team counts only when the device has no membership
-    # row for this team at all; a soft-removed row always wins, so a removed
-    # member can't get back in through an old Player.team_code.
-    if DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).first():
-        return False
-    player = Player.objects(device_id=device_id).first()
-    return bool(player and player.team_code == team_code)
+    return DeviceTeamMembership.objects(device_id=device_id.lower(), team_code=team_code,
+                                        removed_at=None).first() is not None
 
 
 def active_membership(device_id, team_code):
