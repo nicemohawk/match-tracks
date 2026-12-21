@@ -7,6 +7,7 @@ guard. Identifiers are prefixed ``tadmin-`` to avoid colliding with fixtures
 from other test files sharing the process.
 """
 
+from match_tracks.migrate_v3 import run_v3_migration
 from match_tracks.models import DeviceTeamMembership, Player, Team
 from tests.helpers import (create_team)
 
@@ -112,15 +113,14 @@ def test_unarchive_reopens_joins(client, device_key, membership):
     assert rejoined.status_code in (200, 201)
 
 
-# 5. A member claims an unowned auto-created team; a second device claiming → 403.
-def test_claim_unowned_then_second_claim_forbidden(client, device_key):
-    code = create_team(client)
-
+# 5. An original member claims an unowned legacy team; a second device claiming → 403.
+def test_claim_unowned_then_second_claim_forbidden(client, device_key, membership):
+    code = 'tadmin-legacy-claim'
+    # A legacy (pre-V3) team, unowned, with two members when migrate_v3 ran.
+    membership('2ba408db-9dac-58cb-a99a-7c9282979477', code)
+    membership('270fc25b-18af-5ba4-ba6e-aaa8b73cbab6', code)
+    run_v3_migration()
     first_headers = device_key('tadmin-c1-key', '2ba408db-9dac-58cb-a99a-7c9282979477')
-    # An admin-created team is unowned; the first joiner joins it as captain.
-    joined = client.post('/devices/2ba408db-9dac-58cb-a99a-7c9282979477/teams', json={'team_code': code},
-                         headers=first_headers)
-    assert joined.status_code == 201
     assert Team.objects(code=code).first().owner_device_id is None
 
     claim = client.post(f'/teams/{code}/claim', headers=first_headers)
@@ -135,7 +135,6 @@ def test_claim_unowned_then_second_claim_forbidden(client, device_key):
 
     # A second member cannot steal ownership.
     second_headers = device_key('tadmin-c2-key', '270fc25b-18af-5ba4-ba6e-aaa8b73cbab6')
-    client.post('/devices/270fc25b-18af-5ba4-ba6e-aaa8b73cbab6/teams', json={'team_code': code}, headers=second_headers)
     stolen = client.post(f'/teams/{code}/claim', headers=second_headers)
     assert stolen.status_code == 403
     assert stolen.get_json() == {'reason': 'already_owned'}

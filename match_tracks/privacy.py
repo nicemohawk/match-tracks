@@ -207,6 +207,8 @@ def delete_device_data(device_id):
     # Teams it owned become unowned (admin/operator-only until re-claimed);
     # captaincy of those teams passes on via reassign_captain below.
     Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
+    Team.objects(legacy_member_device_ids=normalized_device_id).update(
+        pull__legacy_member_device_ids=normalized_device_id)
 
     # V3 §7: clear this device's team footprint — membership, lineup slots,
     # next-match entries, lineup authorship, pending requests and the device

@@ -14,9 +14,10 @@ from flask import Blueprint, current_app, jsonify, request
 from match_tracks import payload_limits
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id)
-from match_tracks.memberships import (canonical_team_code, log_audit,
-                                     owner_denial, principal_owns_team,
-                                     require_captain, require_member)
+from match_tracks.memberships import (canonical_team_code, is_legacy_team,
+                                     is_original_member, log_audit, owner_denial,
+                                     principal_owns_team, require_captain,
+                                     require_member)
 from match_tracks.models import DeviceTeamMembership, Player, Team
 from match_tracks.rate_limit import rate_limited
 
@@ -172,7 +173,7 @@ def delete_team(code):
     return jsonify({'code': code, 'archived': True}), 200
 
 
-# CLAIM ownership of an (unowned) team (captain)
+# CLAIM ownership of an (unowned) team (captain; on a legacy team, an original member)
 @team_admin_blueprint.route('/teams/<code>/claim', methods=['POST'])
 @device_auth_required
 @rate_limited('write')
@@ -198,6 +199,10 @@ def claim_team(code):
     captain_denial = require_captain(team.code)
     if captain_denial:
         return captain_denial
+    # A legacy team's code may be guessable: its captain must also have been a
+    # member when migrate_v3 ran.
+    if is_legacy_team(team) and not is_original_member(actor, team):
+        return jsonify({'reason': 'not_original_member'}), 403
     team.owner_device_id = actor
     team.save()
     return jsonify({'claimed': True, 'is_owner': True}), 200

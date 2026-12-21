@@ -13,7 +13,7 @@ StoreKit receipts travel in request headers/bodies, and Apple only delivers App
 Store Server Notifications to `https://`. Do not deploy (or point a build at the
 backend) until the host terminates TLS; every verify step below uses `https://`.
 
-## Pre-deploy data steps (old code keeps working through all of them)
+## Pre-deploy data steps (old code keeps working through steps 1–4; step 5 needs it stopped)
 Run these against prod Mongo **before** `git push`; the new code creates unique
 indexes on first use and would fail on existing duplicates.
 
@@ -45,6 +45,22 @@ indexes on first use and would fail on existing duplicates.
    ```
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
+5. **V3 teams migration, with the app stopped:**
+   `ssh dokku@service.nicemohawk.com ps:stop match-tracks`, then
+   `ENV=prod PYTHONPATH=. python -m match_tracks.migrate_v3`, then deploy (the
+   push starts the new build). The old build's models don't declare the fields
+   it writes (`current_code`, `member_id`, `role`, `join_policy`,
+   `legacy_member_device_ids`) and refuse to load such rows, so it must not
+   serve traffic after this step. It gives default-team players membership
+   rows, elects a captain where none exists, and moves every legacy team (no
+   `join_policy`: its code predates server-minted codes and may be guessable)
+   to `approval`, recording its members then as the only devices that may
+   claim it or captain it when it is memberless. It needs nothing from steps
+   1–4 and they need nothing from it (it touches only `teams`, `players` and
+   `device_teams`; step 2 reads only team codes), so it goes last, closest to
+   the push. Re-runnable; re-run it once after deploy if the app served
+   traffic in between. Until it runs, the new build already refuses claims on
+   unowned teams and captaincy of memberless legacy teams to strangers.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
@@ -234,7 +250,8 @@ the image at those paths.
   LEGACY_TEAM_COMPLIMENTARY_EXPIRES=2028-06-30` extends or shortens it,
   `=none` removes it, nothing to re-run. Re-running the script is safe but also
   covers teams created since the first run.
-- New teams require captain approval by default; existing teams stay open.
+- New teams require captain approval by default; pre-deploy step 5 moves
+  legacy teams to approval too.
 
 ## 2. Dependencies
 `Pipfile.lock` is committed and current; CI installs from it (`pipenv sync --dev`)

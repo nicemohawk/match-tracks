@@ -150,11 +150,16 @@ must not be in `API_TOKENS`, where it would be an operator (admin) key.
 Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - New teams default to `join_policy: "approval"`. `POST /teams` accepts
   `"join_policy": "open"`, and captains switch with
-  `PUT /teams/<code>/join-policy`. Existing teams stay open.
+  `PUT /teams/<code>/join-policy`. Legacy teams (from before server-generated
+  codes) are moved to `approval` by the deploy migration.
 - `POST /teams` makes the creating device the team's captain member
   immediately; its own later join is a no-op `200 {joined: false}`.
-- Joining an approval team returns `202 {pending: true, team_code, join_code}` (the first
-  member of a memberless legacy team still gets `201` and becomes captain).
+- Joining an approval team returns `202 {pending: true, team_code, join_code}`. The first
+  member of a memberless team still gets `201` and becomes captain, except on a
+  legacy team: there only a device that was a member when it was migrated (an
+  "original member") does; anyone else gets `202 pending`.
+- `POST /teams/<code>/claim` (ownership of an unowned legacy team) is open only to
+  its original members; any other member gets `403 not_original_member`.
   A pending device stays pending after the team switches to `open`; an active
   decline cooldown (`429`) applies on open teams too.
 - `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get

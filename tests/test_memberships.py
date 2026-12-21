@@ -93,8 +93,8 @@ def test_list_teams_returns_team_name_and_joined_at_sorted(client, device_key):
     device_uuid = '43cf9b66-bae9-5b18-bc41-f652a80048e3'
     headers = device_key('memtest-list-key', device_uuid)
 
-    Team(code='memtest-list-team-a', name='Team Alpha').save()
-    Team(code='memtest-list-team-b', name='Team Beta').save()
+    Team(code='memtest-list-team-a', name='Team Alpha', join_policy='open').save()
+    Team(code='memtest-list-team-b', name='Team Beta', join_policy='open').save()
 
     assert client.post(f'/devices/{device_uuid}/teams',
                         json={'team_code': 'memtest-list-team-a'}, headers=headers).status_code == 201

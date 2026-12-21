@@ -3,8 +3,9 @@
 Additive and safe to re-run. The lazy backfill in ``memberships.ensure_team_
 roles`` keeps live reads correct regardless, so this exists to (a) create
 ``device_teams`` rows for legacy default-team players so they appear in the §2
-members list, and (b) stamp ``member_id``/``role``/``current_code`` across the
-whole dataset in one pass.
+members list, (b) stamp ``member_id``/``role``/``current_code`` across the
+whole dataset in one pass, and (c) move legacy teams to captain approval.
+Run it with the old (pre-V3) build stopped: its models reject these fields.
 
 Run with::
 
@@ -78,16 +79,37 @@ def backfill_member_ids_and_captains():
     return stamped, teams_fixed
 
 
+def move_legacy_teams_to_approval():
+    """Put every legacy team behind captain approval and record its members.
+
+    A legacy team is one with no ``join_policy`` (it predates captain-approved
+    joins and server-minted codes, so its code may be guessable). Its active
+    members now, including default-team players backfilled above, become
+    ``legacy_member_device_ids``: only they may claim it or captain it when it
+    is memberless. Teams already moved are skipped.
+    """
+    moved = 0
+    for team in Team.objects(join_policy=None):
+        member_device_ids = sorted(DeviceTeamMembership.objects(
+            team_code=team.code, removed_at=None).distinct('device_id'))
+        moved += Team.objects(code=team.code, join_policy=None).update_one(
+            set__join_policy='approval',
+            set__legacy_member_device_ids=member_device_ids)
+    return moved
+
+
 def run_v3_migration():
     """Run every backfill step; returns a summary dict. Idempotent."""
     codes = backfill_current_code()
     memberships_created = backfill_memberships_from_players()
     stamped, teams_fixed = backfill_member_ids_and_captains()
+    legacy_teams_moved = move_legacy_teams_to_approval()
     return {
         'current_code_backfilled': codes,
         'memberships_created_from_players': memberships_created,
         'member_ids_stamped': stamped,
         'captains_elected': teams_fixed,
+        'legacy_teams_moved_to_approval': legacy_teams_moved,
     }
 
 

@@ -8,8 +8,11 @@ request queue (`JoinRequest`) rather than adding a second one.
 - `Team.join_policy` ∈ `approval | open`.
 - **New teams default to `approval`.** `POST /teams` may pass
   `"join_policy": "open"`.
-- **Existing teams stay `open`** (no field / null reads as `open`; no migration
-  rewrites them).
+- **Legacy teams move to `approval`.** A team with no `join_policy` predates
+  server-minted codes, so its code may be guessable. `match_tracks/migrate_v3.py`
+  sets it to `approval` and records its active members then in
+  `Team.legacy_member_device_ids` (the "original members"). Until it runs, no
+  field / null reads as `open`. (Product owner, 2026-12-21, audit finding D.)
 - `requires_consent = true` always behaves as `approval`, whatever `join_policy` says.
 - The captain switches policy with `PUT /teams/<code>/join-policy`
   `{"join_policy": "approval" | "open"}`. Switching to `open` does **not**
@@ -23,9 +26,10 @@ request queue (`JoinRequest`) rather than adding a second one.
   don't add a second row). A stranger who gets the code can't join first and
   take captaincy. The creator's later `POST /devices/<id>/teams` for its own
   team is a no-op `200 {"joined": false}`.
-- The first device to join a team with no active members (legacy or abandoned
-  teams) still becomes captain immediately, since someone must be able to
-  approve the rest.
+- The first device to join a team with no active members (an abandoned team)
+  still becomes captain immediately, since someone must be able to approve the
+  rest. On a legacy team only an original member does; anyone else gets
+  `202 pending` and waits for a captain.
 - **A decline cooldown applies whatever the policy**: a declined device gets
   `429 join_declined_recently` for 7 days even if the team is, or later
   becomes, `open`.
