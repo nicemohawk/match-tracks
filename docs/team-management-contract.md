@@ -54,7 +54,9 @@ raw `owner_device_id` (privacy) — only `is_owner`.
 ### `PATCH /teams/<code>` (team_admin.py) — auth + ownership
 Body `{name?, requires_consent?, archived?}`. 404 if absent; `owner_denial` else 403.
 Apply provided fields; `archived` True→stamp `archived_at`, False→clear it. Return
-**200** `{'team': <same shape as GET>}`.
+**200** `{'team': <same shape as GET>}`. (Since superseded: owner powers need current
+membership, and `requires_consent` only goes false→true, by the captain; see
+docs/BACKEND_DEVICE_REGISTRATION.md.)
 
 ### `DELETE /teams/<code>` (team_admin.py) — auth + ownership → ARCHIVE
 404 if absent; `owner_denial` else 403. Sets `archived=True`, `archived_at=now`

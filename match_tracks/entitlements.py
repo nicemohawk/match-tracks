@@ -31,8 +31,8 @@ from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id, hash_device_secret,
                                is_valid_device_id)
 from match_tracks.memberships import (actor_denial, advertised_code,
-                                      canonical_team_code, log_audit,
-                                      principal_owns_team, role_of)
+                                      canonical_team_code, device_owns_team,
+                                      log_audit, principal_owns_team, role_of)
 from match_tracks.models import (AppStoreNotification, DeviceSecret,
                                  DeviceTeamMembership, Entitlement, Team)
 from match_tracks import payload_limits
@@ -633,14 +633,14 @@ def _manageable_teams(device_id):
     """Non-archived teams the device captains or owns."""
     codes = {membership.team_code for membership in DeviceTeamMembership.objects(
         device_id=device_id, role='captain', removed_at=None)}
-    codes |= {team.code for team in Team.objects(owner_device_id=device_id)}
+    codes |= {team.code for team in Team.objects(owner_device_id=device_id)
+              if device_owns_team(device_id, team)}
     teams = (Team.objects(code=code).first() for code in sorted(codes))
     return [team for team in teams if team is not None and not team.archived]
 
 
 def _device_manages(device_id, team):
-    return (role_of(device_id, team.code) == 'captain'
-            or (team.owner_device_id is not None and team.owner_device_id == device_id))
+    return role_of(device_id, team.code) == 'captain' or device_owns_team(device_id, team)
 
 
 def _caller_manages(team):

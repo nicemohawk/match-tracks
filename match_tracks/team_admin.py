@@ -3,7 +3,7 @@
 Read/rename/archive a team and claim ownership of an auto-created stub. See
 docs/team-management-contract.md for the frozen contract. Ownership is
 creator-owned: the first device to create/claim a team owns it, and only the
-owner may rename, archive, or toggle its consent gate.
+owner, while still a member, may rename or archive it or raise its consent gate.
 Deletion is a reversible soft-archive that preserves all matches and stats.
 """
 
@@ -16,7 +16,7 @@ from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id)
 from match_tracks.memberships import (canonical_team_code, log_audit,
                                      owner_denial, principal_owns_team,
-                                     require_member)
+                                     require_captain, require_member)
 from match_tracks.models import DeviceTeamMembership, Player, Team
 from match_tracks.rate_limit import rate_limited
 
@@ -72,10 +72,17 @@ def patch_team(code):
     if ('archived' in json_data and not bool(json_data.get('archived'))
             and team.archive_locked_by_operator):
         return jsonify({'reason': 'archived_by_operator'}), 403
+    # The consent gate only tightens: lowering it would expose a minors' team.
+    requires_consent = bool(json_data.get('requires_consent', team.requires_consent))
+    if requires_consent != bool(team.requires_consent):
+        if not requires_consent:
+            return jsonify({'reason': 'consent_cannot_be_lowered'}), 403
+        captain_denial = require_captain(team.code)
+        if captain_denial:
+            return captain_denial
     if 'name' in json_data:
         team.name = json_data.get('name')
-    if 'requires_consent' in json_data:
-        team.requires_consent = bool(json_data.get('requires_consent'))
+    team.requires_consent = requires_consent
     if 'archived' in json_data:
         archived = bool(json_data.get('archived'))
         team.archived = archived
@@ -165,7 +172,7 @@ def delete_team(code):
     return jsonify({'code': code, 'archived': True}), 200
 
 
-# CLAIM ownership of an (unowned) team (any member)
+# CLAIM ownership of an (unowned) team (captain)
 @team_admin_blueprint.route('/teams/<code>/claim', methods=['POST'])
 @device_auth_required
 @rate_limited('write')
@@ -186,7 +193,11 @@ def claim_team(code):
     if team.owner_device_id is not None:
         return jsonify({'reason': 'already_owned'}), 403
 
-    # Unowned: bind ownership to the acting device.
+    # Unowned: only the captain may take it (a team whose owner departed with
+    # no member left is unowned, and must not go to whichever member asks first).
+    captain_denial = require_captain(team.code)
+    if captain_denial:
+        return captain_denial
     team.owner_device_id = actor
     team.save()
     return jsonify({'claimed': True, 'is_owner': True}), 200

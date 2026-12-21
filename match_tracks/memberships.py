@@ -260,6 +260,18 @@ def reassign_captain(team_code):
     ensure_team_roles(team_code)
 
 
+def hand_ownership_to_captain(team_code, departed_device_id):
+    """When the owner has left or been removed, the captain becomes owner.
+
+    Call after ``reassign_captain``. A team left with no active member is
+    unowned; its next member becomes captain and may claim it.
+    """
+    captain = DeviceTeamMembership.objects(
+        team_code=team_code, role='captain', removed_at=None).first()
+    Team.objects(code=team_code, owner_device_id=departed_device_id.lower()).update_one(
+        set__owner_device_id=captain.device_id if captain else None)
+
+
 # --- authorization gates (app routes only; admin keys never reach these) ----
 
 def require_member(team_code):
@@ -303,14 +315,20 @@ def actor_denial(identifier):
     return None
 
 
-def principal_owns_team(team):
-    """True when the caller may manage `team` (it is the owning device).
+def device_owns_team(device_id, team):
+    """True when `device_id` is `team`'s owner and still a member of it.
 
-    A device owns a team only when the team has a resolved owner that matches
-    the caller's effective device id.
+    ``owner_device_id`` outlives the owner leaving or being removed, so owner
+    powers also need current membership.
     """
     return (team.owner_device_id is not None
-            and effective_device_id() == team.owner_device_id)
+            and device_id == team.owner_device_id
+            and is_member(device_id, team.code))
+
+
+def principal_owns_team(team):
+    """True when the caller may manage `team` (see ``device_owns_team``)."""
+    return device_owns_team(effective_device_id(), team)
 
 
 def owner_denial(team):
@@ -436,8 +454,11 @@ def leave_team(identifier, code):
     # survive a leave-and-rejoin, so the removed row stays and keeps blocking joins.
     DeviceTeamMembership.objects(
         device_id=device_id, team_code=team_code, removed_at=None).delete()
+    # Drop a matching legacy default team too, or is_member would still admit the device.
+    Player.objects(device_id=device_id, team_code=team_code).update(team_code=None)
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
+    hand_ownership_to_captain(team_code, device_id)
     return '', 204
 
 
