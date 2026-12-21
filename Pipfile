@@ -15,6 +15,7 @@ flask-httpauth = "*"
 [dev-packages]
 pytest = "*"
 mongomock = "*"
+ruff = "*"
 
 [requires]
 python_version = "3.13"
