@@ -182,15 +182,14 @@ def get_team_events(code):
     """Every team member's tagged events within the last ``since_hours``
     (default 6), oldest-first. Names respect ``initials_only`` (§5); unknown
     ``kind`` strings pass through verbatim. Membership required, then the
-    team's Team subscription (Team feature)."""
+    the feed is free for every active member; the ``note`` and ``coach_label``
+    details are included only while the team has Team features."""
     canonical = memberships.canonical_team_code(code) or code
     member_denial = memberships.require_member(canonical)
     if member_denial:
         return member_denial
 
-    features_denial = entitlements.require_team_features(canonical)
-    if features_denial:
-        return features_denial
+    team_features_active, _ = entitlements.team_features_summary(canonical)
 
     try:
         since_hours = int(request.args.get('since_hours', DEFAULT_SINCE_HOURS))
@@ -226,9 +225,10 @@ def get_team_events(code):
             'kind': row.kind,
             'date': _format_timestamp(row.date),
         }
-        if row.note is not None:
+        if team_features_active and row.note is not None:
             item['note'] = row.note
-        if row.coach_label is not None and row.coach_label_hidden_at is None:
+        if (team_features_active and row.coach_label is not None
+                and row.coach_label_hidden_at is None):
             item['coach_label'] = row.coach_label
         if row.source is not None:
             item['source'] = row.source
