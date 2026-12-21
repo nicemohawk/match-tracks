@@ -112,6 +112,12 @@ def advertised_code(team):
     return team.current_code or team.code
 
 
+def team_code_pair(team):
+    """The wire pair for a team a device may know: ``team_code`` is the
+    canonical immutable id, ``join_code`` the currently advertised code."""
+    return {'team_code': team.code, 'join_code': advertised_code(team)}
+
+
 def effective_join_policy(team):
     """'approval' when the team needs captain approval to join, else 'open'.
 
@@ -344,7 +350,7 @@ def join_team(identifier):
 
     existing = active_membership(device_id, team_code)
     if existing is not None:
-        return jsonify({'joined': False, 'team_code': presented_code}), 200
+        return jsonify({'joined': False, **team_code_pair(team)}), 200
 
     # A decline cooldown applies whatever the team's policy: switching a team to
     # `open` must not let a declined device straight back in.
@@ -374,7 +380,7 @@ def join_team(identifier):
                             team_code=team_code, device_id=device_id).save()
             except NotUniqueError:
                 pass  # a concurrent join already filed the (device, team) request
-        return jsonify({'pending': True, 'team_code': presented_code}), 202
+        return jsonify({'pending': True, **team_code_pair(team)}), 202
 
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     role = 'player' if has_active_members else 'captain'
@@ -383,9 +389,9 @@ def join_team(identifier):
                              member_id=str(uuid_module.uuid4()), role=role).save()
     except NotUniqueError:
         # A concurrent identical join won the race — still idempotent success.
-        return jsonify({'joined': False, 'team_code': presented_code}), 200
+        return jsonify({'joined': False, **team_code_pair(team)}), 200
     ensure_team_roles(team_code)
-    return jsonify({'joined': True, 'team_code': presented_code}), 201
+    return jsonify({'joined': True, **team_code_pair(team)}), 201
 
 
 # LEAVE a team
@@ -417,30 +423,45 @@ def list_teams(identifier):
     if denial:
         return denial
 
+    device_id = str(identifier).lower()
     memberships = DeviceTeamMembership.objects(
-        device_id=str(identifier).lower(), removed_at=None).order_by('joined_at')
+        device_id=device_id, removed_at=None).order_by('joined_at')
     teams = []
     for membership in memberships:
         team = Team.objects(code=membership.team_code).first()
         teams.append({
             'team_code': membership.team_code,
+            'join_code': advertised_code(team) if team else membership.team_code,
             'team_name': team.name if team else None,
             'archived': bool(team.archived) if team else False,
             'joined_at': membership.joined_at.strftime(TIMESTAMP_FORMAT)
             if membership.joined_at else None,
             'status': 'active',
         })
-    # Pending requests carry no team data (not even the name) — only the code
-    # the device presented and when it asked.
-    for join_request in live_join_requests(
-            device_id=str(identifier).lower()).order_by('requested_at'):
+    # Requests carry no team data (not even the name). Rows older than 14 days
+    # stay visible as 'expired' until the 30-day TTL sweep removes them.
+    expiry_cutoff = datetime.utcnow() - JOIN_REQUEST_LIFETIME
+    for join_request in JoinRequest.objects(device_id=device_id).order_by('requested_at'):
         team = Team.objects(code=join_request.team_code).first()
         if team is None:
             continue
         teams.append({
-            'team_code': advertised_code(team),
-            'status': 'pending',
+            **team_code_pair(team),
+            'status': 'pending' if join_request.requested_at > expiry_cutoff else 'expired',
             'requested_at': join_request.requested_at.strftime(TIMESTAMP_FORMAT),
+        })
+    for decline in JoinDecline.objects(device_id=device_id).order_by('declined_at'):
+        if active_decline(device_id, decline.team_code) is None:
+            continue
+        team = Team.objects(code=decline.team_code).first()
+        if team is None:
+            continue
+        retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
+                           - datetime.utcnow()).total_seconds())
+        teams.append({
+            **team_code_pair(team),
+            'status': 'declined',
+            'retry_after': max(retry_after, 1),
         })
     return jsonify({'teams': teams})
 

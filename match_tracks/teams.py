@@ -106,6 +106,7 @@ def get_team(code):
     features_active, features_until = entitlements.team_features_summary(canonical)
     body = {
         'code': memberships.advertised_code(team),
+        **memberships.team_code_pair(team),
         'name': team.name,
         'join_policy': memberships.effective_join_policy(team),
         'created_at': _format_timestamp(team.created_at),
@@ -160,7 +161,8 @@ def put_team(code):
 
     team.name = name
     team.save()
-    return jsonify({'code': memberships.advertised_code(team), 'name': team.name,
+    return jsonify({'code': memberships.advertised_code(team),
+                    **memberships.team_code_pair(team), 'name': team.name,
                     'join_policy': memberships.effective_join_policy(team)}), 200
 
 
@@ -188,6 +190,7 @@ def put_join_policy(code):
     team.save()
     memberships.log_audit(canonical, 'join_policy_changed', detail=new_policy)
     return jsonify({'code': memberships.advertised_code(team),
+                    **memberships.team_code_pair(team),
                     'join_policy': memberships.effective_join_policy(team)}), 200
 
 
@@ -355,7 +358,7 @@ def rotate_code(code):
     if cleared:
         memberships.log_audit(canonical, 'join_requests_cleared_on_rotation',
                               detail=str(cleared))
-    return jsonify({'code': new_code}), 200
+    return jsonify({'code': new_code, **memberships.team_code_pair(team)}), 200
 
 
 # --- §4 lineup & next ------------------------------------------------------
