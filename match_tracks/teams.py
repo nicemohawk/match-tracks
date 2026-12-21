@@ -627,7 +627,7 @@ def get_team_matches(code):
     groups = []
     current = None
     for match in query:
-        if match.recorded_at is None:
+        if match.recorded_at is None or payload_limits.shape_problem(match.stats, match.events):
             continue
         player = Player.objects(device_id=match.device_id).first()
         if consent_blocked(player, team):

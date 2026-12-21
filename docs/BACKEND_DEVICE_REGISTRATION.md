@@ -231,6 +231,16 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   This also holds when another device stores the same uuid while the upload is
   in flight: the upload no longer replaces that match, and the session is listed
   as `uuid_taken` (and left out of `added_sessions`).
+- **Session shapes are checked.** A session upload is refused whole, nothing
+  stored, when any session's `stats` is not an object, or its `time_on_pitch_s`,
+  `total_distance_m`, `sprint_count`, `mean_x` or `mean_y` is neither a number
+  nor null (`400 {"reason": "invalid_stats"}`); when `events` is not a list of
+  objects (`invalid_events`); or when `track` is not an object whose `coordinates`
+  is a list of `[lat, lon]` number pairs (`invalid_track`). Keys starting with `$`
+  or containing `.` are refused the same way. Each of the three may be omitted or
+  `null`; other `stats` keys are kept as sent. These used to be a 500 on first
+  upload or, on a re-upload, stored and then broke the team's stats. Team stats,
+  matches and formation skip any match already stored in such a shape.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
   server-minted uuid, returned in `added_sessions` / `added_fields`.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions

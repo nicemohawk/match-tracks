@@ -98,6 +98,8 @@ def _save_match_record(match_uuid, existing_match, field_values):
             return True
         except NotUniqueError:
             pass  # a concurrent insert won; update it only if it is ours
+    # update_one() does not validate list and dict fields: validate as save() would.
+    Match(uuid=match_uuid, **field_values).validate()
     owned = Match.objects(uuid=match_uuid, device_id=field_values['device_id'])
     return bool(owned.update_one(
         **{f'set__{name}': value for name, value in field_values.items()}))
@@ -784,6 +786,8 @@ def get_team_stats(code):
 
     aggregates_by_device = {}
     for match in matches:
+        if payload_limits.shape_problem(match.stats, match.events):
+            continue  # stored before uploads were shape-checked; never 500 the team
         device_aggregate = aggregates_by_device.setdefault(match.device_id, {
             'matches_played': 0,
             'total_minutes': 0.0,
