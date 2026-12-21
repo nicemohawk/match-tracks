@@ -221,10 +221,7 @@ def test_delete_device_cascades_across_all_related_data(client, admin_headers, d
     assert field.rect_heading_deg == 10.0
     assert field.confidence < initial_confidence
 
-    comment = MatchComment.objects(uuid=comment_uuid).first()
-    assert comment is not None
-    assert comment.author_name == '[deleted]'
-    assert comment.author_tombstoned is True
+    assert MatchComment.objects(uuid=comment_uuid).first() is None  # authored comments are deleted
 
     assert LiveStatus.objects(device_id=device_uuid).count() == 0
     assert DeviceTeamMembership.objects(device_id=device_uuid).count() == 0

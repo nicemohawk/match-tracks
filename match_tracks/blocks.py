@@ -8,8 +8,8 @@ return teammates' content call ``blocked_device_ids`` to omit it for the blocker
 from flask import Blueprint, jsonify, request
 
 from match_tracks.auth import device_auth_required, effective_device_id
-from match_tracks.memberships import actor_denial
-from match_tracks.models import DeviceBlock, DeviceTeamMembership
+from match_tracks.memberships import actor_denial, active_membership, advertised_code
+from match_tracks.models import DeviceBlock, DeviceTeamMembership, Team
 from match_tracks.rate_limit import rate_limited
 
 blocks_blueprint = Blueprint('blocks', __name__)
@@ -30,10 +30,16 @@ def requesting_blocked_device_ids():
     return blocked_device_ids(effective_device_id())
 
 
-def _block_json(block):
+def _block_json(block, viewer_device_id):
+    """Wire form of a block. The team's advertised code is shown only while the
+    blocker is an active member of that team; otherwise it is null."""
+    team_code = None
+    if active_membership(viewer_device_id, block.team_code) is not None:
+        team = Team.objects(code=block.team_code).first()
+        team_code = advertised_code(team) if team else None
     return {
         'member_id': block.blocked_member_id,
-        'team_code': block.team_code,
+        'team_code': team_code,
         'created_at': block.created_at.strftime(TIMESTAMP_FORMAT),
     }
 
@@ -61,14 +67,14 @@ def create_block(identifier):
     existing = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                    blocked_member_id=member_id).first()
     if existing is not None:
-        return jsonify(_block_json(existing)), 200
+        return jsonify(_block_json(existing, blocker_device_id)), 200
 
     block = DeviceBlock(blocker_device_id=blocker_device_id,
                         blocked_member_id=member_id,
                         blocked_device_id=membership.device_id,
                         team_code=membership.team_code)
     block.save()
-    return jsonify(_block_json(block)), 201
+    return jsonify(_block_json(block, blocker_device_id)), 201
 
 
 # UNBLOCK
@@ -99,4 +105,5 @@ def list_blocks(identifier):
 
     blocks = DeviceBlock.objects(
         blocker_device_id=str(identifier).lower()).order_by('created_at')
-    return jsonify({'blocks': [_block_json(block) for block in blocks]})
+    return jsonify({'blocks': [_block_json(block, str(identifier).lower())
+                               for block in blocks]})

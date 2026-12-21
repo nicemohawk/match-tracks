@@ -54,12 +54,19 @@ def submit_report(identifier):
     if denial:
         return denial
 
-    json_data = request.get_json(silent=True) or {}
-    if json_data.get('target_type') not in ALLOWED_TARGET_TYPES:
+    json_data = request.get_json(silent=True)
+    if not isinstance(json_data, dict):
+        json_data = {}
+    target_type = json_data.get('target_type')
+    if not isinstance(target_type, str) or target_type not in ALLOWED_TARGET_TYPES:
         return jsonify({'reason': 'invalid_target_type'}), 400
     reason = json_data.get('reason')
     if not isinstance(reason, str) or not reason.strip():
         return jsonify({'reason': 'reason_required'}), 400
+    for optional_field in ('note', 'target_id', 'team_code'):
+        value = json_data.get(optional_field)
+        if value is not None and not isinstance(value, str):
+            return jsonify({'reason': 'invalid_field', 'field': optional_field}), 400
     limit_denial = payload_limits.check_strings(
         json_data, ('reason', 'note', 'target_id', 'team_code'))
     if limit_denial:

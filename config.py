@@ -60,7 +60,7 @@ class Config(object):
 
     # --- Request-abuse limits ---
     # Flask answers 413 for any request body larger than this (bytes).
-    MAX_CONTENT_LENGTH = int(os.environ.get('MAX_CONTENT_LENGTH', 2 * 1024 * 1024))
+    MAX_CONTENT_LENGTH = int(os.environ.get('MAX_CONTENT_LENGTH', 16 * 1024 * 1024))
     # How many reverse proxies sit in front of the app and append to
     # X-Forwarded-*. 0 trusts nothing (remote_addr is the socket peer). Set to 1
     # behind dokku's nginx so the rate limiter keys on the real client IP.
