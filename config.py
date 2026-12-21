@@ -83,6 +83,11 @@ class Config(object):
     ENTITLEMENT_ALLOWED_ENVIRONMENTS = _list_env('ENTITLEMENT_ALLOWED_ENVIRONMENTS') or {
         'Production', 'Sandbox'}
 
+    # Last day (ISO date, UTC) of the complimentary Team features given to every
+    # team that existed at launch; read on each check. "none" switches it off.
+    LEGACY_TEAM_COMPLIMENTARY_EXPIRES = os.environ.get('LEGACY_TEAM_COMPLIMENTARY_EXPIRES',
+                                                       '2027-12-31')
+
     # Unauthenticated device bootstrap (challenge, secret issuance): requests/minute per client IP.
     RATE_LIMIT_BOOTSTRAP_PER_MINUTE = int(os.environ.get('RATE_LIMIT_BOOTSTRAP_PER_MINUTE', 20))
 

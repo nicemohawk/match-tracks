@@ -289,6 +289,11 @@ class Entitlement(db.Document):
     Legacy (pre-v4) rows have no ``original_transaction_id``/``kind``/``status``
     fields: ``status`` defaults to ``active`` on read, so they stay active until
     ``expires_at``; ``scripts/migrate_entitlements_v4.py`` backfills them.
+
+    ``source`` is None for App Store rows. ``legacy_complimentary`` rows (one
+    per team that existed at launch, written by
+    ``scripts/grant_legacy_team_complimentary.py``) grant Team features until
+    the configured ``LEGACY_TEAM_COMPLIMENTARY_EXPIRES``.
     """
     meta = {
         'collection': 'entitlements',
@@ -314,6 +319,7 @@ class Entitlement(db.Document):
     last_signed_at = db.DateTimeField(null=True)
     updated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
+    source = db.StringField(null=True)  # None: App Store | legacy_complimentary
 
 
 class AppStoreNotification(db.Document):

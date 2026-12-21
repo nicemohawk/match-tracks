@@ -23,7 +23,7 @@ import base64
 import json
 import hmac
 import os
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -64,6 +64,8 @@ STATUS_REFUNDED = 'refunded'
 STATUS_REVOKED = 'revoked'
 
 LEGACY_REFERENCE_PREFIX = 'legacy-'
+# Grandfathered teams (T11-06): the row's ``source`` and ``product_id``.
+LEGACY_COMPLIMENTARY_SOURCE = 'legacy_complimentary'
 DEFAULT_ALLOWED_ENVIRONMENTS = ('Production', 'Sandbox')
 
 # Apple's marker extensions on StoreKit/App Store signing certificates.
@@ -465,18 +467,44 @@ def has_active_team_entitlement(device_id):
 
 # --- team features gate -------------------------------------------------------
 
+def legacy_complimentary_until():
+    """When grandfathered teams' complimentary Team features end, or None when off.
+
+    Read from ``LEGACY_TEAM_COMPLIMENTARY_EXPIRES`` (ISO date: the last covered
+    day, UTC) on every check, so ops can shorten, extend or remove it with a
+    config change alone. ``none`` switches it off; an unparseable value is
+    logged and also switches it off (fails closed).
+    """
+    configured = str(current_app.config.get('LEGACY_TEAM_COMPLIMENTARY_EXPIRES') or 'none').strip()
+    if configured.lower() == 'none':
+        return None
+    try:
+        last_day = date.fromisoformat(configured)
+    except ValueError:
+        current_app.logger.error('LEGACY_TEAM_COMPLIMENTARY_EXPIRES %r is not an ISO date; '
+                                 'complimentary Team features are off', configured)
+        return None
+    return datetime.combine(last_day + timedelta(days=1), datetime.min.time())
+
+
 def team_features(team_code, now=None):
     """``(active, until)`` for a team's Team features.
 
     Active while any attached team subscription is active; ``until`` is the
     latest moment such a subscription covers (None when unknown/not active).
+    Otherwise a grandfathered team is active until the complimentary period
+    ends: a real subscription always takes precedence.
     """
     now = now or datetime.utcnow()
     until = None
     active = False
+    complimentary = False
     if not team_code:
         return False, None
     for entitlement in Entitlement.objects(team_code=team_code):
+        if entitlement.source == LEGACY_COMPLIMENTARY_SOURCE:
+            complimentary = True
+            continue
         if _kind_of(entitlement) != 'team' or not is_active(entitlement, now):
             continue
         active = True
@@ -484,6 +512,10 @@ def team_features(team_code, now=None):
                          else entitlement.expires_at)
         if covered_until is not None and (until is None or covered_until > until):
             until = covered_until
+    if not active and complimentary:
+        complimentary_until = legacy_complimentary_until()
+        if complimentary_until is not None and complimentary_until > now:
+            return True, complimentary_until
     return active, until
 
 

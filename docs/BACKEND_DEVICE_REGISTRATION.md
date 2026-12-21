@@ -116,6 +116,12 @@ where it would be an operator (admin) key.
   `DELETE` on the same path detaches it.
 - Every member of a covered team gets Team features. `GET /teams/<code>` returns
   `team_features` (bool) and `team_features_until`.
+  Teams that existed at launch have complimentary Team features (no
+  subscription row is listed for them): `team_features` is true and
+  `team_features_until` is the end of the complimentary period (default
+  `2028-01-01T00:00:00Z`) unless a paid Team subscription is attached, whose
+  dates then apply. The paywall should key off `team_features`, not the
+  subscriptions list.
 - **Team-gated routes** answer `402 {"reason":"team_subscription_required","paywall":"team"}`
   (after auth and membership checks): `GET /teams/<code>/live`,
   `POST /devices/<id>/live` with a `team_code`, `GET /teams/<code>/formation`,
