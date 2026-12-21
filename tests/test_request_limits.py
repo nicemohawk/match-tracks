@@ -208,3 +208,19 @@ def test_hard_cap_evicts_least_recently_used(app):
             rate_limit._evict_buckets(2, now=now)
     assert sorted(rate_limit._buckets) == [('read', 'ip-3'), ('read', 'ip-4')]
     rate_limit.reset_rate_limiter()
+
+
+def test_first_sweep_runs_even_right_after_boot(app):
+    # time.monotonic() counts from boot, so on a freshly started host it can be
+    # under the sweep interval; the first sweep must not be skipped then.
+    from match_tracks import rate_limit
+
+    rate_limit.reset_rate_limiter()
+    with app.app_context():
+        idle = rate_limit._TokenBucket(10)
+        idle.last_refill = -rate_limit.BUCKET_IDLE_SECONDS - 5
+        rate_limit._buckets[('read', 'idle')] = idle
+        with rate_limit._lock:
+            rate_limit._evict_buckets(50000, now=1.0)
+    assert ('read', 'idle') not in rate_limit._buckets
+    rate_limit.reset_rate_limiter()

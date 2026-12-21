@@ -25,7 +25,7 @@ DEFAULT_MAX_BUCKETS = 50000
 _EVICTION_INTERVAL_SECONDS = 60
 
 _lock = threading.Lock()
-_last_eviction = 0.0
+_last_eviction = None  # monotonic time of the last sweep; None = never swept
 _buckets = {}
 
 
@@ -60,7 +60,8 @@ def _evict_buckets(max_buckets, now=None):
     global _last_eviction
     now = time.monotonic() if now is None else now
     over_limit = len(_buckets) > max_buckets
-    if not over_limit and now - _last_eviction < _EVICTION_INTERVAL_SECONDS:
+    if (not over_limit and _last_eviction is not None
+            and now - _last_eviction < _EVICTION_INTERVAL_SECONDS):
         return
     _last_eviction = now
 
@@ -139,4 +140,4 @@ def reset_rate_limiter():
     global _last_eviction
     with _lock:
         _buckets.clear()
-        _last_eviction = 0.0
+        _last_eviction = None
