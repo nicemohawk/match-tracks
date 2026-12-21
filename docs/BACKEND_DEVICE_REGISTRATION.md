@@ -17,6 +17,9 @@ else `400 invalid_device_id`.
 ## Registration (fresh install, no credentials needed)
 1. Generate an App Attest key: `DCAppAttestService.generateKey()` → `keyId`.
 2. `GET /devices/challenge` with `X-Device-ID` → `{challenge, expires_at}` (5 min, single use, bound to that device id).
+   At most 5 unexpired challenges per device id: the 6th gets
+   `429 {"message": "rate limit exceeded", "reason": "too_many_outstanding_challenges"}`
+   with `Retry-After` (an existing challenge is never evicted).
 3. `clientDataHash = SHA256(challenge string as UTF-8 bytes)`; `attestKey(keyId, clientDataHash)` → attestation.
 4. `POST /devices/<device_id>/secret` with `X-Device-ID` and body
    `{key_id: base64(keyId), attestation: base64(attestation), challenge}` →

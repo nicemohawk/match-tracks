@@ -557,10 +557,18 @@ def issue_device_challenge():
     device_id = (request.headers.get('X-Device-ID') or '').lower()
     if not device_id:
         return jsonify({'reason': 'device_id_required'}), 400
-    # Bound the outstanding challenges per claimed id: the 6th evicts the oldest.
-    outstanding = list(DeviceChallenge.objects(device_id=device_id).order_by('created_at'))
-    for stale_challenge in outstanding[:max(0, len(outstanding) - MAX_OUTSTANDING_CHALLENGES + 1)]:
-        stale_challenge.delete()
+    # Bound the live challenges per claimed id. The 6th is refused rather than
+    # evicting the oldest, so a caller who knows a device id can't destroy a
+    # challenge that device is about to use. Expired ones don't count.
+    live_cutoff = datetime.utcnow() - CHALLENGE_LIFETIME
+    live_challenges = DeviceChallenge.objects(device_id=device_id, created_at__gte=live_cutoff)
+    if live_challenges.count() >= MAX_OUTSTANDING_CHALLENGES:
+        oldest_live = live_challenges.order_by('created_at').first()
+        retry_after = int((oldest_live.created_at - live_cutoff).total_seconds()) + 1
+        response = jsonify({'message': 'rate limit exceeded',
+                            'reason': 'too_many_outstanding_challenges'})
+        response.headers['Retry-After'] = str(retry_after)
+        return response, 429
     challenge = secrets.token_urlsafe(32)
     DeviceChallenge(challenge=challenge, device_id=device_id).save()
     expires_at = datetime.utcnow() + CHALLENGE_LIFETIME
