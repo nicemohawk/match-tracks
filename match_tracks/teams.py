@@ -151,6 +151,8 @@ def put_team(code):
     is_captain = memberships.role_of(effective_device_id(), canonical) == 'captain'
     if not is_captain:
         return jsonify({'reason': 'not_captain'}), 403
+    if team.name_locked_by_operator:
+        return jsonify({'reason': 'name_locked_by_operator'}), 403
 
     team.name = name
     team.save()

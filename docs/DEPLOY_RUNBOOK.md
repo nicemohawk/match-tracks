@@ -10,10 +10,14 @@ boot. Nothing here has been applied to prod — these are for Ben.
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
   App Attest registration). No `Authorization` header. Admin keys are rejected
   there. See `BACKEND_DEVICE_REGISTRATION.md`.
-- **Operator routes** — only `GET /reports`, `POST /reports/<id>/review` and
-  `DELETE /devices/<id>/secret` — take `Authorization: APIKey <API_TOKENS key>`.
-  Team rename/archive/claim and field seed requests are app routes for the
-  owning/requesting device; operators have no team-edit path in the API.
+- **Operator routes** — `GET /reports`, `POST /reports/<id>/review`,
+  `DELETE /devices/<id>/secret` and `PATCH /operator/teams/<code>` — take
+  `Authorization: APIKey <API_TOKENS key>`. Owner rename/archive/claim and field
+  seed requests are app routes for the owning/requesting device.
+- **Abusive team name:** `PATCH /operator/teams/<code>` with
+  `{"name": "Team 1", "reason": "..."}` (or `{"archived": true}`). The change is
+  audit-logged and locks that field against owner/captain edits; lift with
+  `{"unlock_name": true}` / `{"archived": false}`.
 
 Prod today accepts only the built-in `hi-bob` admin key, so the shared key the
 current iOS build fetches from CloudKit **is `hi-bob`**. After this deploy, an

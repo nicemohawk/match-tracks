@@ -120,6 +120,10 @@ class Team(db.Document):
     current_code = db.StringField(null=True)
     previous_code = db.StringField(null=True)
     previous_code_access_until = db.DateTimeField(null=True)
+    # Operator moderation (guideline 1.2): an operator rename/archive locks that
+    # field against owner edits until an operator clears it.
+    name_locked_by_operator = db.BooleanField(default=False)
+    archive_locked_by_operator = db.BooleanField(default=False)
 
 
 class Player(db.Document):
