@@ -16,6 +16,7 @@ from match_tracks import app as flask_app
 from match_tracks.entitlements import (is_active, product_kind, team_features)
 from match_tracks.models import (AppStoreNotification, AuditLog, DeviceTeamMembership,
                                  Entitlement, MatchEvent, Team)
+from tests.conftest import ensure_device_secret
 from tests.helpers import create_team, grant_team_features, new_uuid
 
 BUNDLE = 'com.nicemohawk.MatchTracker'
@@ -42,7 +43,7 @@ def _jws(payload):
 
 
 def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed=None,
-                    revoked=False, bundle=BUNDLE):
+                    revoked=False, bundle=BUNDLE, token=None):
     payload = {
         'productId': product, 'originalTransactionId': original,
         'transactionId': f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
@@ -51,6 +52,8 @@ def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed
     }
     if revoked:
         payload['revocationDate'] = _milliseconds(NOW)
+    if token:
+        payload['appAccountToken'] = token
     return _jws(payload)
 
 
@@ -92,6 +95,8 @@ def headers_for(device_id):
 
 
 def submit_receipt(client, device_id, **options):
+    # The app passes its device id as appAccountToken at purchase.
+    options.setdefault('token', device_id)
     return client.post(f'/devices/{device_id}/receipt', json={'jws': transaction_jws(**options)},
                        headers=headers_for(device_id))
 
@@ -741,7 +746,11 @@ def test_restore_on_new_device_detaches_team_it_cannot_manage(client):
     submit_receipt(client, captain)
     assert entitlement_for().team_code == code
     reinstalled = new_uuid()
-    submit_receipt(client, reinstalled, signed=NOW + timedelta(minutes=1))
+    response = client.post(
+        f'/devices/{reinstalled}/entitlements/otid-1/transfer',
+        json={'from_device_id': captain, 'from_device_secret': ensure_device_secret(captain)},
+        headers=headers_for(reinstalled))
+    assert response.status_code == 200
     row = entitlement_for()
     assert row.device_id == reinstalled and row.team_code is None
     assert not team_features_active(code)

@@ -21,16 +21,20 @@ signature against an x5c chain that must terminate at a pinned Apple root
 
 import base64
 import json
+import hmac
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.auth import (auth, current_principal, device_auth_required,
+                               effective_device_id, hash_device_secret,
+                               is_valid_device_id)
 from match_tracks.memberships import (actor_denial, advertised_code,
                                       canonical_team_code, log_audit,
                                       principal_owns_team, role_of)
-from match_tracks.models import (AppStoreNotification, DeviceTeamMembership,
-                                 Entitlement, Team)
+from match_tracks.models import (AppStoreNotification, DeviceSecret,
+                                 DeviceTeamMembership, Entitlement, Team)
+from match_tracks import payload_limits
 from match_tracks.rate_limit import rate_limited
 
 entitlements_blueprint = Blueprint('entitlements', __name__)
@@ -157,7 +161,7 @@ def transaction_from_payload(payload):
 
     Returns ``{'product_id', 'original_transaction_id', 'transaction_id',
     'expires_at' (datetime), 'environment', 'signed_at' (datetime|None),
-    'revoked' (bool)}``; raises InvalidReceipt when essentials are missing.
+    'revoked' (bool), 'app_account_token' (lowercase str|None)}``; raises InvalidReceipt when essentials are missing.
     """
     try:
         product_id = payload['productId']
@@ -168,7 +172,9 @@ def transaction_from_payload(payload):
     if expires_at is None or not isinstance(product_id, str):
         raise InvalidReceipt('malformed transaction')
     transaction_id = payload.get('transactionId')
+    app_account_token = payload.get('appAccountToken')
     return {
+        'app_account_token': (str(app_account_token).lower() if app_account_token else None),
         'product_id': product_id,
         'original_transaction_id': original_transaction_id,
         'transaction_id': str(transaction_id) if transaction_id is not None else None,
@@ -498,8 +504,21 @@ def _manageable_teams(device_id):
     return [team for team in teams if team is not None and not team.archived]
 
 
+def _device_manages(device_id, team):
+    return (role_of(device_id, team.code) == 'captain'
+            or (team.owner_device_id is not None and team.owner_device_id == device_id))
+
+
 def _caller_manages(team):
     return role_of(effective_device_id(), team.code) == 'captain' or principal_owns_team(team)
+
+
+def _detach_if_payer_cannot_manage(entitlement, now):
+    """After the payer changed: the team stays attached only if the new payer
+    may manage it."""
+    team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
+    if team is not None and not _device_manages(entitlement.device_id, team):
+        _detach(entitlement, now)
 
 
 def _attach(entitlement, team, now):
@@ -536,17 +555,20 @@ def _auto_attach(entitlement, now):
 
 # --- applying Apple data ----------------------------------------------------------
 
-def _entitlement_for(product_id, kind, original_transaction_id, environment):
+def _entitlement_for(product_id, kind, original_transaction_id, environment,
+                     app_account_token=None):
     """The row for an originalTransactionId, created (as expired) if unknown.
 
     Atomic upsert, so concurrent receipt + notification cannot duplicate it.
     """
+    insert_fields = {'set_on_insert__product_id': product_id,
+                     'set_on_insert__kind': kind,
+                     'set_on_insert__status': STATUS_EXPIRED,
+                     'set_on_insert__environment': environment}
+    if app_account_token:
+        insert_fields['set_on_insert__app_account_token'] = app_account_token
     Entitlement.objects(original_transaction_id=original_transaction_id).update_one(
-        upsert=True,
-        set_on_insert__product_id=product_id,
-        set_on_insert__kind=kind,
-        set_on_insert__status=STATUS_EXPIRED,
-        set_on_insert__environment=environment)
+        upsert=True, **insert_fields)
     return Entitlement.objects(original_transaction_id=original_transaction_id).first()
 
 
@@ -556,11 +578,42 @@ def _is_stale(entitlement, signed_at):
             and signed_at <= entitlement.last_signed_at)
 
 
+def _receipt_binding_denial(existing, token, device_id):
+    """None when device ``device_id`` may submit this transaction, else
+    ``(reason, status)``. ``existing`` is the row (or None), ``token`` the
+    transaction's lowercase ``appAccountToken`` (or None).
+
+    A token already stored on the row also binds a token-less transaction, so
+    stripping the token never opens a claim.
+    """
+    stored_token = existing.app_account_token if existing is not None else None
+    if token and stored_token and token != stored_token:
+        return 'account_token_conflict', 409
+    binding_token = token or stored_token
+    payer = existing.device_id if existing is not None else None
+    if binding_token:
+        if payer == device_id or binding_token == device_id:
+            return None
+        return 'account_token_mismatch', 403
+    if payer is None or payer == device_id:
+        return None  # legacy purchase: the first device to submit claims it
+    return 'subscription_claimed', 403
+
+
 def _apply_receipt(transaction, device_id, now):
+    """Apply a verified receipt from ``device_id``; returns ``(entitlement,
+    None)`` or ``(None, (reason, status))`` with nothing stored on a denial."""
     kind = product_kind(transaction['product_id'])
+    token = transaction.get('app_account_token')
+    existing = Entitlement.objects(
+        original_transaction_id=transaction['original_transaction_id']).first()
+    denial = _receipt_binding_denial(existing, token, device_id)
+    if denial:
+        return None, denial
+
     entitlement = _entitlement_for(transaction['product_id'], kind,
                                    transaction['original_transaction_id'],
-                                   transaction['environment'])
+                                   transaction['environment'], token)
 
     if not _is_stale(entitlement, transaction['signed_at']):
         if transaction['revoked']:
@@ -582,20 +635,23 @@ def _apply_receipt(transaction, device_id, now):
         if transaction['signed_at'] is not None:
             entitlement.last_signed_at = transaction['signed_at']
 
+    if token and not entitlement.app_account_token:
+        entitlement.app_account_token = token
+    if entitlement.device_id is None and not (token or entitlement.app_account_token):
+        entitlement.claimed_without_token = True
     if entitlement.device_id != device_id:
-        # A restore on a new device re-links the (Apple-verified) subscription;
-        # the team stays attached only if the new payer may manage that team.
+        # Only reached when the binding rules allowed it: a first link, or the
+        # original purchaser (token == device) claiming back a row an operator
+        # moved away. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
-        team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
-        if team is not None and not _caller_manages(team):
-            _detach(entitlement, now)
+        _detach_if_payer_cannot_manage(entitlement, now)
     entitlement.kind = kind
     entitlement.product_id = transaction['product_id']
     entitlement.updated_at = now
     entitlement.save()
 
     _auto_attach(entitlement, now)
-    return entitlement
+    return entitlement, None
 
 
 # SUBMIT a StoreKit receipt
@@ -628,7 +684,9 @@ def submit_receipt(identifier):
         return jsonify({'reason': 'invalid_receipt'}), 400
 
     device_id = str(identifier).lower()
-    _apply_receipt({
+    _, denial = _apply_receipt({
+        'app_account_token': (str(verified['app_account_token']).lower()
+                              if verified.get('app_account_token') else None),
         'product_id': verified['product_id'],
         'original_transaction_id': str(verified['original_transaction_id']),
         'transaction_id': verified.get('transaction_id'),
@@ -637,6 +695,9 @@ def submit_receipt(identifier):
         'signed_at': verified.get('signed_at'),
         'revoked': bool(verified.get('revoked')),
     }, device_id, datetime.utcnow())
+    if denial:
+        reason, status = denial
+        return jsonify({'reason': reason}), status
 
     return jsonify(entitlements_json(device_id))
 
@@ -714,6 +775,95 @@ def detach_team_subscription(identifier, original_transaction_id):
     if entitlement.team_code:
         _detach(entitlement, datetime.utcnow())
     return '', 204
+
+
+# TRANSFER a subscription to a new device id (reinstall that lost the Keychain, new phone)
+@entitlements_blueprint.route(
+    '/devices/<identifier>/entitlements/<original_transaction_id>/transfer', methods=['POST'])
+@device_auth_required
+@rate_limited('write')
+def transfer_subscription(identifier, original_transaction_id):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+    entitlement = find_entitlement(original_transaction_id)
+    if entitlement is None:
+        return jsonify({'reason': 'unknown_entitlement'}), 404
+
+    json_data = request.get_json(silent=True) or {}
+    from_device_id = json_data.get('from_device_id')
+    from_device_secret = json_data.get('from_device_secret')
+    if not (isinstance(from_device_id, str) and isinstance(from_device_secret, str)
+            and from_device_secret):
+        return jsonify({'reason': 'transfer_proof_required'}), 400
+    if not is_valid_device_id(from_device_id):
+        return jsonify({'reason': 'invalid_device_id'}), 400
+    from_device_id = from_device_id.lower()
+    new_device_id = str(identifier).lower()
+    if from_device_id == new_device_id:
+        return jsonify({'reason': 'same_device'}), 400
+
+    # Proof first, so a wrong secret reveals nothing about who pays.
+    record = DeviceSecret.objects(device_id=from_device_id).first()
+    if record is None or not hmac.compare_digest(
+            record.secret_hash, hash_device_secret(from_device_secret)):
+        return jsonify({'reason': 'transfer_proof_invalid'}), 403
+    if record.revoked_at is not None:
+        return jsonify({'reason': 'device_secret_revoked'}), 403
+    if entitlement.device_id != from_device_id:
+        return jsonify({'reason': 'not_payer'}), 403
+
+    now = datetime.utcnow()
+    entitlement.device_id = new_device_id
+    entitlement.updated_at = now
+    entitlement.save()
+    log_audit(entitlement.team_code, 'subscription_transferred',
+              detail=(f'original_transaction_id={entitlement_reference(entitlement)} '
+                      f'from_device_id={from_device_id}'),
+              subject_device_id=new_device_id)
+    _detach_if_payer_cannot_manage(entitlement, now)
+    return jsonify(entitlements_json(new_device_id))
+
+
+# OPERATOR reassigns a subscription's payer (admin APIKey only)
+@entitlements_blueprint.route(
+    '/operator/entitlements/<original_transaction_id>/payer', methods=['POST'])
+@auth.login_required
+@rate_limited('write')
+def operator_reassign_payer(original_transaction_id):
+    """Body ``{device_id, reason}``. The only path for a token-less purchase
+    claimed by the wrong device, or a transfer whose old secret is lost."""
+    principal = current_principal()
+    if not (principal and principal.get('admin')):
+        return jsonify({'reason': 'admin_required'}), 403
+    entitlement = find_entitlement(original_transaction_id)
+    if entitlement is None:
+        return jsonify({'reason': 'unknown_entitlement'}), 404
+
+    json_data = request.get_json(silent=True) or {}
+    limit_denial = payload_limits.check_strings(json_data, ('reason',))
+    if limit_denial:
+        return limit_denial
+    new_device_id = json_data.get('device_id')
+    reason = json_data.get('reason')
+    if not (isinstance(new_device_id, str) and is_valid_device_id(new_device_id)):
+        return jsonify({'reason': 'invalid_device_id'}), 400
+    if not isinstance(reason, str) or not reason.strip():
+        return jsonify({'reason': 'reason_required'}), 400
+    new_device_id = new_device_id.lower()
+
+    operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
+    now = datetime.utcnow()
+    entitlement.device_id = new_device_id
+    entitlement.updated_at = now
+    entitlement.save()
+    log_audit(entitlement.team_code, 'subscription_payer_reassigned',
+              detail=(f'original_transaction_id={entitlement_reference(entitlement)} '
+                      f'operator={operator} reason={reason}'),
+              subject_device_id=new_device_id)
+    _detach_if_payer_cannot_manage(entitlement, now)
+    return jsonify({'original_transaction_id': entitlement_reference(entitlement),
+                    'device_id': new_device_id, 'team_code': entitlement.team_code})
 
 
 # --- App Store Server Notifications V2 --------------------------------------------
@@ -832,11 +982,21 @@ def receive_appstore_notification():
     if (notification_type in HANDLED_NOTIFICATION_TYPES and transaction is not None
             and kind is not None):
         now = datetime.utcnow()
+        token = transaction.get('app_account_token')
         entitlement = _entitlement_for(transaction['product_id'], kind,
-                                       original_transaction_id, environment)
-        if _is_stale(entitlement, signed_at):
+                                       original_transaction_id, environment, token)
+        if token and entitlement.app_account_token and token != entitlement.app_account_token:
+            # Apple-signed, so not an attack on us to retry: log, record, ack.
+            current_app.logger.warning(
+                'appstore notification %s: appAccountToken differs from the one bound '
+                'to originalTransactionId %s; not applied',
+                notification_uuid, original_transaction_id)
+            outcome = 'token_conflict'
+        elif _is_stale(entitlement, signed_at):
             outcome = 'stale'
         else:
+            if token and not entitlement.app_account_token and entitlement.device_id is None:
+                entitlement.app_account_token = token
             _apply_notification(entitlement, notification_type, subtype,
                                 transaction, renewal_info, now)
             entitlement.transaction_id = transaction['transaction_id']
