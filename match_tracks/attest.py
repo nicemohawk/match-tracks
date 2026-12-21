@@ -91,12 +91,18 @@ def attest_development_allowed():
 
     Default off. Such attestations are still fully verified against Apple's
     root; the flag only admits development-signed builds (Xcode installs).
+    Hard-disabled whenever the process runs under ``ENV=prod`` regardless of
+    config, like ``ATTEST_ALLOW_UNVERIFIED``.
     """
     configured = current_app.config.get('ATTEST_ALLOW_DEVELOPMENT')
     if configured is None:
         configured = os.environ.get('ATTEST_ALLOW_DEVELOPMENT', '0')
     if isinstance(configured, str):
-        return configured.strip().lower() in ('1', 'true', 'yes')
+        configured = configured.strip().lower() in ('1', 'true', 'yes')
+    if configured and os.environ.get('ENV') == 'prod':
+        current_app.logger.warning(
+            'ATTEST_ALLOW_DEVELOPMENT is set but ignored under ENV=prod')
+        return False
     return bool(configured)
 
 

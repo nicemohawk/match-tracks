@@ -8,7 +8,7 @@ never do.
 | Caller | Sends | Notes |
 |---|---|---|
 | iOS app (normal) | `X-Device-ID: <UUID>` + `X-Device-Secret: <secret>` | **No `Authorization` header.** |
-| iOS app, legacy build, rollout only | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`; scoped to that device id, never admin. |
+| iOS app, legacy build (dev/staging only) | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`, which production refuses to boot with; scoped to that device id, never admin. |
 | Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`. Ignored on app routes. |
 
 `X-Device-ID` must be a hyphenated UUID (any case; iOS `uuidString` is fine),
@@ -60,12 +60,11 @@ per IP and per device id.
 - Apple receipt (`attStmt.receipt`) validation / fraud metric.
 
 ## Migration from the shared key
-Hard cut is recommended for 1.0 (only Ben's installs exist): deploy with
-`DEVICE_SECRET_DUAL_ACCEPT=0` and `LEGACY_SHARED_API_KEYS` empty, and ship the
-registering iOS build. If a rollout window is needed instead: set
-`LEGACY_SHARED_API_KEYS` to the old CloudKit key and `DEVICE_SECRET_DUAL_ACCEPT=1`,
-ship the build, then clear both. The old key must not stay in `API_TOKENS`,
-where it would be an operator (admin) key.
+Hard cut for 1.0 (only Ben's installs exist): deploy with
+`DEVICE_SECRET_DUAL_ACCEPT=0` and `LEGACY_SHARED_API_KEYS` unset, and ship the
+registering iOS build. Production refuses to boot with dual-accept on, so there
+is no rollout window; old builds stop authenticating at the deploy. The old key
+must not be in `API_TOKENS`, where it would be an operator (admin) key.
 
 ## Subscriptions (Plus and Team)
 | Product | Kind | Owner |

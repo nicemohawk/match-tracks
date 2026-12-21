@@ -155,3 +155,53 @@ def test_dev_unverified_modes_are_opt_in():
         'print(c["DEV_ACCEPT_ANY_API_KEY"], c["ATTEST_ALLOW_UNVERIFIED"])'))
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith('True True')
+
+
+def test_prod_ignores_attest_allow_development(prod_environment):
+    """The sandbox AAGUID must stay rejected under ENV=prod even if the flag is set."""
+    prod_environment['ATTEST_ALLOW_DEVELOPMENT'] = '1'
+    result = _boot(prod_environment, (
+        'from match_tracks import app\n'
+        'from match_tracks.attest import attest_development_allowed\n'
+        'with app.app_context():\n'
+        '    print(attest_development_allowed())'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith('False')
+
+
+def test_dev_environment_honours_attest_allow_development():
+    result = _boot({'ENV': 'dev', 'ATTEST_ALLOW_DEVELOPMENT': '1'}, (
+        'from match_tracks import app\n'
+        'from match_tracks.attest import attest_development_allowed\n'
+        'with app.app_context():\n'
+        '    print(attest_development_allowed())'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith('True')
+
+
+@pytest.mark.parametrize('legacy_keys', ('hi-bob', 'x' * 31, f'{"y" * 40},hi-bob', '["hi-bob"]'))
+def test_prod_refuses_to_boot_with_a_weak_legacy_shared_key(prod_environment, legacy_keys):
+    prod_environment['LEGACY_SHARED_API_KEYS'] = legacy_keys
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'RuntimeError' in result.stderr and 'LEGACY_SHARED_API_KEYS' in result.stderr
+
+
+@pytest.mark.parametrize('dual_accept', ('1', 'true', 'True'))
+def test_prod_refuses_to_boot_with_dual_accept_on(prod_environment, dual_accept):
+    prod_environment['DEVICE_SECRET_DUAL_ACCEPT'] = dual_accept
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'RuntimeError' in result.stderr and 'DEVICE_SECRET_DUAL_ACCEPT' in result.stderr
+
+
+def test_prod_boots_with_dual_accept_off(prod_environment):
+    prod_environment['DEVICE_SECRET_DUAL_ACCEPT'] = '0'
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
+
+
+def test_prod_boots_with_a_long_legacy_shared_key(prod_environment):
+    prod_environment['LEGACY_SHARED_API_KEYS'] = 'z' * 32
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
