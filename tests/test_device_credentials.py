@@ -169,13 +169,39 @@ def test_rotate_invalidates_old_secret(bare_client, device_key):
     assert fresh.status_code == 200
 
 
-def test_rotate_requires_current_secret_or_attestation(bare_client, device_key):
+def test_rotate_requires_current_secret(bare_client, device_key):
     headers = device_key('k-rot2', DEVICE)
     bare_client.post(f'/devices/{DEVICE}/secret', headers=headers, json={})
     assert bare_client.post(f'/devices/{DEVICE}/secret/rotate', headers=headers).status_code == 401
     wrong = bare_client.post(f'/devices/{DEVICE}/secret/rotate',
                              headers={**headers, 'X-Device-Secret': 'nope'})
     assert wrong.status_code == 403
+
+
+def test_rotate_by_fresh_attestation_is_refused(bare_client, device_key):
+    """S09-01: a lost secret is not recoverable by re-attesting (anyone with the
+    app can attest for a claimed device id)."""
+    headers = device_key('k-rot3', DEVICE)
+    original = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
+                                json={}).get_json()['secret']
+    challenge = bare_client.get('/devices/challenge', headers=headers).get_json()['challenge']
+    response = bare_client.post(f'/devices/{DEVICE}/secret/rotate', headers=headers,
+                                json={'key_id': 'k', 'attestation': 'x', 'challenge': challenge})
+    assert response.status_code == 401
+    record = DeviceSecret.objects(device_id=DEVICE).first()
+    assert record.rotated_at is None
+    from match_tracks.auth import hash_device_secret
+    assert record.secret_hash == hash_device_secret(original)
+
+
+def test_rotate_another_devices_path_with_own_secret_is_403(bare_client, device_key):
+    headers = device_key('k-rot4', DEVICE)
+    secret = bare_client.post(f'/devices/{DEVICE}/secret', headers=headers,
+                              json={}).get_json()['secret']
+    victim = '33333333-3333-4333-8333-333333333333'
+    response = bare_client.post(f'/devices/{victim}/secret/rotate',
+                                headers={**headers, 'X-Device-Secret': secret})
+    assert response.status_code == 403
 
 
 def test_revoke_then_403(bare_client, device_key, admin_headers):

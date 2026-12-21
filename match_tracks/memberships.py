@@ -511,45 +511,24 @@ def issue_device_secret(identifier):
     return jsonify({'secret': secret}), 201
 
 
-# ROTATE the per-device secret (current secret, or a fresh attestation)
+# ROTATE the per-device secret (requires the current, valid secret)
 @memberships_blueprint.route('/devices/<identifier>/secret/rotate', methods=['POST'])
-@rate_limited('write', unauthenticated=True)
+@device_auth_required
+@rate_limited('write')
 def rotate_device_secret(identifier):
-    # Authenticated by the current secret, or (no secret) by a fresh attestation.
-    denial = bootstrap_device_denial(identifier)
+    # No recovery by attestation: App Attest proves "a genuine app instance", not
+    # "this device id". A lost secret means a fresh device id, or an operator.
+    denial = actor_denial(identifier)
     if denial:
         return denial
 
-    device_id = str(identifier).lower()
-    record = DeviceSecret.objects(device_id=device_id).first()
-    if record is None:
-        return jsonify({'reason': 'no_secret_issued'}), 404
-    if record.revoked_at is not None:
-        return jsonify({'reason': 'device_secret_revoked'}), 403
-
-    key_id = public_key_pem = None
-    if request.headers.get('X-Device-Secret'):
-        # Verified inline (not via the decorator) so the attestation path stays open.
-        secret_denial = device_auth_required(lambda: None)()
-        if secret_denial:
-            return secret_denial
-        if effective_device_id() != device_id:
-            return jsonify({'reason': 'not_your_device'}), 403
-    else:
-        body = request.get_json(silent=True) or {}
-        if not body.get('attestation'):
-            return jsonify({'reason': 'device_secret_required'}), 401
-        key_id, public_key_pem, attestation_denial = _verified_attestation(device_id, body)
-        if attestation_denial:
-            return attestation_denial
+    record = DeviceSecret.objects(device_id=str(identifier).lower()).first()
+    if record is None:  # e.g. a legacy-key principal on a device with no secret yet
+        return jsonify({'reason': 'device_secret_required'}), 401
 
     new_secret = secrets.token_urlsafe(32)
     record.secret_hash = hash_device_secret(new_secret)
     record.rotated_at = datetime.utcnow()
-    if public_key_pem:
-        record.attest_key_id = key_id
-        record.attest_public_key = public_key_pem
-        record.sign_count = 0
     record.save()
     return jsonify({'secret': new_secret}), 200
 
