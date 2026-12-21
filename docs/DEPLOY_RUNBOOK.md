@@ -63,12 +63,12 @@ Prod today accepts only the built-in `hi-bob` admin key, so the shared key the
 current iOS build fetches from CloudKit **is `hi-bob`**. After this deploy, an
 install that has not registered a device secret gets `401` on every app route.
 
-- **Hard cut (recommended for 1.0 — only Ben's installs exist):**
-  `DEVICE_SECRET_DUAL_ACCEPT=0`, `LEGACY_SHARED_API_KEYS` unset. Ship the
-  registering iOS build in the same window.
-- **Rollout window:** `LEGACY_SHARED_API_KEYS=hi-bob` +
-  `DEVICE_SECRET_DUAL_ACCEPT=1`. Old builds keep working, scoped to the
-  `X-Device-ID` they send and never admin. Clear both once installs register.
+**Hard cut (the only supported prod path):** `DEVICE_SECRET_DUAL_ACCEPT=0`,
+`LEGACY_SHARED_API_KEYS` unset. Ship the registering iOS build in the same
+window. A rollout window (`DEVICE_SECRET_DUAL_ACCEPT=1` with a legacy shared
+key) is not supported in prod: it lets any unregistered device id in without
+attestation, and prod refuses to boot if any `LEGACY_SHARED_API_KEYS` entry is
+`hi-bob` or shorter than 32 characters.
 
 **Never put `hi-bob` in `API_TOKENS`** — that makes it an operator key.
 
@@ -87,7 +87,7 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 - Generate `<NEW_STRONG_KEY>` with e.g. `python -c "import secrets;print(secrets.token_urlsafe(32))"`.
   Prod refuses to boot if any `API_TOKENS` key is shorter than 32 characters.
 - `DEVICE_API_KEYS` is optional (defaults to `{}`); app auth uses `X-Device-Secret`.
-- `LEGACY_SHARED_API_KEYS` only for the rollout-window path above.
+- `LEGACY_SHARED_API_KEYS`: leave unset in prod (see the hard cut above).
 
 ### 1a. Device credentials (App Attest) — required for secret issuance in prod
 | Key | Set to | If unset |
@@ -98,8 +98,8 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
 | `APPLE_APP_ID_PREFIX` | The 10-char Apple Team ID, used in the `apple-app-site-association` document | **Boot refused** (otherwise the AASA would ship the `TEAMID` placeholder and Universal Links would not work) |
 | `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
 | `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |
-| `DEVICE_SECRET_DUAL_ACCEPT` | `1` during client rollout, `0` after | Default `0`: any install without a registered secret gets 401 on every device route |
-| `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod | Default `0`: only production attestations (AAGUID `appattest`) register |
+| `DEVICE_SECRET_DUAL_ACCEPT` | `0` (leave unset) in prod | Default `0`: any install without a registered secret gets 401 on every device route |
+| `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod; ignored under `ENV=prod` | Default `0`: only production attestations (AAGUID `appattest`) register |
 
 **Attestation environments.** TestFlight and App Store builds always attest in
 Apple's production environment (AAGUID `appattest` + 7 zero bytes) and are always
@@ -107,7 +107,7 @@ accepted. Development-signed (Xcode) builds attest in the sandbox (AAGUID
 `appattestdevelop`; `appattestsandbox` is accepted too) and are rejected with
 `development_attestation_not_allowed` unless `ATTEST_ALLOW_DEVELOPMENT=1`. Both
 are fully verified against Apple's root either way; set the flag only on a
-dev/staging backend. Any other AAGUID is rejected. The AAGUID environment, the
+dev/staging backend (it is ignored under `ENV=prod`). Any other AAGUID is rejected. The AAGUID environment, the
 authData `apple_validation_category_01` (must be `1`, OS-distributed, when sent;
 absent on older OS versions) and `apple_bundle_version_01` are stored on the
 device's secret row (`attest_environment`, `attest_validation_category`,
@@ -130,11 +130,10 @@ production for 1.0.
 The root PEMs must be in the deployed image (commit them under e.g. `certs/`) or
 mounted with `dokku storage:mount`; dokku does not persist files written at runtime.
 
-**Rollout order:** hard cut (default) = deploy with `DEVICE_SECRET_DUAL_ACCEPT=0`
+**Rollout order:** hard cut = deploy with `DEVICE_SECRET_DUAL_ACCEPT=0`
 and ship the iOS build that registers (`GET /devices/challenge` → attested
-`POST /devices/<id>/secret`, no API key) in the same window. Rollout window =
-also set `LEGACY_SHARED_API_KEYS` + `DEVICE_SECRET_DUAL_ACCEPT=1`, confirm
-installs have secrets, then unset both.
+`POST /devices/<id>/secret`, no API key) in the same window. There is no
+rollout window in prod.
 
 ### 1b. Abuse limits (defaults are fine; set the proxy count)
 | Key | Default | Prod |
@@ -180,9 +179,7 @@ ssh dokku@service.nicemohawk.com config:unset match-tracks LEGACY_SHARED_API_KEY
 ```
 This is the hard cut from section 0: dual-accept off, no legacy shared key. The
 two cert directories ship in the repo (`certs/`, see section 3), so they are in
-the image at those paths. For the rollout window instead, set
-`DEVICE_SECRET_DUAL_ACCEPT=1` and `LEGACY_SHARED_API_KEYS=hi-bob` and skip the
-`config:unset`.
+the image at those paths.
 
 ### 1c. Behavior changes current installs will notice
 - **Team codes are server-generated.** `POST /teams` ignores a client code and
@@ -306,7 +303,6 @@ Then verify:
   `401 device_auth_required`; responses carry `X-Request-ID`.
 
 ## 5. After deploy — retire the shared key
-1. If you used the rollout window: once request logs show no legacy-key
-   traffic, `dokku config:unset match-tracks LEGACY_SHARED_API_KEYS` and set
-   `DEVICE_SECRET_DUAL_ACCEPT=0`.
+1. Confirm `LEGACY_SHARED_API_KEYS` is unset and `DEVICE_SECRET_DUAL_ACCEPT=0`
+   (`dokku config:show match-tracks`).
 2. Remove the shared key from CloudKit so old builds stop fetching it.

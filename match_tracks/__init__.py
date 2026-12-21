@@ -43,6 +43,15 @@ if env == "prod":
         raise RuntimeError(
             f"ENV=prod requires every API_TOKENS key to be at least "
             f"{MINIMUM_OPERATOR_KEY_LENGTH} characters; refusing to start")
+    # The legacy shared key (the built-in `hi-bob` the old iOS build fetched)
+    # lets any unregistered device id skip attestation, so there is no
+    # rollout window in prod: any such key must be long and random.
+    if any(len(str(key)) < MINIMUM_OPERATOR_KEY_LENGTH or key == 'hi-bob'
+           for key in app.config.get('LEGACY_SHARED_API_KEYS') or ()):
+        raise RuntimeError(
+            f"ENV=prod requires every LEGACY_SHARED_API_KEYS key to be at least "
+            f"{MINIMUM_OPERATOR_KEY_LENGTH} characters and not hi-bob "
+            f"(unset it to hard-cut); refusing to start")
 
 if env == "prod":
     missing_apple_settings = [name for name in (

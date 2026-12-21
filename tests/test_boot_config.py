@@ -178,3 +178,16 @@ def test_dev_environment_honours_attest_allow_development():
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith('True')
 
+
+@pytest.mark.parametrize('legacy_keys', ('hi-bob', 'x' * 31, f'{"y" * 40},hi-bob', '["hi-bob"]'))
+def test_prod_refuses_to_boot_with_a_weak_legacy_shared_key(prod_environment, legacy_keys):
+    prod_environment['LEGACY_SHARED_API_KEYS'] = legacy_keys
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'RuntimeError' in result.stderr and 'LEGACY_SHARED_API_KEYS' in result.stderr
+
+
+def test_prod_boots_with_a_long_legacy_shared_key(prod_environment):
+    prod_environment['LEGACY_SHARED_API_KEYS'] = 'z' * 32
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
