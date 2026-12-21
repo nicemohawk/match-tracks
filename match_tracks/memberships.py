@@ -516,7 +516,7 @@ def _consume_challenge(challenge, device_id):
 
 
 def _verified_attestation(identifier_device_id, body):
-    """``(attest_key_id, attest_public_key, None)`` or ``(None, None, denial)``.
+    """``(attest_key_id, VerifiedAttestation, None)`` or ``(None, None, denial)``.
 
     Consumes the challenge first (single use, even when verification fails).
     With ``ATTEST_ALLOW_UNVERIFIED`` (non-prod only) verification is skipped and
@@ -533,18 +533,19 @@ def _verified_attestation(identifier_device_id, body):
             return None, None, (jsonify({'reason': 'challenge_invalid_or_used'}), 409)
     if unverified:
         return (key_id if isinstance(key_id, str) else None,
-                attest.UNVERIFIED_PLACEHOLDER_PUBLIC_KEY, None)
+                attest.VerifiedAttestation(attest.UNVERIFIED_PLACEHOLDER_PUBLIC_KEY, None, None, None),
+                None)
 
     app_id = attest.configured_app_id()
     if not app_id:
         # TODO(Ben): set ATTEST_APP_ID to "<TeamID>.com.nicemohawk.MatchTracker".
         return None, None, (jsonify({'reason': 'attestation_unconfigured'}), 503)
     try:
-        public_key_pem = attest.verify_attestation(key_id, attestation, challenge, app_id)
+        verified = attest.verify_attestation(key_id, attestation, challenge, app_id)
     except attest.AttestationError as failure:
         return None, None, (jsonify({'reason': 'attestation_invalid',
                                      'detail': failure.reason}), 403)
-    return key_id, public_key_pem, None
+    return key_id, verified, None
 
 
 # ISSUE a fresh App Attest challenge for this device
@@ -580,7 +581,7 @@ def issue_device_secret(identifier):
         return jsonify({'reason': 'secret_already_issued'}), 409
 
     body = request.get_json(silent=True) or {}
-    key_id, public_key_pem, attestation_denial = _verified_attestation(device_id, body)
+    key_id, verified, attestation_denial = _verified_attestation(device_id, body)
     if attestation_denial:
         return attestation_denial
 
@@ -590,7 +591,10 @@ def issue_device_secret(identifier):
         # replace a row created by a racing issuance.
         DeviceSecret(device_id=device_id, secret_hash=hash_device_secret(secret),
                      attest_key_id=key_id,
-                     attest_public_key=public_key_pem).save(force_insert=True)
+                     attest_public_key=verified.public_key_pem,
+                     attest_environment=verified.environment,
+                     attest_validation_category=verified.validation_category,
+                     attest_bundle_version=verified.bundle_version).save(force_insert=True)
     except NotUniqueError:
         return jsonify({'reason': 'secret_already_issued'}), 409
     return jsonify({'secret': secret}), 201
