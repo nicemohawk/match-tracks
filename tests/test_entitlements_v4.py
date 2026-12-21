@@ -549,6 +549,7 @@ def test_live_post_without_team_in_body_is_unchanged(client):
     response = client.post(f'/devices/{device_id}/live', headers=headers_for(device_id),
                            json={'match_uuid': new_uuid(), 'sequence': 1})
     assert response.status_code == 403  # as before: no team, no membership
+    assert response.get_json() == {'reason': 'not_a_member'}
 
 
 # --- App Store Server Notifications V2 ---------------------------------------------------

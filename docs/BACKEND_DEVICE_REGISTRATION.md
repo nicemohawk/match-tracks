@@ -45,7 +45,8 @@ per IP and per device id.
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
 
 A list, object or number where a route expects a string is refused with 400:
-`invalid_team_code` (`POST /devices/<id>/live` `team_code`), `invalid_id`
+`invalid_team_code` (`POST /devices/<id>/live` `team_code`; a live POST with no
+`team_code` at all is `403 not_a_member`, as it always was), `invalid_id`
 (`POST /matches/<uuid>/comments` `id`), `invalid_member_id`
 (`POST /teams/<code>/captain`), `invalid_name` (`PATCH /teams/<code>`).
 
