@@ -23,10 +23,6 @@ import os
 from flask import current_app, jsonify, request
 from flask_httpauth import HTTPTokenAuth
 
-# Legacy hardcoded key, kept for backward compatibility with existing
-# operator tooling that has not yet been issued a config-managed key.
-DEFAULT_API_TOKENS = {'hi-bob': 'bob'}
-
 auth = HTTPTokenAuth(scheme='APIKey')
 
 # One-shot guard so the loud dev-mode warning is logged only once per process.
@@ -65,7 +61,7 @@ def verify_token(token):
     if not token:
         return None
 
-    admin_tokens = current_app.config.get('API_TOKENS', DEFAULT_API_TOKENS)
+    admin_tokens = current_app.config.get('API_TOKENS') or {}
     if token in admin_tokens:
         return {'key': token, 'admin': True, 'device_id': None}
 
