@@ -72,7 +72,9 @@ docs/BACKEND_DEVICE_REGISTRATION.md.)
 - owner None → set owner = `effective_device_id()`; **200** `{'claimed': true, 'is_owner': true}`.
   (If the caller has no resolvable device id — admin without `X-Device-ID` — 400 `{'reason':'device_required'}`.)
 - owner == caller → idempotent **200** `{'claimed': false, 'is_owner': true}`.
-- owned by someone else, not admin → **403** `{'reason': 'already_owned'}`.
+- owned by someone else who is still an active member, not admin → **403**
+  `{'reason': 'already_owned'}`. An owner with no active membership (one who
+  left before leave handed ownership on) counts as owner None.
 - owner None and the caller is not the captain → **403** `{'reason': 'not_captain'}`.
 - owner None on a legacy team and the caller is not in `legacy_member_device_ids`
   (set by `migrate_v3`) → **403** `{'reason': 'not_original_member'}`. Teams
