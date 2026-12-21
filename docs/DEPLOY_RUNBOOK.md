@@ -4,7 +4,7 @@ Covers the stacked local branches up to `feature/claude_cli_ugc-export-observabi
 The backend **fails closed**: under `ENV=prod` it refuses to boot unless
 `API_TOKENS`, `MONGO_URL`, `ATTEST_APP_ID`, `ATTEST_APPLE_ROOT_CERTS_PATH`,
 `ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, `APPLE_APP_ID_PREFIX` and `APP_STORE_URL`
-are set (and both cert paths exist), and the built-in `hi-bob` admin default is
+are set (and both cert paths exist) and `TRUSTED_PROXY_COUNT` is at least 1, and the built-in `hi-bob` admin default is
 gone. Do the steps below **before** deploying, or the app will crash-loop on
 boot. Nothing here has been applied to prod — these are for Ben.
 
@@ -134,7 +134,7 @@ installs have secrets, then unset both.
 ### 1b. Abuse limits (defaults are fine; set the proxy count)
 | Key | Default | Prod |
 |---|---|---|
-| `TRUSTED_PROXY_COUNT` | `0` | **`1`** (behind dokku's nginx) — otherwise every client shares nginx's IP and the rate limiter throttles everyone together |
+| `TRUSTED_PROXY_COUNT` | `0` | **`1`**: exactly the number of proxies in front of gunicorn (dokku's nginx is one). Prod refuses to boot below 1: at 0 every client shares nginx's IP and the rate limiter throttles everyone together. Never set it higher than the real hop count: the extra `X-Forwarded-For` entries are client-written, so a client could choose its own IP to dodge the limiter or drain a victim IP's failed-auth budget |
 | `MAX_CONTENT_LENGTH` | `2097152` (2 MiB) | default (every route except the two uploads) |
 | `MAX_UPLOAD_CONTENT_LENGTH` | `16777216` (16 MiB) | default (session and field uploads only: room for batched offline uploads) |
 | `MAX_TRACK_POINTS` | `50000` | default |

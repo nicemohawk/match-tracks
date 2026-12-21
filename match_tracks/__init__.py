@@ -51,6 +51,12 @@ if env == "prod":
         raise RuntimeError(
             "ENV=prod requires existing certificate paths for "
             + ", ".join(missing_certificate_paths) + "; refusing to start")
+    if (app.config.get('TRUSTED_PROXY_COUNT') or 0) < 1:
+        # Behind dokku's nginx, 0 makes every client share nginx's address, so
+        # one IP's failed-auth budget would be everyone's.
+        raise RuntimeError(
+            "ENV=prod requires TRUSTED_PROXY_COUNT >= 1 (the number of proxies in "
+            "front of gunicorn); refusing to start")
 
 trusted_proxy_count = app.config.get('TRUSTED_PROXY_COUNT') or 0
 if trusted_proxy_count > 0:
