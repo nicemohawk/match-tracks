@@ -582,8 +582,11 @@ def _verified_attestation(identifier_device_id, body):
     try:
         verified = attest.verify_attestation(key_id, attestation, challenge, app_id)
     except attest.AttestationError as failure:
-        return None, None, (jsonify({'reason': 'attestation_invalid',
-                                     'detail': failure.reason}), 403)
+        # The verifier's reason is for operators only: returned, it would tell a
+        # forger which check their attestation failed.
+        current_app.logger.warning('attestation_invalid for device %s: %s',
+                                   identifier_device_id, failure.reason)
+        return None, None, (jsonify({'reason': 'attestation_invalid'}), 403)
     return verified.key_id, verified, None
 
 

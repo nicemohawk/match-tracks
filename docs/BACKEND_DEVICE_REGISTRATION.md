@@ -26,7 +26,9 @@ else `400 invalid_device_id`.
    `201 {secret}`. Store the secret in the Keychain; it is returned once.
 5. Send `X-Device-ID` + `X-Device-Secret` on every later request.
 
-Errors: `400 attestation_required`, `403 attestation_invalid` (+`detail`),
+Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
+`{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
+only, so there is no `detail` key any more),
 `409 challenge_invalid_or_used` (expired/replayed/other device),
 `409 secret_already_issued`, `503 attestation_unconfigured` (server missing
 `ATTEST_APP_ID`). Development-signed (Xcode) builds attest in Apple's sandbox
