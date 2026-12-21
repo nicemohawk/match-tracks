@@ -10,14 +10,15 @@ from flask import Blueprint, current_app, jsonify, request
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal
 from match_tracks.memberships import actor_denial
-from match_tracks.models import ContentReport
+from match_tracks.models import ContentReport, MatchComment, MatchEvent
 from match_tracks.rate_limit import rate_limited
 
 reports_blueprint = Blueprint('reports', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
-ALLOWED_TARGET_TYPES = {'match_event', 'coach_annotation', 'team_name',
-                        'team_member', 'other'}
+ALLOWED_TARGET_TYPES = {'match_event', 'match_comment', 'coach_annotation',
+                        'team_name', 'team_member', 'other'}
+REVIEW_ACTIONS = {'hide', 'dismiss'}
 
 
 def _report_json(report):
@@ -93,6 +94,33 @@ def list_reports():
     return jsonify({'reports': [_report_json(report) for report in reports]})
 
 
+def _hide_reported_content(report, reviewer, now):
+    """Hide what the report points at; None on success, else (response, 4xx).
+
+    ``match_comment`` hides the comment; ``match_event`` hides the whole event
+    (including its note); ``coach_annotation`` blanks only the event's
+    ``coach_label``. Other target types have nothing hideable.
+    """
+    if report.target_type == 'match_comment':
+        content = MatchComment.objects(uuid=report.target_id).first() if report.target_id else None
+        if content is None:
+            return jsonify({'reason': 'content_not_found'}), 404
+        content.hidden_at, content.hidden_by = now, reviewer
+    elif report.target_type in ('match_event', 'coach_annotation'):
+        content = (MatchEvent.objects(event_uuid=str(report.target_id).lower()).first()
+                   if report.target_id else None)
+        if content is None:
+            return jsonify({'reason': 'content_not_found'}), 404
+        if report.target_type == 'match_event':
+            content.hidden_at, content.hidden_by = now, reviewer
+        else:
+            content.coach_label_hidden_at, content.coach_label_hidden_by = now, reviewer
+    else:
+        return jsonify({'reason': 'hide_not_supported'}), 400
+    content.save()
+    return None
+
+
 # REVIEW a report (operator)
 @reports_blueprint.route('/reports/<report_id>/review', methods=['POST'])
 @auth.login_required
@@ -106,9 +134,20 @@ def review_report(report_id):
     if report is None:
         return jsonify({'reason': 'report_not_found'}), 404
 
+    action = (request.get_json(silent=True) or {}).get('action', 'dismiss')
+    if action not in REVIEW_ACTIONS:
+        return jsonify({'reason': 'invalid_action'}), 400
+
     admin_key = current_principal().get('key')
-    report.status = 'reviewed'
-    report.reviewed_at = datetime.utcnow()
-    report.reviewed_by = (current_app.config.get('API_TOKENS') or {}).get(admin_key, 'admin')
+    reviewer = (current_app.config.get('API_TOKENS') or {}).get(admin_key, 'admin')
+    now = datetime.utcnow()
+
+    if action == 'hide':
+        hide_denial = _hide_reported_content(report, reviewer, now)
+        if hide_denial:
+            return hide_denial
+    report.status = 'actioned' if action == 'hide' else 'reviewed'
+    report.reviewed_at = now
+    report.reviewed_by = reviewer
     report.save()
     return jsonify(_report_json(report))

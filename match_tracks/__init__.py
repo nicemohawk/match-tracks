@@ -61,6 +61,7 @@ from match_tracks.seeding import seeding_blueprint
 from match_tracks.events import events_blueprint
 from match_tracks.teams import teams_blueprint
 from match_tracks.reports import reports_blueprint
+from match_tracks.blocks import blocks_blueprint
 
 from match_tracks.auth import reject_invalid_device_ids
 app.before_request(reject_invalid_device_ids)
@@ -76,3 +77,4 @@ app.register_blueprint(seeding_blueprint)
 app.register_blueprint(events_blueprint)
 app.register_blueprint(teams_blueprint)
 app.register_blueprint(reports_blueprint)
+app.register_blueprint(blocks_blueprint)
