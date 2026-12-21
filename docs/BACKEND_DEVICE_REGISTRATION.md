@@ -1,78 +1,62 @@
-# Device credential: what #15 ships, the gaps, and the migration (for the iOS session)
+# Device registration and authentication — client contract
 
-Goal: make a per-device secret the **only** credential for app traffic, retiring
-the shared CloudKit API key (today an **admin** token that reads/writes any
-team). This reconciles the design with the code already merged in #15 — we are
-not designing from scratch.
+Status: built on `feature/claude_cli_ugc-export-observability` (not deployed).
+Only the iOS app registers and calls the server; the watch app and widgets
+never do.
 
-## What #15 already has
+## Credentials
+| Caller | Sends | Notes |
+|---|---|---|
+| iOS app (normal) | `X-Device-ID: <UUID>` + `X-Device-Secret: <secret>` | **No `Authorization` header.** |
+| iOS app, legacy build, rollout only | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`; scoped to that device id, never admin. |
+| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`. Ignored on app routes. |
 
-- Model `DeviceSecret { device_id (pk), secret_hash, created_at }` —
-  `match_tracks/models.py`. Only the SHA-256 hash is stored (`hash_device_secret`
-  in `auth.py`); the plaintext is returned once and kept in the Keychain.
-- `POST /devices/{id}/secret` (`memberships.py`, `issue_device_secret`): issues a
-  `secrets.token_urlsafe(32)` once; `409 secret_already_issued` thereafter. Gated
-  by `actor_denial(id)` (admin key, or the acting device via `X-Device-ID`).
-- `require_device_secret(device_id)` (`auth.py`): requires a matching
-  `X-Device-Secret` header; `401 device_secret_required` / `403 device_secret_invalid`.
-  **Admin keys bypass it.**
-- Enforced **only** on V3 §2–§6 team-management writes (`teams.py`, via
-  `_acting_secret_denial`): lineup, next, members, roles, captain, code, name.
+`X-Device-ID` must be a hyphenated UUID (any case; iOS `uuidString` is fine),
+else `400 invalid_device_id`.
 
-## Gaps before it can be the only credential
+## Registration (fresh install, no credentials needed)
+1. Generate an App Attest key: `DCAppAttestService.generateKey()` → `keyId`.
+2. `GET /devices/challenge` with `X-Device-ID` → `{challenge, expires_at}` (5 min, single use, bound to that device id).
+3. `clientDataHash = SHA256(challenge string as UTF-8 bytes)`; `attestKey(keyId, clientDataHash)` → attestation.
+4. `POST /devices/<device_id>/secret` with `X-Device-ID` and body
+   `{key_id: base64(keyId), attestation: base64(attestation), challenge}` →
+   `201 {secret}`. Store the secret in the Keychain; it is returned once.
+5. Send `X-Device-ID` + `X-Device-Secret` on every later request.
 
-1. **Enforcement is partial.** The secret is required on team writes only. These
-   device routes still accept just the API key (i.e. the shared key today):
-   `POST /devices/{id}/sessions`, `/fields`, `/live`, `/receipt`, event
-   annotation, and the device reads we just locked to `actor_denial`
-   (`GET /devices/{id}/`, `/sessions`, `/fields`). → Require `X-Device-Secret`
-   for every device-authenticated call, reads included, not just §2–§6.
-2. **Admin bypass + shared key = hole.** `require_device_secret` lets any admin
-   principal through, and the shared CloudKit key is currently an admin token, so
-   the secret adds nothing for app traffic until the app stops sending an admin
-   key. The app must authenticate as a *device*, never admin.
-3. **Issuance is unprotected.** `POST /devices/{id}/secret` is gated only by
-   `actor_denial`. With the shared admin key, anyone can mint a secret for **any**
-   `device_id` — and because it is one-shot, an attacker can pre-claim or grief
-   real device ids (claim the id first → the real device gets 409 forever). Needs
-   proof the caller is a genuine install: **Apple App Attest** on issuance (verify
-   the attestation chain to Apple's App Attest Root CA, rpId ==
-   SHA-256(`<TEAMID>.com.nicemohawk.MatchTracker`), a server-issued one-time
-   challenge, counter 0). Store `attest_key_id` + `attest_public_key` on
-   `DeviceSecret` for later assertion checks.
-4. **No rotation or revocation.** One-shot 409 means a lost/rotated Keychain
-   entry can never get a new secret, and a leaked secret can't be killed. Add:
-   - `POST /devices/{id}/secret/rotate` — authenticate with the current secret
-     (or a fresh attestation) → new secret, old invalidated.
-   - `DELETE /devices/{id}/secret` (admin) → `revoked_at`; device must re-attest.
-     (The `DELETE /devices/{id}` cascade already clears `device_secrets`.)
-   Add `rotated_at`, `revoked_at` to the model.
+Errors: `400 attestation_required`, `403 attestation_invalid` (+`detail`),
+`409 challenge_invalid_or_used` (expired/replayed/other device),
+`409 secret_already_issued`, `503 attestation_unconfigured` (server missing
+`ATTEST_APP_ID`). Development-signed (Xcode) builds attest in Apple's sandbox
+and are rejected unless the server sets `ATTEST_ALLOW_DEVELOPMENT=1`;
+TestFlight/App Store builds always work. Both bootstrap routes are rate-limited
+per IP and per device id.
 
-## Issuance flow to implement (extends `POST /devices/{id}/secret`)
+## Errors on app routes
+| Status | `reason` | Meaning |
+|---|---|---|
+| 401 | `device_auth_required` | No secret (and no accepted legacy key) |
+| 403 | `device_secret_invalid` | Wrong secret |
+| 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
+| 403 | `not_your_device` | Path device id ≠ authenticated device |
 
-1. `GET /devices/challenge` → one-time nonce, short TTL. Rate-limit 10/hr per
-   device id, 60/hr per IP (reuse the invite-join limiter).
-2. `POST /devices/{id}/secret` body gains `{key_id, attestation, challenge}`;
-   server verifies App Attest (above) before issuing. Replayed challenge → 409.
-   Keep the current actor/`X-Device-ID` check as a second factor.
+## Rotation and revocation
+- `POST /devices/<id>/secret/rotate` with the current secret (or a fresh
+  attestation in the body if the secret is lost) → `200 {secret}`; the old one
+  stops working immediately.
+- Operators revoke with `DELETE /devices/<id>/secret` (admin key) → the device
+  gets `403 device_secret_revoked` on every route and on rotate; re-issue
+  returns `409 secret_already_issued`. Revocation is meant for abuse, so there is no self-recovery and no
+  un-revoke route yet; a reinstall with a new device id registers fresh.
+- A lost secret (not revoked) is recovered with rotate + a fresh attestation.
 
-Phase 2 (optional): App Attest **assertions** (app signs the request, server
-verifies against the stored public key with a monotonic counter) on high-value
-writes — `receipt`, annotation.
+## Not built yet (post-launch)
+- Per-request App Attest assertions and `sign_count` tracking (field exists).
+- Apple receipt (`attStmt.receipt`) validation / fraud metric.
 
-## Migration for installs that only have the shared key
-
-1. **Demote the shared key now** from admin → a limited device-scoped principal
-   (never in `API_TOKENS`). Urgent and independent of the rest: a leaked shared
-   key must not read every team.
-2. **Dual-accept window:** accept both the demoted shared key and
-   `X-Device-Secret`. New builds call `GET /devices/challenge` + register on first
-   launch and switch to the secret; old builds keep working on the demoted key.
-   Existing installs with no secret bootstrap one via the attested issuance.
-3. **Sunset:** once shared-key traffic ages out (watch request logs by build),
-   stop accepting it. Track to a dated plan, not indefinitely.
-
-## Needs Ben / ops
-- Ship the **Apple App Attest Root CA** PEM in the deploy env (parallels the
-  entitlement root-cert gap; `cryptography` is now in the Pipfile).
-- Pick the shared-key sunset date.
+## Migration from the shared key
+Hard cut is recommended for 1.0 (only Ben's installs exist): deploy with
+`DEVICE_SECRET_DUAL_ACCEPT=0` and `LEGACY_SHARED_API_KEYS` empty, and ship the
+registering iOS build. If a rollout window is needed instead: set
+`LEGACY_SHARED_API_KEYS` to the old CloudKit key and `DEVICE_SECRET_DUAL_ACCEPT=1`,
+ship the build, then clear both. The old key must not stay in `API_TOKENS`,
+where it would be an operator (admin) key.

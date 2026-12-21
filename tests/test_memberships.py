@@ -12,13 +12,13 @@ from datetime import datetime
 
 from flask import jsonify
 
-from match_tracks.auth import auth, effective_device_id
+from match_tracks.auth import auth, device_auth_required, effective_device_id
 from match_tracks.memberships import is_member
 from match_tracks.models import DeviceTeamMembership, Player, Team
 from tests.helpers import create_team
 
 
-def _register_effective_device_id_route(app):
+def _register_effective_device_id_route(app, decorator=None):
     """Register a throwaway route that echoes effective_device_id()."""
     name = f'effective_device_id_route_{uuid_module.uuid4().hex}'
     path = f'/__test__/{name}/'
@@ -27,7 +27,7 @@ def _register_effective_device_id_route(app):
         return jsonify({'effective_device_id': effective_device_id()})
 
     view.__name__ = name
-    handler = auth.login_required(view)
+    handler = (decorator or auth.login_required)(view)
     app.add_url_rule(path, endpoint=name, view_func=handler, methods=['GET'])
     return path
 
@@ -144,7 +144,7 @@ def test_delete_membership_removes_and_is_idempotent(client, device_key):
 # --- actor rule --------------------------------------------------------------
 
 def test_actor_rule_forbids_other_device_for_post_get_delete(client, device_key):
-    device_a_headers = device_key('memtest-actor-a-key', 'memtest-actor-a')
+    device_a_headers = device_key('memtest-actor-a-key', '8b3beed1-8e6a-5669-aba5-4468e3689ac6')
     device_b_uuid = 'ac927c7d-822b-599c-906f-b9892ecc433e'
 
     post_response = client.post(f'/devices/{device_b_uuid}/teams',
@@ -162,11 +162,11 @@ def test_actor_rule_forbids_other_device_for_post_get_delete(client, device_key)
     assert delete_response.get_json() == {'reason': 'not_your_device'}
 
 
-def test_actor_rule_admin_may_act_for_any_device(client, admin_headers):
+def test_actor_rule_admin_key_cannot_act_for_any_device(client, bare_client, admin_headers):
     device_uuid = 'b9872de8-b815-56ef-87f2-81ddff67fcb4'
-    response = client.post(f'/devices/{device_uuid}/teams',
-                            json={'team_code': create_team(client)}, headers=admin_headers)
-    assert response.status_code == 201
+    response = bare_client.post(f'/devices/{device_uuid}/teams',
+                                json={'team_code': create_team(client)}, headers=admin_headers)
+    assert response.status_code == 401
 
 
 def test_effective_device_id_admin_with_x_device_id_header_acts_as_that_device(
@@ -185,16 +185,18 @@ def test_effective_device_id_admin_without_header_is_none(app, client, admin_hea
     assert response.get_json()['effective_device_id'] is None
 
 
-def test_effective_device_id_device_key_header_mismatch_returns_none(app, client, device_key):
-    path = _register_effective_device_id_route(app)
-    headers = device_key('memtest-mismatch-key', 'memtest-real-device')
+def test_device_key_for_another_device_is_refused(app, bare_client, device_key):
+    app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
+    path = _register_effective_device_id_route(app, device_auth_required)
+    device_key('memtest-mismatch-key', '724b2944-dd74-5cfd-a91b-76c7d6552e4f')
 
-    response = client.get(path, headers={**headers, 'X-Device-ID': '46872e78-9c89-5d2b-8658-a32f21ab3946'})
-    assert response.get_json()['effective_device_id'] is None
+    response = bare_client.get(path, headers={'Authorization': 'APIKey memtest-mismatch-key',
+                                              'X-Device-ID': '46872e78-9c89-5d2b-8658-a32f21ab3946'})
+    assert response.status_code == 401
 
 
 def test_effective_device_id_device_key_header_agrees(app, client, device_key):
-    path = _register_effective_device_id_route(app)
+    path = _register_effective_device_id_route(app, device_auth_required)
     headers = device_key('memtest-agree-key', 'edb004f7-82fc-51cf-9819-85326955bf0a')
 
     response = client.get(path, headers={**headers, 'X-Device-ID': 'edb004f7-82fc-51cf-9819-85326955bf0a'})

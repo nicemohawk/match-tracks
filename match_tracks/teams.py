@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import memberships, payload_limits
-from match_tracks.auth import auth, effective_device_id, require_device_secret
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.models import (DeviceTeamMembership, JoinRequest, Match,
                                  Player, Team, TeamLineup, TeamNext)
 from match_tracks.privacy import consent_blocked, player_display_name
@@ -54,11 +54,6 @@ def _resolve_team_or_404(code):
     return Team.objects(code=canonical).first(), canonical
 
 
-def _acting_secret_denial():
-    """Require the acting device's secret for a §2–§6 write (admin bypasses)."""
-    return require_device_secret(effective_device_id())
-
-
 # --- §2 the team -----------------------------------------------------------
 
 def _members_payload(team, canonical, viewer_device_id):
@@ -95,7 +90,7 @@ def _etag_for(body):
 
 
 @teams_blueprint.route('/teams/<code>', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_team(code):
     team, canonical = _resolve_team_or_404(code)
@@ -133,7 +128,7 @@ def _valid_team_name(name):
 
 
 @teams_blueprint.route('/teams/<code>', methods=['PUT'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def put_team(code):
     team, canonical = _resolve_team_or_404(code)
@@ -143,9 +138,6 @@ def put_team(code):
     denial = memberships.require_member(canonical)
     if denial:
         return denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     json_data = request.get_json(silent=True) or {}
     name = json_data.get('name')
@@ -157,9 +149,7 @@ def put_team(code):
     # collapses into the captain check — a later player is refused.
     memberships.ensure_team_roles(canonical)
     is_captain = memberships.role_of(effective_device_id(), canonical) == 'captain'
-    principal = memberships.current_principal()
-    is_admin = bool(principal and principal.get('admin'))
-    if not (is_captain or is_admin):
+    if not is_captain:
         return jsonify({'reason': 'not_captain'}), 403
 
     team.name = name
@@ -170,15 +160,12 @@ def put_team(code):
 # --- §2 per-device typed name ----------------------------------------------
 
 @teams_blueprint.route('/devices/<identifier>/player', methods=['PUT'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def put_device_player(identifier):
     denial = memberships.actor_denial(identifier)
     if denial:
         return denial
-    secret_denial = require_device_secret(identifier)
-    if secret_denial:
-        return secret_denial
 
     json_data = request.get_json(silent=True) or {}
     player_name = json_data.get('player_name')
@@ -199,7 +186,7 @@ def put_device_player(identifier):
 # --- §3 members ------------------------------------------------------------
 
 @teams_blueprint.route('/teams/<code>/members/<member_id>', methods=['DELETE'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def remove_member(code, member_id):
     team, canonical = _resolve_team_or_404(code)
@@ -208,9 +195,6 @@ def remove_member(code, member_id):
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     row = memberships.membership_by_member_id(canonical, member_id)
     if row is None:
@@ -224,7 +208,7 @@ def remove_member(code, member_id):
 
 
 @teams_blueprint.route('/teams/<code>/members/<member_id>/restore', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def restore_member(code, member_id):
     team, canonical = _resolve_team_or_404(code)
@@ -233,9 +217,6 @@ def restore_member(code, member_id):
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     row = memberships.membership_by_member_id(canonical, member_id)
     if row is None:
@@ -250,7 +231,7 @@ def restore_member(code, member_id):
 
 
 @teams_blueprint.route('/teams/<code>/captain', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def hand_over_captain(code):
     team, canonical = _resolve_team_or_404(code)
@@ -259,9 +240,6 @@ def hand_over_captain(code):
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     json_data = request.get_json(silent=True) or {}
     new_captain = memberships.membership_by_member_id(canonical, json_data.get('member_id'))
@@ -280,7 +258,7 @@ def hand_over_captain(code):
 
 
 @teams_blueprint.route('/teams/<code>/members/<member_id>/role', methods=['PUT'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def set_member_role(code, member_id):
     team, canonical = _resolve_team_or_404(code)
@@ -289,9 +267,6 @@ def set_member_role(code, member_id):
     denial = memberships.require_member(canonical)
     if denial:
         return denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     json_data = request.get_json(silent=True) or {}
     new_role = json_data.get('role')
@@ -306,11 +281,9 @@ def set_member_role(code, member_id):
 
     # Captain may set anyone; anyone may set their own role.
     acting = effective_device_id()
-    principal = memberships.current_principal()
-    is_admin = bool(principal and principal.get('admin'))
     acting_is_captain = memberships.role_of(acting, canonical) == 'captain'
     acting_self = acting is not None and acting == row.device_id
-    if not (is_admin or acting_is_captain or acting_self):
+    if not (acting_is_captain or acting_self):
         return jsonify({'reason': 'not_allowed'}), 403
 
     if row.role == 'captain':
@@ -323,7 +296,7 @@ def set_member_role(code, member_id):
 
 
 @teams_blueprint.route('/teams/<code>/code', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def rotate_code(code):
     team, canonical = _resolve_team_or_404(code)
@@ -332,9 +305,6 @@ def rotate_code(code):
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     new_code = memberships.generate_unique_team_code()
     old_advertised = memberships.advertised_code(team)
@@ -371,7 +341,7 @@ def _if_match_conflict(existing_updated_at):
 
 
 @teams_blueprint.route('/teams/<code>/lineup', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_lineup(code):
     team, canonical = _resolve_team_or_404(code)
@@ -425,7 +395,7 @@ def _is_unit(value):
 
 
 @teams_blueprint.route('/teams/<code>/lineup', methods=['PUT'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def put_lineup(code):
     team, canonical = _resolve_team_or_404(code)
@@ -434,9 +404,6 @@ def put_lineup(code):
     role_denial = memberships.require_coach_or_captain(canonical)
     if role_denial:
         return role_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     json_data = request.get_json(silent=True) or {}
     try:
@@ -462,7 +429,7 @@ def put_lineup(code):
 
 
 @teams_blueprint.route('/teams/<code>/next', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_next(code):
     team, canonical = _resolve_team_or_404(code)
@@ -506,7 +473,7 @@ def _clean_next_entries(raw_entries):
 
 
 @teams_blueprint.route('/teams/<code>/next', methods=['PUT'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def put_next(code):
     team, canonical = _resolve_team_or_404(code)
@@ -515,9 +482,6 @@ def put_next(code):
     role_denial = memberships.require_coach_or_captain(canonical)
     if role_denial:
         return role_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     json_data = request.get_json(silent=True) or {}
     try:
@@ -564,7 +528,7 @@ def _match_player_row(match, member_id, player_name):
 
 
 @teams_blueprint.route('/teams/<code>/matches', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_team_matches(code):
     team, canonical = _resolve_team_or_404(code)
@@ -672,7 +636,7 @@ def apple_app_site_association():
 # --- §7 minors join requests -----------------------------------------------
 
 @teams_blueprint.route('/teams/<code>/requests', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def list_join_requests(code):
     team, canonical = _resolve_team_or_404(code)
@@ -694,7 +658,7 @@ def list_join_requests(code):
 
 
 @teams_blueprint.route('/teams/<code>/requests/<member_id>', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def decide_join_request(code, member_id):
     team, canonical = _resolve_team_or_404(code)
@@ -703,9 +667,6 @@ def decide_join_request(code, member_id):
     captain_denial = memberships.require_captain(canonical)
     if captain_denial:
         return captain_denial
-    secret_denial = _acting_secret_denial()
-    if secret_denial:
-        return secret_denial
 
     req = JoinRequest.objects(team_code=canonical, member_id=member_id).first()
     if req is None:

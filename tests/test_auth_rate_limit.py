@@ -11,7 +11,8 @@ import uuid
 
 from flask import jsonify
 
-from match_tracks.auth import auth, current_principal, principal_may_read_team
+from match_tracks.auth import (auth, current_principal, device_auth_required,
+                              principal_may_read_team)
 from match_tracks.models import Player
 from match_tracks.rate_limit import rate_limited, reset_rate_limiter
 
@@ -20,18 +21,18 @@ def _unique_name(prefix):
     return f'{prefix}_{uuid.uuid4().hex}'
 
 
-def _register_protected_route(app, methods=('GET',)):
-    """Register a throwaway route requiring auth.login_required."""
+def _register_protected_route(app, methods=('GET',), decorator=None):
+    """Register a throwaway route requiring auth.login_required (or `decorator`)."""
     name = _unique_name('route')
     path = f'/__test__/{name}/'
 
     def view():
         principal = current_principal()
-        return jsonify({'key': principal['key'], 'admin': principal['admin'],
+        return jsonify({'key': principal.get('key'), 'admin': principal['admin'],
                          'device_id': principal['device_id']})
 
     view.__name__ = name
-    handler = auth.login_required(view)
+    handler = (decorator or auth.login_required)(view)
     app.add_url_rule(path, endpoint=name, view_func=handler, methods=list(methods))
     return path
 
@@ -73,22 +74,22 @@ def test_missing_header_is_rejected(app, client):
     assert response.status_code == 401
 
 
-def test_device_key_principal_carries_device_id(app, client, device_key):
-    path = _register_protected_route(app)
-    headers = device_key('device-key-123', 'device-uuid-abc')
+def test_device_principal_carries_device_id(app, client, device_key):
+    path = _register_protected_route(app, decorator=device_auth_required)
+    headers = device_key('device-key-123', '1d09dd3b-5f1e-5796-9055-781b1ba5c04e')
     response = client.get(path, headers=headers)
     assert response.status_code == 200
     body = response.get_json()
     assert body['admin'] is False
-    assert body['device_id'] == 'device-uuid-abc'
+    assert body['device_id'] == '1d09dd3b-5f1e-5796-9055-781b1ba5c04e'
 
 
 # --- Team scoping --------------------------------------------------------
 
-def test_admin_may_read_any_team(app):
+def test_admin_principal_has_no_team_read_access(app):
     with app.app_context():
         principal = {'key': 'hi-bob', 'admin': True, 'device_id': None}
-        assert principal_may_read_team(principal, 'ANY-TEAM') is True
+        assert principal_may_read_team(principal, 'ANY-TEAM') is False
 
 
 def test_device_on_team_may_read_own_team(app):
@@ -142,7 +143,7 @@ def test_rate_limit_disabled_bypasses_limiting(app, client, admin_headers):
 def test_rate_limit_buckets_are_per_key(app, client, admin_headers, device_key):
     app.config['RATE_LIMIT_WRITE_PER_MINUTE'] = 1
     path = _register_rate_limited_route(app, 'write')
-    device_headers = device_key('other-device-key', 'other-device-uuid')
+    device_headers = device_key('other-device-key', '69ae544c-20dd-5619-8c41-09fa762d260a')
 
     first_response = client.post(path, headers=admin_headers)
     second_response_same_key = client.post(path, headers=admin_headers)
@@ -207,13 +208,15 @@ def test_dev_mode_accepts_any_key_as_admin(app):
 
 
 def test_dev_mode_preserves_real_identity_of_known_keys(app, device_key):
-    """Configured device keys keep their device identity even with dev mode on."""
+    """Configured device keys keep their device identity (never admin) even with dev mode on."""
     app.config['DEV_ACCEPT_ANY_API_KEY'] = True
+    app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
     device_uuid = '11111111-2222-3333-4444-555555555555'
-    headers = device_key('a-real-device-key', device_uuid)
-    path = _register_protected_route(app)
+    device_key('a-real-device-key', device_uuid)
+    path = _register_protected_route(app, decorator=device_auth_required)
     try:
-        resp = app.test_client().get(path, headers=headers)
+        resp = app.test_client().get(path, headers={
+            'Authorization': 'APIKey a-real-device-key', 'X-Device-ID': device_uuid})
         assert resp.status_code == 200
         body = resp.get_json()
         assert body['admin'] is False

@@ -11,7 +11,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 
 from match_tracks import blocks, entitlements, memberships
-from match_tracks.auth import auth, current_principal, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.models import Match, MatchComment, Player
 from match_tracks.privacy import display_name, player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -56,16 +56,13 @@ def _comment_access_denial(match):
     """None when the caller may see this match's comments; else (response, 403).
 
     Team matches are scoped to team members. Team-less matches have no
-    members, so only the match's own device (or an admin) may touch their
+    members, so only the match's own device may touch their
     comments — otherwise any authenticated device could read or write another
     player's private per-match chat.
     """
     if match.team_code:
         return memberships.require_member(match.team_code)
 
-    principal = current_principal()
-    if principal and principal.get('admin'):
-        return None
     if effective_device_id() == match.device_id:
         return None
     return jsonify({'reason': 'not_a_member'}), 403
@@ -73,7 +70,7 @@ def _comment_access_denial(match):
 
 # LIST comments for a match (oldest first, paginated)
 @comments_blueprint.route('/matches/<match_uuid>/comments', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def list_comments(match_uuid):
     """Return the match's comments oldest-first, excluding soft-deleted rows.
@@ -113,7 +110,7 @@ def list_comments(match_uuid):
 
 # POST a new comment (idempotent by id)
 @comments_blueprint.route('/matches/<match_uuid>/comments', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('comment')
 def post_comment(match_uuid):
     """Create a comment on a match, idempotently by client-supplied id.

@@ -9,7 +9,7 @@ from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import field_service, payload_limits
-from match_tracks.auth import auth, current_principal, effective_device_id
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.memberships import (actor_denial, advertised_code,
                                        generate_unique_team_code, log_audit)
 from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
@@ -56,7 +56,7 @@ def consent_blocked(player, team):
 
 # RECORD guardian consent
 @privacy_blueprint.route('/devices/<identifier>/consent', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def record_consent(identifier):
     denial = actor_denial(identifier)
@@ -80,7 +80,7 @@ def record_consent(identifier):
 
 # CREATE a team explicitly (the only way to set requires_consent)
 @privacy_blueprint.route('/teams', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def create_team():
     json_data = request.get_json(silent=True) or {}
@@ -99,7 +99,7 @@ def create_team():
     if limit_denial:
         return limit_denial
 
-    # Actor is the acting device (None for an admin without X-Device-ID).
+    # Actor is the authenticated acting device.
     team = Team(code=generate_unique_team_code(),
                 name=json_data.get('name'),
                 requires_consent=bool(json_data.get('requires_consent', False)),
@@ -122,13 +122,8 @@ MAX_IDEMPOTENCY_KEY_LENGTH = 128
 
 
 def _idempotency_scope():
-    """Keys are per caller: the acting device, else the admin key's label."""
-    device_id = effective_device_id()
-    if device_id:
-        return 'device:%s' % device_id
-    principal = current_principal() or {}
-    label = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
-    return 'admin:%s' % label
+    """Keys are per acting device."""
+    return 'device:%s' % effective_device_id()
 
 
 def _replay_idempotent_team(record):
@@ -148,7 +143,7 @@ def _team_json(team):
 
 # DELETE a device and everything it contributed (compliance path — never rate-limited)
 @privacy_blueprint.route('/devices/<device_id>', methods=['DELETE'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def delete_device_data(device_id):
     denial = actor_denial(device_id)
@@ -256,7 +251,7 @@ def _document_json(document, exclude=()):
 
 # EXPORT everything the server holds about one device
 @privacy_blueprint.route('/devices/<identifier>/export', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def export_device_data(identifier):
     denial = actor_denial(identifier)

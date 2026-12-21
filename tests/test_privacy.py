@@ -74,7 +74,7 @@ def test_consent_missing_acknowledged_returns_400(client, device_key):
 
 
 def test_consent_actor_rule_forbids_other_device(client, device_key):
-    device_a_headers = device_key('privtest-consent-a-key', 'privtest-consent-a')
+    device_a_headers = device_key('privtest-consent-a-key', '83d3fcb9-4713-57b0-89c8-552516e45d05')
 
     response = client.post('/devices/0dc2f9ac-a8c2-5978-b8f3-5fac2ab18607/consent',
                             json={'acknowledged': True}, headers=device_a_headers)
@@ -84,17 +84,17 @@ def test_consent_actor_rule_forbids_other_device(client, device_key):
 
 # --- POST /teams ---------------------------------------------------------
 
-def test_create_team_new_stores_requires_consent(client, admin_headers):
+def test_create_team_new_stores_requires_consent(client, device_headers):
     response = client.post('/teams', json={'name': 'Privacy Team',
-                                            'requires_consent': True}, headers=admin_headers)
+                                            'requires_consent': True}, headers=device_headers)
     assert response.status_code == 201
     body = response.get_json()['team']
     assert body == {'code': body['code'], 'name': 'Privacy Team', 'requires_consent': True}
 
 
-def test_create_team_ignores_supplied_code_and_mints_server_code(app, client, admin_headers):
+def test_create_team_ignores_supplied_code_and_mints_server_code(app, client, device_headers):
     response = client.post('/teams', json={'code': 'my-chosen-code', 'name': 'Chosen'},
-                           headers=admin_headers)
+                           headers=device_headers)
     assert response.status_code == 201
     code = response.get_json()['team']['code']
     assert code != 'my-chosen-code'
@@ -104,28 +104,28 @@ def test_create_team_ignores_supplied_code_and_mints_server_code(app, client, ad
     assert Team.objects(code='my-chosen-code').first() is None
 
 
-def test_create_team_without_code_succeeds_and_codes_are_unique(client, admin_headers):
-    first = client.post('/teams', json={'name': 'No Code'}, headers=admin_headers)
-    second = client.post('/teams', json={'name': 'No Code'}, headers=admin_headers)
+def test_create_team_without_code_succeeds_and_codes_are_unique(client, device_headers):
+    first = client.post('/teams', json={'name': 'No Code'}, headers=device_headers)
+    second = client.post('/teams', json={'name': 'No Code'}, headers=device_headers)
     assert first.status_code == second.status_code == 201
     assert first.get_json()['team']['code'] != second.get_json()['team']['code']
 
 
-def test_create_team_honors_configured_code_length(app, client, admin_headers):
+def test_create_team_honors_configured_code_length(app, client, device_headers):
     app.config['TEAM_CODE_LENGTH'] = 12
     try:
-        response = client.post('/teams', json={'name': 'Long'}, headers=admin_headers)
+        response = client.post('/teams', json={'name': 'Long'}, headers=device_headers)
     finally:
         app.config['TEAM_CODE_LENGTH'] = 8
     assert len(response.get_json()['team']['code']) == 12
 
 
 def test_create_team_allows_device_key_auth(client, device_key):
-    headers = device_key('privtest-team-device-key', 'privtest-team-device')
+    headers = device_key('privtest-team-device-key', '34ff38a9-c92f-5534-93f3-e19c4dafa16e')
 
     response = client.post('/teams', json={'name': 'Device Team'}, headers=headers)
     assert response.status_code == 201
-    assert Team.objects(code=response.get_json()['team']['code']).first().owner_device_id == 'privtest-team-device'
+    assert Team.objects(code=response.get_json()['team']['code']).first().owner_device_id == '34ff38a9-c92f-5534-93f3-e19c4dafa16e'
 
 
 # --- consent_blocked -------------------------------------------------------
@@ -256,14 +256,14 @@ def test_delete_device_cascade_is_unreachable_for_uuid_shaped_device_ids(
 
 
 def test_delete_device_actor_rule_forbids_other_device(client, device_key):
-    device_a_headers = device_key('privtest-delete-a-key', 'privtest-delete-a')
+    device_a_headers = device_key('privtest-delete-a-key', '0ebfb02c-708d-57b9-9426-a7e61bdcf772')
 
     response = client.delete('/devices/92368201-4403-53aa-9db8-14d89b792121', headers=device_a_headers)
     assert response.status_code == 403
     assert response.get_json() == {'reason': 'not_your_device'}
 
 
-def test_delete_device_actor_rule_allows_admin(client, admin_headers):
-    response = client.delete('/devices/269a5797-ad1c-53a1-919c-0eb275986cd4', headers=admin_headers)
-    assert response.status_code == 202
-    assert response.get_json()['deletion_id']
+def test_delete_device_rejects_admin_key(bare_client, admin_headers):
+    response = bare_client.delete('/devices/269a5797-ad1c-53a1-919c-0eb275986cd4',
+                                  headers=admin_headers)
+    assert response.status_code == 401

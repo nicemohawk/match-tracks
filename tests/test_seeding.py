@@ -57,7 +57,7 @@ class FakeImageryProvider:
 
 # POST /fields/seed-request ---------------------------------------------------
 def test_seed_request_accepted(client, device_key):
-    headers = device_key('device-key-1', 'device-1')
+    headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
     response = client.post('/fields/seed-request', json={'lat': 40.0, 'lon': -74.0},
                            headers=headers)
     assert response.status_code == 202
@@ -66,7 +66,7 @@ def test_seed_request_accepted(client, device_key):
 
 
 def test_seed_request_same_device_within_24h_is_rate_limited(client, device_key):
-    headers = device_key('device-key-1', 'device-1')
+    headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
     first = client.post('/fields/seed-request', json={'lat': 40.0, 'lon': -74.0},
                         headers=headers)
     assert first.status_code == 202
@@ -79,8 +79,8 @@ def test_seed_request_same_device_within_24h_is_rate_limited(client, device_key)
 
 
 def test_seed_request_different_device_same_day_is_accepted(client, device_key):
-    first_headers = device_key('device-key-1', 'device-1')
-    second_headers = device_key('device-key-2', 'device-2')
+    first_headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
+    second_headers = device_key('device-key-2', 'f830ba20-b068-52a0-aedb-705ebfa91cd5')
 
     first = client.post('/fields/seed-request', json={'lat': 40.0, 'lon': -74.0},
                         headers=first_headers)
@@ -93,14 +93,14 @@ def test_seed_request_different_device_same_day_is_accepted(client, device_key):
 
 
 def test_seed_request_missing_lat_is_bad_request(client, device_key):
-    headers = device_key('device-key-1', 'device-1')
+    headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
     response = client.post('/fields/seed-request', json={'lon': -74.0}, headers=headers)
     assert response.status_code == 400
     assert response.get_json()['reason'] == 'lat_lon_required'
 
 
 def test_seed_request_stale_request_older_than_24h_is_accepted(app, client, device_key):
-    headers = device_key('device-key-1', 'device-1')
+    headers = device_key('device-key-1', '1c2b3496-3fd2-5cfe-adb3-fdd35166be46')
     first = client.post('/fields/seed-request', json={'lat': 40.0, 'lon': -74.0},
                         headers=headers)
     assert first.status_code == 202
@@ -117,7 +117,7 @@ def test_seed_request_stale_request_older_than_24h_is_accepted(app, client, devi
 
 # run_pending_seed_jobs --------------------------------------------------------
 def test_run_pending_seed_jobs_creates_one_field_and_ignores_noise(app):
-    SeedRequest(uuid='seed-1', device_id='device-1', latitude=40.0, longitude=-74.0,
+    SeedRequest(uuid='seed-1', device_id='1c2b3496-3fd2-5cfe-adb3-fdd35166be46', latitude=40.0, longitude=-74.0,
                radius_m=1500.0, status='pending').save()
 
     result = run_pending_seed_jobs(FakeImageryProvider())
@@ -137,12 +137,12 @@ def test_run_pending_seed_jobs_creates_one_field_and_ignores_noise(app):
 
 
 def test_run_pending_seed_jobs_skips_duplicate_at_same_venue(app):
-    SeedRequest(uuid='seed-1', device_id='device-1', latitude=40.0, longitude=-74.0,
+    SeedRequest(uuid='seed-1', device_id='1c2b3496-3fd2-5cfe-adb3-fdd35166be46', latitude=40.0, longitude=-74.0,
                radius_m=1500.0, status='pending').save()
     run_pending_seed_jobs(FakeImageryProvider())
     assert CommunityField.objects.count() == 1
 
-    SeedRequest(uuid='seed-2', device_id='device-1', latitude=40.0, longitude=-74.0,
+    SeedRequest(uuid='seed-2', device_id='1c2b3496-3fd2-5cfe-adb3-fdd35166be46', latitude=40.0, longitude=-74.0,
                radius_m=1500.0, status='pending').save()
     result = run_pending_seed_jobs(FakeImageryProvider())
 
@@ -152,7 +152,7 @@ def test_run_pending_seed_jobs_skips_duplicate_at_same_venue(app):
 
 
 def test_run_pending_seed_jobs_null_provider_fails_requests(app):
-    SeedRequest(uuid='seed-1', device_id='device-1', latitude=40.0, longitude=-74.0,
+    SeedRequest(uuid='seed-1', device_id='1c2b3496-3fd2-5cfe-adb3-fdd35166be46', latitude=40.0, longitude=-74.0,
                radius_m=1500.0, status='pending').save()
 
     result = run_pending_seed_jobs(NullImageryProvider())
@@ -174,12 +174,12 @@ def _make_canonical_field(uuid='field-1'):
     return field
 
 
-def test_imagery_first_request_fetches_and_caches(app, client, admin_headers, tmp_path):
+def test_imagery_first_request_fetches_and_caches(app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
     _make_canonical_field('field-1')
 
-    response = client.get('/fields/field-1/imagery', headers=admin_headers)
+    response = client.get('/fields/field-1/imagery', headers=device_headers)
 
     assert response.status_code == 200
     assert response.data == FAKE_PNG_BYTES
@@ -188,38 +188,38 @@ def test_imagery_first_request_fetches_and_caches(app, client, admin_headers, tm
 
 
 def test_imagery_second_request_served_from_cache_even_if_provider_swapped(
-        app, client, admin_headers, tmp_path):
+        app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
     _make_canonical_field('field-1')
 
-    first = client.get('/fields/field-1/imagery', headers=admin_headers)
+    first = client.get('/fields/field-1/imagery', headers=device_headers)
     assert first.status_code == 200
 
     app.config['IMAGERY_PROVIDER'] = NullImageryProvider()
-    second = client.get('/fields/field-1/imagery', headers=admin_headers)
+    second = client.get('/fields/field-1/imagery', headers=device_headers)
 
     assert second.status_code == 200
     assert second.data == FAKE_PNG_BYTES
     assert second.headers['Cache-Control'] == 'max-age=2592000'
 
 
-def test_imagery_unknown_field_is_404(app, client, admin_headers, tmp_path):
+def test_imagery_unknown_field_is_404(app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = FakeImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
 
-    response = client.get('/fields/no-such-field/imagery', headers=admin_headers)
+    response = client.get('/fields/no-such-field/imagery', headers=device_headers)
 
     assert response.status_code == 404
     assert response.get_json()['reason'] == 'unknown_field'
 
 
-def test_imagery_null_provider_empty_cache_is_404(app, client, admin_headers, tmp_path):
+def test_imagery_null_provider_empty_cache_is_404(app, client, device_headers, tmp_path):
     app.config['IMAGERY_PROVIDER'] = NullImageryProvider()
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
     _make_canonical_field('field-2')
 
-    response = client.get('/fields/field-2/imagery', headers=admin_headers)
+    response = client.get('/fields/field-2/imagery', headers=device_headers)
 
     assert response.status_code == 404
     assert response.get_json()['reason'] == 'imagery_unavailable'

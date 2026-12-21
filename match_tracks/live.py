@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, request
 
 from match_tracks import memberships, payload_limits
-from match_tracks.auth import auth
+from match_tracks.auth import device_auth_required
 from match_tracks.models import DeviceTeamMembership, LiveStatus, Player, Team
 from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -50,7 +50,7 @@ def _format_timestamp(value):
 
 # POST a live snapshot for one device
 @live_blueprint.route('/devices/<device_id>/live', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('live')
 def post_live_status(device_id):
     """Store this device's latest live-match snapshot, sequence-guarded.
@@ -126,7 +126,7 @@ def post_live_status(device_id):
 
 # GET the live roster for a team
 @live_blueprint.route('/teams/<code>/live', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_team_live(code):
     """Latest live snapshot for every device currently on the team.

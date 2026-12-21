@@ -19,7 +19,7 @@ MIRRORED_PLAYER_INDICES = {3, 5, 7}  # off-center slots that genuinely flip
 INITIALS_PLAYER_INDEX = 1
 
 READER_KEY = 'formation-reader-key'
-READER_DEVICE = 'formation-reader-device'
+READER_DEVICE = '1a195da7-5041-5363-ab30-d260a386d1a1'
 
 
 def _make_match(device_id, mean_x, mean_y, recorded_at, uuid_suffix):
@@ -65,7 +65,7 @@ def _reader_headers(app, membership):
     """Register a member device key allowed to read the fixture team."""
     app.config['DEVICE_API_KEYS'][READER_KEY] = READER_DEVICE
     membership(READER_DEVICE, TEAM_CODE)
-    return {'Authorization': f'APIKey {READER_KEY}'}
+    return {'X-Device-ID': READER_DEVICE}
 
 
 def test_formation_detects_four_three_three(app, client, membership):
@@ -137,7 +137,7 @@ def test_matches_missing_mean_coordinates_are_not_counted(app, client, membershi
 
 def test_non_member_device_is_forbidden(app, client, device_key):
     _seed_four_three_three(app)
-    headers = device_key('outsider-key', 'outsider-device')  # no membership
+    headers = device_key('outsider-key', 'ba3f477d-528f-5377-ad6d-b7aeb8a6e2da')  # no membership
 
     response = client.get(f'/teams/{TEAM_CODE}/formation', headers=headers)
 

@@ -1,27 +1,30 @@
 """Authentication and team-scoping for the Match Tracks API.
 
-Two kinds of API keys are accepted, both presented as an HTTP
-``Authorization: APIKey {key}`` header:
+Two disjoint authentication schemes:
 
-* Admin keys (``current_app.config['API_TOKENS']``, a dict of key -> label)
-  act on behalf of an operator and are not restricted to any single team.
-* Device keys (``current_app.config['DEVICE_API_KEYS']``, a dict of
-  key -> lowercase device uuid) act on behalf of a single device/watch.
+* Operator routes use ``@auth.login_required``: only admin keys
+  (``current_app.config['API_TOKENS']``, key -> label), presented as
+  ``Authorization: APIKey {key}``, are accepted.
+* App (device) routes use ``@device_auth_required``: the caller proves it is a
+  device with ``X-Device-ID`` + ``X-Device-Secret``. No ``Authorization`` header
+  is needed, and admin keys are NOT accepted. During the migration window
+  (``DEVICE_SECRET_DUAL_ACCEPT``) a legacy shared key
+  (``LEGACY_SHARED_API_KEYS``) or per-device key (``DEVICE_API_KEYS``) may
+  stand in for the secret; the resulting principal is never admin.
+* Bootstrap routes (device challenge, secret issuance) need no credentials;
+  App Attest is the proof.
 
-Team-scoping choice: reading a team's stats requires either an admin key,
-or a device key whose associated ``Player`` document (see
-``match_tracks.models.Player``) has a ``team_code`` that exactly matches the
-requested team. Devices with no registered player, or whose player is on a
-different team, are denied. This keeps a device from reading another team's
-match data just because it knows (or guesses) that team's code.
+Team-scoping: reading a team's stats requires membership of that team
+(a device_teams row, or the device's ``Player`` default team).
 """
 
 import hashlib
 import hmac
 import os
 import uuid
+from functools import wraps
 
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 from flask_httpauth import HTTPTokenAuth
 
 auth = HTTPTokenAuth(scheme='APIKey')
@@ -59,6 +62,7 @@ def _warn_dev_mode_once():
 
 @auth.verify_token
 def verify_token(token):
+    """Operator authentication: admin keys only (device keys never qualify)."""
     if not token:
         return None
 
@@ -66,14 +70,9 @@ def verify_token(token):
     if token in admin_tokens:
         return {'key': token, 'admin': True, 'device_id': None}
 
-    device_keys = current_app.config.get('DEVICE_API_KEYS', {})
-    if token in device_keys:
-        return {'key': token, 'admin': False, 'device_id': device_keys[token]}
-
     # Local-testing escape hatch: any otherwise-unknown key is accepted as an
-    # admin principal so the watch/iOS app can hit a local server without
-    # provisioning keys. Known keys above keep their real identity, so
-    # device-scoped testing still works when device keys ARE configured.
+    # admin principal so an operator can hit a local server without
+    # provisioning keys.
     if dev_accept_any_key_enabled():
         _warn_dev_mode_once()
         return {'key': token, 'admin': True, 'device_id': None, 'dev': True}
@@ -82,8 +81,10 @@ def verify_token(token):
 
 
 def current_principal():
-    """Return the principal dict for the currently authenticated request."""
-    return auth.current_user()
+    """The principal of the authenticated request: the device principal set by
+    ``device_auth_required``, else the operator principal from ``login_required``.
+    """
+    return g.get('device_principal') or auth.current_user()
 
 
 def is_valid_device_id(value):
@@ -117,26 +118,19 @@ def reject_invalid_device_ids():
 def effective_device_id():
     """The device acting in the current request, or None.
 
-    Device keys act as their registered device; an `X-Device-ID` header that
-    disagrees with the key's device is rejected (returns None). Admin keys act
-    as whatever `X-Device-ID` names (lowercased), or None when absent.
+    App routes: the device authenticated by ``device_auth_required``. Operator
+    routes: whatever ``X-Device-ID`` names (for audit attribution), else None.
     """
     principal = current_principal()
     if not principal:
         return None
+    if not principal.get('admin'):
+        return principal.get('device_id')
 
     header_device_id = request.headers.get('X-Device-ID')
-    if header_device_id and not is_valid_device_id(header_device_id):
-        return None  # reject_invalid_device_ids answers 400 before we get here
-    normalized_header = header_device_id.lower() if header_device_id else None
-
-    if principal.get('admin'):
-        return normalized_header
-
-    key_device_id = principal.get('device_id')
-    if normalized_header and normalized_header != key_device_id:
-        return None
-    return key_device_id
+    if header_device_id and is_valid_device_id(header_device_id):
+        return header_device_id.lower()
+    return None
 
 
 def hash_device_secret(secret):
@@ -149,51 +143,98 @@ def dual_accept_enabled():
     return bool(current_app.config.get('DEVICE_SECRET_DUAL_ACCEPT'))
 
 
-def require_device_secret(device_id):
-    """None when the caller may act as `device_id` on an app route; else a
-    ``(response, status)`` tuple.
+def _presented_api_key():
+    parts = request.headers.get('Authorization', '').split(None, 1)
+    if len(parts) == 2 and parts[0] == 'APIKey':
+        return parts[1]
+    return None
 
-    A device id alone is not a credential: the caller must present the matching
-    ``X-Device-Secret``. An admin key does NOT satisfy this check — operator
-    routes simply do not call it. With ``DEVICE_SECRET_DUAL_ACCEPT`` on, a
-    request presenting no secret is allowed (legacy window), but a presented
-    secret is always validated and a revoked record is always refused.
-    """
+
+def _authenticate_device():
+    """Principal dict for the calling device, or a ``(response, status)`` denial."""
     from match_tracks.models import DeviceSecret
 
-    presented = request.headers.get('X-Device-Secret')
-    if not device_id:
-        if dual_accept_enabled() and not presented:
-            return None
-        return jsonify({'reason': 'device_secret_required'}), 401
+    header_device_id = request.headers.get('X-Device-ID')
+    if header_device_id and not is_valid_device_id(header_device_id):
+        return invalid_device_id_response()
+    device_id = header_device_id.lower() if header_device_id else None
 
-    record = DeviceSecret.objects(device_id=str(device_id).lower()).first()
+    presented_secret = request.headers.get('X-Device-Secret')
+    if presented_secret:
+        if not device_id:
+            return jsonify({'reason': 'device_auth_required'}), 401
+        record = DeviceSecret.objects(device_id=device_id).first()
+        if record is None or not hmac.compare_digest(
+                record.secret_hash, hash_device_secret(presented_secret)):
+            return jsonify({'reason': 'device_secret_invalid'}), 403
+        if record.revoked_at is not None:
+            return jsonify({'reason': 'device_secret_revoked'}), 403
+        return {'device_id': device_id, 'admin': False}
 
-    if not presented:
-        if dual_accept_enabled() and (record is None or record.revoked_at is None):
-            return None
-        return jsonify({'reason': 'device_secret_required'}), 401
+    # Migration window: a legacy shared key (or a per-device key) in place of a
+    # secret. Never admin, and never valid for a revoked device.
+    if dual_accept_enabled():
+        api_key = _presented_api_key()
+        if api_key:
+            legacy_keys = current_app.config.get('LEGACY_SHARED_API_KEYS') or ()
+            device_keys = current_app.config.get('DEVICE_API_KEYS') or {}
+            legacy_device_id = None
+            if api_key in legacy_keys and device_id:
+                legacy_device_id = device_id
+            elif api_key in device_keys and device_id in (None, device_keys[api_key]):
+                legacy_device_id = device_keys[api_key]
+            elif dev_accept_any_key_enabled() and device_id:
+                _warn_dev_mode_once()
+                legacy_device_id = device_id
+            if legacy_device_id:
+                from match_tracks.models import DeviceSecret
+                record = DeviceSecret.objects(device_id=legacy_device_id).first()
+                if record is not None and record.revoked_at is not None:
+                    return jsonify({'reason': 'device_secret_revoked'}), 403
+                return {'device_id': legacy_device_id, 'admin': False, 'legacy': True}
 
-    if record is None or not hmac.compare_digest(
-            record.secret_hash, hash_device_secret(presented)):
-        return jsonify({'reason': 'device_secret_invalid'}), 403
-    if record.revoked_at is not None:
-        return jsonify({'reason': 'device_secret_revoked'}), 403
+    return jsonify({'reason': 'device_auth_required'}), 401
+
+
+def device_auth_required(view_function):
+    """Authenticate an app route by ``X-Device-ID`` + ``X-Device-Secret``.
+
+    Sets the principal to ``{'device_id', 'admin': False}`` (plus ``legacy`` when
+    admitted by the dual-accept window). The ``Authorization`` header is ignored
+    when a valid secret is presented, and an admin key alone is never enough.
+    """
+    @wraps(view_function)
+    def wrapped(*args, **kwargs):
+        outcome = _authenticate_device()
+        if isinstance(outcome, tuple):
+            return outcome
+        g.device_principal = outcome
+        return view_function(*args, **kwargs)
+
+    return wrapped
+
+
+def bootstrap_device_denial(identifier):
+    """None when an unauthenticated bootstrap call may act for device `identifier`.
+
+    ``X-Device-ID``, when sent, must name the path device; attestation is the
+    actual proof.
+    """
+    header_device_id = request.headers.get('X-Device-ID')
+    if header_device_id and header_device_id.lower() != str(identifier).lower():
+        return jsonify({'reason': 'not_your_device'}), 403
     return None
 
 
 def principal_may_read_team(principal, team_code):
     """Return True if `principal` is allowed to read `team_code`'s stats.
 
-    Admin keys may read any team. Device keys may read teams they belong to:
-    a device_teams membership row (V2) or their Player profile's default team
-    (V1 behavior). Unknown devices are denied.
+    A device may read teams it belongs to: a device_teams membership row (V2)
+    or its Player profile's default team (V1 behavior). Unknown devices and
+    admin keys (which do not reach app routes) are denied.
     """
     if not principal:
         return False
-
-    if principal.get('admin'):
-        return True
 
     device_id = principal.get('device_id')
     if not device_id:

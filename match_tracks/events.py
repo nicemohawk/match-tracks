@@ -22,7 +22,7 @@ from flask import Blueprint, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import blocks, entitlements, memberships, payload_limits
-from match_tracks.auth import auth, effective_device_id, require_device_secret
+from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.models import MatchEvent, Player, Team
 from match_tracks.privacy import player_display_name
 from match_tracks.rate_limit import rate_limited
@@ -176,7 +176,7 @@ def reconcile_session_events(match_uuid, team_code, device_id, events,
 
 # GET the unified team event timeline
 @events_blueprint.route('/teams/<code>/events', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_team_events(code):
     """Every team member's tagged events within the last ``since_hours``
@@ -235,7 +235,7 @@ def get_team_events(code):
 
 # POST a coach annotation onto one event
 @events_blueprint.route('/matches/<match_uuid>/events/<event_id>/annotation', methods=['POST'])
-@auth.login_required
+@device_auth_required
 @rate_limited('write')
 def annotate_event(match_uuid, event_id):
     """Set an event's ``coach_label`` (separate from the player's note).
@@ -249,9 +249,6 @@ def annotate_event(match_uuid, event_id):
     if row is None:
         return jsonify({'reason': 'unknown_event'}), 404
 
-    secret_denial = require_device_secret(effective_device_id())
-    if secret_denial:
-        return secret_denial
 
     member_denial = memberships.require_member(row.team_code)
     if member_denial:

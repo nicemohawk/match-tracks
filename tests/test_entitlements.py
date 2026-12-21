@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import pytest
 from flask import jsonify
 
-from match_tracks.auth import auth
+from match_tracks.auth import device_auth_required
 from match_tracks.entitlements import (InvalidReceipt, VerifierUnavailable,
                                       default_jws_verifier, require_team_entitlement)
 
@@ -56,7 +56,7 @@ def _register_entitlement_route(app):
         return require_team_entitlement() or ('ok', 200)
 
     view.__name__ = name
-    handler = auth.login_required(view)
+    handler = device_auth_required(view)
     app.add_url_rule(path, endpoint=name, view_func=handler, methods=['GET'])
     return path
 
@@ -136,7 +136,7 @@ def test_receipt_missing_jws_returns_400(client, device_key):
 def test_require_team_entitlement_enforced_denies_without_entitlement(app, client, device_key):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     path = _register_entitlement_route(app)
-    headers = device_key('enttest-enforce-key', 'enttest-enforce-device')
+    headers = device_key('enttest-enforce-key', '9a556908-41a1-5a0e-9df2-dc869fc63480')
 
     response = client.get(path, headers=headers)
     assert response.status_code == 402
@@ -147,7 +147,7 @@ def test_require_team_entitlement_enforced_allows_with_active_grant(
         app, client, device_key, grant_entitlement):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     path = _register_entitlement_route(app)
-    device_uuid = 'enttest-enforce-granted-device'
+    device_uuid = '9668acaa-6b01-5584-8cc4-6cc2e72e785f'
     headers = device_key('enttest-enforce-granted-key', device_uuid)
     grant_entitlement(device_uuid, datetime.utcnow() + timedelta(days=1))
 
@@ -159,7 +159,7 @@ def test_require_team_entitlement_enforced_denies_expired_grant(
         app, client, device_key, grant_entitlement):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     path = _register_entitlement_route(app)
-    device_uuid = 'enttest-enforce-expired-device'
+    device_uuid = 'c868826a-ff50-555f-81e6-df8de719f877'
     headers = device_key('enttest-enforce-expired-key', device_uuid)
     grant_entitlement(device_uuid, datetime.utcnow() - timedelta(days=1))
 
@@ -167,18 +167,18 @@ def test_require_team_entitlement_enforced_denies_expired_grant(
     assert response.status_code == 402
 
 
-def test_require_team_entitlement_enforced_admin_bypasses(app, client, admin_headers):
+def test_require_team_entitlement_admin_key_does_not_bypass(app, client, admin_headers):
     app.config['ENTITLEMENTS_ENFORCED'] = True
     path = _register_entitlement_route(app)
 
     response = client.get(path, headers=admin_headers)
-    assert response.status_code == 200
+    assert response.status_code == 401
 
 
 def test_require_team_entitlement_disabled_allows_without_grant(app, client, device_key):
     app.config['ENTITLEMENTS_ENFORCED'] = False
     path = _register_entitlement_route(app)
-    headers = device_key('enttest-disabled-key', 'enttest-disabled-device')
+    headers = device_key('enttest-disabled-key', 'de91ba18-4027-5735-8b5e-6e5d8ce29a83')
 
     response = client.get(path, headers=headers)
     assert response.status_code == 200
@@ -214,7 +214,7 @@ def test_default_jws_verifier_malformed_jws_raises_invalid_receipt(app):
 # --- actor rule --------------------------------------------------------------
 
 def test_receipt_actor_rule_forbids_other_device(client, device_key):
-    device_a_headers = device_key('enttest-actor-a-key', 'enttest-actor-a')
+    device_a_headers = device_key('enttest-actor-a-key', '083d8c70-d447-5dba-b951-895a081ca150')
 
     response = client.post('/devices/c2fc97a6-0431-5151-9ea7-cc0daa266a54/receipt', json={'jws': 'x'},
                             headers=device_a_headers)
@@ -223,7 +223,7 @@ def test_receipt_actor_rule_forbids_other_device(client, device_key):
 
 
 def test_entitlements_get_actor_rule_forbids_other_device(client, device_key):
-    device_a_headers = device_key('enttest-actor-get-a-key', 'enttest-actor-get-a')
+    device_a_headers = device_key('enttest-actor-get-a-key', '45608e83-ddf5-5892-a1a7-ae27377134ce')
 
     response = client.get('/devices/00fcc9b7-1401-550d-878a-1fa40724c10c/entitlements', headers=device_a_headers)
     assert response.status_code == 403

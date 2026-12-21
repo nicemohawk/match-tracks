@@ -1,4 +1,4 @@
-"""In-memory, per-API-key token bucket rate limiting for Flask views.
+"""In-memory, per-device (else per-API-key, else per-IP) token bucket rate limiting for Flask views.
 
 NOTE: This limiter keeps all bucket state in a single process's memory. It
 does NOT coordinate across multiple app instances/workers/dynos - if the app
@@ -11,7 +11,7 @@ import threading
 import time
 from functools import wraps
 
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 
 DEFAULT_WRITE_LIMIT_PER_MINUTE = 60
 DEFAULT_READ_LIMIT_PER_MINUTE = 120
@@ -78,11 +78,27 @@ def _evict_buckets(max_buckets, now=None):
 
 
 def _bucket_key(scope):
+    """Authenticated device id, else the presented API key, else the client IP."""
+    device_principal = g.get('device_principal')
+    if device_principal and device_principal.get('device_id'):
+        return (scope, 'device:%s' % device_principal['device_id'])
     auth_header = request.headers.get('Authorization', '')
     parts = auth_header.split(None, 1)
     token = parts[1] if len(parts) == 2 and parts[0] == 'APIKey' else None
     identity = token if token else request.remote_addr
     return (scope, identity)
+
+
+def _unauthenticated_bucket_keys(scope):
+    """Bootstrap routes carry no credential: limit per client IP AND per claimed
+    device id, so one IP cannot mint for many devices and one device id cannot
+    be hammered from many IPs."""
+    keys = [(scope, 'ip:%s' % request.remote_addr)]
+    claimed_device_id = request.headers.get('X-Device-ID') or (request.view_args or {}).get(
+        'identifier')
+    if claimed_device_id:
+        keys.append((scope, 'claimed-device:%s' % str(claimed_device_id).lower()))
+    return keys
 
 
 def _limit_for_scope(scope):
@@ -99,11 +115,12 @@ def _limit_for_scope(scope):
         'RATE_LIMIT_READ_PER_MINUTE', DEFAULT_READ_LIMIT_PER_MINUTE)
 
 
-def rate_limited(scope):
+def rate_limited(scope, unauthenticated=False):
     """Decorator factory enforcing a per-minute request budget for `scope`.
 
     `scope` should be 'write' or 'read'; each scope/key combination has its
-    own independent bucket.
+    own independent bucket. With `unauthenticated=True` (bootstrap routes) the
+    request must fit both its per-IP and its per-claimed-device bucket.
     """
 
     def decorator(view_function):
@@ -114,14 +131,18 @@ def rate_limited(scope):
 
             per_minute_limit = _limit_for_scope(scope)
             refill_rate_per_second = per_minute_limit / 60.0
-            key = _bucket_key(scope)
+            keys = (_unauthenticated_bucket_keys(scope) if unauthenticated
+                    else [_bucket_key(scope)])
 
             with _lock:
-                bucket = _buckets.get(key)
-                if bucket is None:
-                    bucket = _TokenBucket(per_minute_limit)
-                    _buckets[key] = bucket
-                allowed = bucket.consume(refill_rate_per_second)
+                allowed = True
+                for key in keys:
+                    bucket = _buckets.get(key)
+                    if bucket is None:
+                        bucket = _TokenBucket(per_minute_limit)
+                        _buckets[key] = bucket
+                    if not bucket.consume(refill_rate_per_second):
+                        allowed = False
                 _evict_buckets(
                     current_app.config.get('RATE_LIMIT_MAX_BUCKETS', DEFAULT_MAX_BUCKETS))
 

@@ -108,8 +108,8 @@ def test_replaying_session_and_field_posts_changes_nothing(client, admin_headers
 
 
 # (§10) Event source metadata is stored and echoed; aggregation counts both.
-def test_event_source_metadata_round_trips_and_counts(client, admin_headers, device_key, membership):
-    device_uuid = register_device(client, admin_headers)
+def test_event_source_metadata_round_trips_and_counts(client, device_headers, device_key, membership):
+    device_uuid = register_device(client, device_headers)
     device_headers = device_key('v2-events-device', device_uuid)
     membership(device_uuid, 'v2-events-team')
     latitude, longitude = _venue(3)
@@ -138,7 +138,7 @@ def test_event_source_metadata_round_trips_and_counts(client, admin_headers, dev
     assert sources[flagged['uuid']] == 'manual'
     assert sources[manual_goal['uuid']] is None  # absent means manual
 
-    stats = client.get('/teams/v2-events-team/stats', headers=admin_headers).get_json()
+    stats = client.get('/teams/v2-events-team/stats', headers=device_headers).get_json()
     assert stats['players'][0]['goals'] == 2  # manual + automatic both count
 
 
@@ -219,7 +219,7 @@ def test_team_stats_respect_initials_and_consent(client, admin_headers, device_k
     from match_tracks.models import Player, Team
 
     latitude, longitude = _venue(6)
-    team_code = create_team(client, admin_headers, requires_consent=True)
+    team_code = create_team(client, requires_consent=True)
 
     consented_device = register_device(client, admin_headers)
     consented_headers = device_key('v2-consented-device', consented_device)
@@ -246,7 +246,7 @@ def test_team_stats_respect_initials_and_consent(client, admin_headers, device_k
                        json={'guardian_name': 'A Guardian', 'acknowledged': True},
                        headers=consented_headers).status_code == 200
 
-    stats = client.get(f'/teams/{team_code}/stats', headers=admin_headers).get_json()
+    stats = client.get(f'/teams/{team_code}/stats', headers=consented_headers).get_json()
     names = [player['player_name'] for player in stats['players']]
     assert names == ['C. C.']  # initials rendered; unconsented player hidden
 
@@ -279,7 +279,7 @@ def test_team_less_match_comments_are_owner_only(client, admin_headers, device_k
     assert stranger_get.status_code == 403
 
     assert client.get(f'/matches/{match_uuid}/comments',
-                      headers=admin_headers).status_code == 200
+                      headers=admin_headers).status_code == 401  # admin keys are not devices
 
 
 def test_comment_limit_zero_and_negative_are_clamped(client, admin_headers, device_key):
@@ -315,7 +315,10 @@ def test_non_string_comment_body_is_rejected(client, admin_headers, device_key):
     assert response.status_code == 400
 
 
-def test_match_reads_are_scoped_to_the_device_or_admin(client, admin_headers, device_key):
+STANDARD_READER = '11111111-1111-4111-8111-111111111111'
+
+
+def test_match_reads_are_scoped_to_the_device(client, bare_client, admin_headers, device_key):
     latitude, longitude = _venue(7)
     owner_device = register_device(client, admin_headers)
     owner_headers = device_key('v2-fix-matches-owner', owner_device)
@@ -336,11 +339,11 @@ def test_match_reads_are_scoped_to_the_device_or_admin(client, admin_headers, de
                       headers=other_headers).status_code == 403
     assert client.get(f'/devices/{owner_device}/matches/{session_uuid}',
                       headers=other_headers).status_code == 403
-    assert client.get(f'/devices/{owner_device}/matches',
-                      headers=admin_headers).status_code == 200
+    assert bare_client.get(f'/devices/{owner_device}/matches',
+                           headers=admin_headers).status_code == 401
 
 
-def test_formation_excludes_unconsented_minors_and_leaks_no_device_ids(client, admin_headers, membership):
+def test_formation_excludes_unconsented_minors_and_leaks_no_device_ids(client, device_headers, membership):
     from datetime import datetime
     from match_tracks.models import Match, Player, Team
 
@@ -361,7 +364,8 @@ def test_formation_excludes_unconsented_minors_and_leaks_no_device_ids(client, a
               recorded_at=datetime.utcnow(),
               stats={'mean_x': mean_x, 'mean_y': mean_y}).save()
 
-    response = client.get(f'/teams/{team_code}/formation', headers=admin_headers)
+    membership(STANDARD_READER, team_code)
+    response = client.get(f'/teams/{team_code}/formation', headers=device_headers)
     assert response.status_code == 200
     body = response.get_json()
     assert len(body['slots']) == 5  # unconsented sixth excluded entirely
@@ -494,7 +498,7 @@ def test_comment_id_replay_across_matches_conflicts(client, admin_headers, devic
     assert 'secret plan' not in response.get_data(as_text=True)
 
 
-def test_session_and_field_uploads_are_actor_scoped(client, admin_headers, device_key):
+def test_session_and_field_uploads_are_actor_scoped(client, bare_client, admin_headers, device_key):
     latitude, longitude = _venue(9)
     victim_device = register_device(client, admin_headers)
     device_key('v2-codex-victim-key', victim_device)
@@ -515,7 +519,7 @@ def test_session_and_field_uploads_are_actor_scoped(client, admin_headers, devic
                        json={'fields': [field_payload]},
                        headers=attacker_headers).status_code == 403
 
-    # Admin keys keep the V1 ability to upload for any device.
-    assert client.post(f'/devices/{victim_device}/sessions/',
-                       json={'sessions': [payload]},
-                       headers=admin_headers).status_code == 200
+    # Admin keys no longer upload for any device: they are not device credentials.
+    assert bare_client.post(f'/devices/{victim_device}/sessions/',
+                            json={'sessions': [payload]},
+                            headers=admin_headers).status_code == 401

@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, request
 
 from match_tracks import memberships, privacy
-from match_tracks.auth import auth
+from match_tracks.auth import device_auth_required
 from match_tracks.models import Match, Player, Team
 from match_tracks.rate_limit import rate_limited
 
@@ -350,7 +350,7 @@ def _is_number(value):
 
 
 @formation_blueprint.route('/teams/<code>/formation', methods=['GET'])
-@auth.login_required
+@device_auth_required
 @rate_limited('read')
 def get_formation(code):
     code = memberships.canonical_team_code(code) or code
