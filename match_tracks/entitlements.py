@@ -194,7 +194,8 @@ def transaction_from_payload(payload):
 
     Returns ``{'product_id', 'original_transaction_id', 'transaction_id',
     'expires_at' (datetime), 'environment', 'signed_at' (datetime|None),
-    'revoked' (bool), 'app_account_token' (lowercase str|None)}``; raises InvalidReceipt when essentials are missing.
+    'revoked' (bool), 'app_account_token' (lowercase str|None), 'family_shared'
+    (bool)}``; raises InvalidReceipt when essentials are missing.
     """
     try:
         product_id = payload['productId']
@@ -215,6 +216,7 @@ def transaction_from_payload(payload):
         'environment': payload.get('environment'),
         'signed_at': _datetime_from_milliseconds(payload.get('signedDate')),
         'revoked': payload.get('revocationDate') is not None,
+        'family_shared': payload.get('inAppOwnershipType') == 'FAMILY_SHARED',
     }
 
 
@@ -798,6 +800,12 @@ def submit_receipt(identifier):
     if verified.get('environment') not in allowed_environments():
         return jsonify({'reason': 'environment_not_allowed'}), 400
 
+    # Family Sharing is off for 1.0 (T11-12): a family member's transaction grants nothing.
+    if verified.get('family_shared'):
+        current_app.logger.info('receipt for originalTransactionId %s is FAMILY_SHARED; not granted',
+                                verified['original_transaction_id'])
+        return jsonify({'reason': 'family_shared_not_supported'}), 403
+
     device_id = str(identifier).lower()
     _, denial = _apply_receipt({
         'app_account_token': (str(verified['app_account_token']).lower()
@@ -1137,6 +1145,12 @@ def receive_appstore_notification():
         token = transaction.get('app_account_token')
         outcome = _notification_environment_outcome(
             notification_uuid, environment, original_transaction_id)
+        if outcome == 'recorded' and transaction.get('family_shared'):
+            current_app.logger.info(
+                'appstore notification %s: FAMILY_SHARED transaction for '
+                'originalTransactionId %s; not applied', notification_uuid,
+                original_transaction_id)
+            outcome = 'family_shared_not_supported'
     if (outcome == 'recorded' and notification_type in HANDLED_NOTIFICATION_TYPES
             and transaction is not None and kind is not None):
         entitlement = _entitlement_for(transaction['product_id'], kind,

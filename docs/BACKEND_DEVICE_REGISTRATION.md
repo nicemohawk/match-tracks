@@ -90,7 +90,10 @@ where it would be an operator (admin) key.
   team attachment is untouched), `403 subscription_claimed` (legacy token-less
   purchase already claimed by another device; first submitter wins),
   `409 account_token_conflict` (token differs from the one first recorded for
-  that `originalTransactionId`). Notifications never change the payer.
+  that `originalTransactionId`), `403 family_shared_not_supported` (the
+  transaction's `inAppOwnershipType` is `FAMILY_SHARED`; Family Sharing is off
+  for 1.0, nothing is stored, and the app should keep showing the paywall).
+  Notifications never change the payer, and family-shared ones are ignored.
 - **New device id** (Keychain lost, new phone): the new device calls
   `POST /devices/<new>/entitlements/<original_transaction_id>/transfer`
   `{from_device_id, from_device_secret}` (the old device's secret). Errors:

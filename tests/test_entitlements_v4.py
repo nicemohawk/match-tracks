@@ -42,7 +42,8 @@ def _jws(payload):
 
 
 def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed=None,
-                    revoked=False, bundle=BUNDLE, token=None, transaction=None):
+                    revoked=False, bundle=BUNDLE, token=None, transaction=None,
+                    ownership=None):
     payload = {
         'productId': product, 'originalTransactionId': original,
         'transactionId': transaction or f'{original}-tx', 'bundleId': bundle, 'environment': 'Sandbox',
@@ -53,18 +54,21 @@ def transaction_jws(original='otid-1', product=TEAM_YEARLY, expires=None, signed
         payload['revocationDate'] = _milliseconds(NOW)
     if token:
         payload['appAccountToken'] = token
+    if ownership:
+        payload['inAppOwnershipType'] = ownership
     return _jws(payload)
 
 
 def notification_payload(notification_type, subtype=None, original='otid-1', product=TEAM_YEARLY,
                          expires=None, signed=None, uuid=None, bundle=BUNDLE, grace_until=None,
-                         auto_renew=None, with_transaction=True, transaction=None):
+                         auto_renew=None, with_transaction=True, transaction=None,
+                         ownership=None):
     signed = signed or NOW
     data = {'bundleId': bundle, 'environment': 'Sandbox'}
     if with_transaction:
         data['signedTransactionInfo'] = transaction_jws(
             original, product, expires, signed, revoked=notification_type in ('REFUND', 'REVOKE'),
-            transaction=transaction)
+            transaction=transaction, ownership=ownership)
     renewal = {}
     if grace_until:
         renewal['gracePeriodExpiresDate'] = _milliseconds(grace_until)
@@ -739,6 +743,26 @@ def test_upgrade_preference_change_is_acknowledged_and_logged(client, caplog):
     assert response.status_code == 200
     assert entitlement_for().to_mongo().to_dict() == before
     assert 'DID_CHANGE_RENEWAL_PREF/UPGRADE is not handled' in caplog.text
+
+
+def test_family_shared_transactions_grant_nothing(client):
+    """T11-12: Family Sharing is off for 1.0."""
+    captain, code = captain_of_new_team(client)
+    response = submit_receipt(client, captain, ownership='FAMILY_SHARED')
+    assert response.status_code == 403
+    assert response.get_json() == {'reason': 'family_shared_not_supported'}
+    assert Entitlement.objects.count() == 0 and not team_features_active(code)
+
+    uuid = new_uuid()
+    response = notify(client, 'SUBSCRIBED', ownership='FAMILY_SHARED', uuid=uuid)
+    assert response.status_code == 200
+    assert response.get_json() == {'status': 'family_shared_not_supported'}
+    assert Entitlement.objects.count() == 0
+    assert AppStoreNotification.objects(notification_uuid=uuid).count() == 1
+
+    # The purchaser's own transaction still grants.
+    assert submit_receipt(client, captain, ownership='PURCHASED').status_code == 200
+    assert team_features_active(code)
 
 
 def test_test_notification_without_data_is_rejected(client):
