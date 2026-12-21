@@ -183,7 +183,19 @@ def delete_device_data(device_id):
 
     Match.objects(device_id=normalized_device_id).delete()
 
-    # Field observations: decrement counts, keep the merged community geometry.
+    # A field outline no other device observed may be a private place (a back
+    # garden), so it goes, with the alias stubs that point at it (S28-3). One
+    # another device also observed is a shared pitch: it stays, unlinked below.
+    sole_contributor_field_uuids = list(CommunityField.objects(__raw__={
+        'merged_into': None,
+        '$or': [{'contributing_device_ids': normalized_device_id},
+                {'device_id': normalized_device_id}],
+        'contributing_device_ids': {'$not': {'$elemMatch': {'$ne': normalized_device_id}}},
+    }).scalar('uuid'))
+    CommunityField.objects(merged_into__in=sole_contributor_field_uuids).delete()
+    CommunityField.objects(uuid__in=sole_contributor_field_uuids).delete()
+
+    # Shared field observations: decrement counts, keep the merged community geometry.
     for field in CommunityField.objects(contributing_device_ids=normalized_device_id):
         field.contributing_device_ids = [
             contributor for contributor in field.contributing_device_ids

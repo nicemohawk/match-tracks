@@ -301,6 +301,15 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   erased device id (reinstalled) can restore it, and doing so links it again as the
   user asked. Rows from before v4 (no `originalTransactionId`) are deleted as before.
   `GET /devices/<id>/entitlements` and the export no longer list the rows, as before.
+- **Erasure deletes field outlines only the erased device observed.** A community
+  field whose recorded contributors are only the erased device (or, for an old row
+  with no contributors recorded, whose uploader it was) is deleted, with the alias
+  stubs that point at it: an outline nobody else observed may be a private place such
+  as a back garden. A field another device also observed is a shared pitch: it stays,
+  with the erased device removed from its contributors, its observation count and
+  confidence lowered, and its uploader set to null. Satellite-seeded fields nobody
+  observed are untouched. A match of another device that names a deleted field keeps
+  its `field_uuid`, which no longer resolves.
 - **Content reports are capped per device.** `POST /devices/<id>/reports` accepts
   20 reports per device in any rolling 24 hours; the 21st gets
   `429 {"message": "rate limit exceeded", "reason": "report_limit_reached"}` with a

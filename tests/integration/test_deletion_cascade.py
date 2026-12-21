@@ -52,6 +52,8 @@ def seed_device_everywhere(client, device_headers_for):
     CommunityField(uuid=new_uuid(), device_id=device_id, rect_center_lat=1.0,
                    rect_center_lon=2.0, contributing_device_ids=[device_id, stranger_id],
                    observation_count=2).save()
+    CommunityField(uuid=new_uuid(), device_id=device_id, rect_center_lat=3.0,
+                   rect_center_lon=4.0, contributing_device_ids=[device_id]).save()
     TeamLineup(team_code=code, updated_by_device=device_id,
                slots=[{'member_id': member_id, 'x': 0.1, 'y': 0.2},
                       {'member_id': teammate_member_id, 'x': 0.3, 'y': 0.4}]).save()
@@ -124,7 +126,9 @@ def test_deleting_a_device_clears_every_collection_but_keeps_the_audit_trail(
     assert ContentReport.objects(target_id=member_id).count() == 0
     assert ContentReport.objects(reporter_device_id=teammate_id).first().target_id is None
 
-    # The merged field geometry stays, minus the uploader link and this contributor.
+    # The shared field geometry stays, minus the uploader link and this contributor;
+    # the field only this device observed is gone (S28-3).
+    assert CommunityField.objects.count() == 1
     field = CommunityField.objects.first()
     assert field.device_id is None
     assert device_id not in field.contributing_device_ids
