@@ -127,7 +127,10 @@ restore; App Store purchases come back when the app re-posts receipts.
    original members, and a captain's `PUT /join-policy` would make the
    migration skip the team. Until it runs, the new build
    already refuses claims on unowned teams and captaincy of memberless legacy
-   teams to strangers.
+   teams to strangers. It is also required, not optional: until it runs,
+   members linked only by `Player.team_code` get `403 not_a_member` and their
+   uploads are stored untagged for good, and the default teams it clears can
+   only be restored from the backup.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by

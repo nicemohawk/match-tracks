@@ -1,13 +1,17 @@
 """Idempotent V3 data migration (captain-led teams).
 
-Additive and safe to re-run. The lazy backfill in ``memberships.ensure_team_
-roles`` keeps live reads correct regardless, so this exists to (a) create
-``device_teams`` rows for legacy default-team players so they appear in the §2
-members list, (b) stamp ``member_id``/``role``/``current_code`` across the
-whole dataset in one pass, (c) move legacy teams to captain approval, and
-(d) clear default teams (``Player.team_code``) left with no membership row, so
-membership is the ``device_teams`` row alone. Run it with the old (pre-V3)
-build stopped: its models reject these fields.
+Required before the V3 build serves, and safe to re-run. It (a) creates
+``device_teams`` rows for legacy default-team players, (b) stamps
+``member_id``/``role``/``current_code`` across the whole dataset, (c) moves
+legacy teams to captain approval, and (d) clears default teams
+(``Player.team_code``) left with no membership row, so membership is the
+``device_teams`` row alone.
+
+Membership is the row alone in the V3 build, so until this runs a device
+linked to a team only by ``Player.team_code`` gets ``403 not_a_member`` and its
+uploads are stored untagged, which this does not undo. Step (d) removes data
+that only the pre-deploy backup restores. Run it with the old (pre-V3) build
+stopped: its models reject these fields.
 
 Run with (see docs/DEPLOY_RUNBOOK.md)::
 
