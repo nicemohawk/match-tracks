@@ -156,6 +156,20 @@ def effective_join_policy(team):
     return 'open'
 
 
+def is_legacy_team(team):
+    """True for a team from before server-minted codes (its code may be guessable).
+
+    Before ``migrate_v3`` runs such a team has no ``join_policy``; after, it has
+    ``legacy_member_device_ids``. Teams created by ``POST /teams`` have neither.
+    """
+    return team.join_policy is None or team.legacy_member_device_ids is not None
+
+
+def is_original_member(device_id, team):
+    """True when the device was a member of legacy `team` when it was migrated."""
+    return device_id in (team.legacy_member_device_ids or ())
+
+
 def live_join_requests(**filters):
     """JoinRequest rows younger than 14 days (the TTL sweep is lazy)."""
     return JoinRequest.objects(
@@ -175,23 +189,16 @@ def active_decline(device_id, team_code):
 # --- membership + role helpers ---------------------------------------------
 
 def is_member(device_id, team_code):
-    """True when the device belongs to the team (active row or legacy default).
+    """True when the device has an active membership row for the team.
 
     A soft-removed membership (``removed_at`` set) does NOT count as a member.
+    A legacy default team (``Player.team_code``) alone no longer does either:
+    ``migrate_v3`` gives every such member a row and clears the rest.
     """
     if not device_id or not team_code:
         return False
-    device_id = device_id.lower()
-    if DeviceTeamMembership.objects(device_id=device_id, team_code=team_code,
-                                    removed_at=None).first():
-        return True
-    # The legacy V1 default team counts only when the device has no membership
-    # row for this team at all; a soft-removed row always wins, so a removed
-    # member can't get back in through an old Player.team_code.
-    if DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).first():
-        return False
-    player = Player.objects(device_id=device_id).first()
-    return bool(player and player.team_code == team_code)
+    return DeviceTeamMembership.objects(device_id=device_id.lower(), team_code=team_code,
+                                        removed_at=None).first() is not None
 
 
 def active_membership(device_id, team_code):
@@ -410,6 +417,8 @@ def join_team(identifier):
     # accepts — except the very first member, who becomes captain so someone
     # can accept the rest. A device that already has a pending request stays
     # pending even if the team has since gone `open`: the captain still decides.
+    # A memberless legacy team's code may be guessable, so only an original
+    # member may take its captain seat; anyone else waits for one.
     has_active_members = DeviceTeamMembership.objects(
         team_code=team_code, removed_at=None).first() is not None
     # Expired requests count as absent: replace them.
@@ -417,8 +426,12 @@ def join_team(identifier):
         device_id=device_id, team_code=team_code,
         requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
     pending_request = live_join_requests(device_id=device_id, team_code=team_code).first()
-    if has_active_members and (effective_join_policy(team) == 'approval'
-                               or pending_request is not None):
+    if has_active_members:
+        held_for_captain = (effective_join_policy(team) == 'approval'
+                            or pending_request is not None)
+    else:
+        held_for_captain = is_legacy_team(team) and not is_original_member(device_id, team)
+    if held_for_captain:
         if pending_request is None:
             try:
                 JoinRequest(member_id=str(uuid_module.uuid4()),

@@ -13,31 +13,105 @@ StoreKit receipts travel in request headers/bodies, and Apple only delivers App
 Store Server Notifications to `https://`. Do not deploy (or point a build at the
 backend) until the host terminates TLS; every verify step below uses `https://`.
 
-## Pre-deploy data steps (old code keeps working through all of them)
-Run these against prod Mongo **before** `git push`; the new code creates unique
-indexes on first use and would fail on existing duplicates.
+## Pre-deploy data steps (one maintenance window, web scaled to zero)
+These run against prod Mongo **before** the new build serves traffic; the new
+code creates unique indexes on first use and would fail on existing duplicates.
 
-1. **Entitlements migration:** `ENV=prod PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
+The running build (PR #14, `30c7e11`) must not serve traffic once any step has
+run. Its mongoengine models are strict and don't declare the fields these steps
+write (e.g. `Entitlement.kind`/`status`/`source`/`team_code`,
+`Team.current_code`/`join_policy`, `DeviceTeamMembership.member_id`/`role`), so
+it raises `FieldDoesNotExist` on every migrated row it reads.
+
+**Where the steps run.** On the dokku host, in one-off containers of the **new**
+image (`dokku run`), which carry the app's config and so pass the `ENV=prod`
+boot checks. The PR #14 image doesn't contain the scripts, and a run from a
+checkout elsewhere would need every boot setting in the local shell plus
+network access to prod Mongo. So the push comes first, with web scaled to zero,
+which builds the new image without serving it. Steps 3–4 are `mongosh`
+commands: run them from the machine that took the backup
+(`mongosh "<prod MONGO_URL>"`) or with `dokku mongo:connect <service>`.
+`dokku <command>` below is `ssh dokku@service.nicemohawk.com <command>` from
+your machine.
+
+**Read-only checks before the window** (they change nothing):
+- `dokku nginx:show-config match-tracks | grep -i forwarded`: dokku's nginx
+  sets `X-Forwarded-For` itself, so it is the one proxy in front of gunicorn
+  and `TRUSTED_PROXY_COUNT=1` is right. DNS shows no CDN in front of it:
+  `dig +short match-tracks.service.nicemohawk.com` gives a single A record, the
+  Linode host. If either shows another hop, stop and fix the count first.
+- `dokku plugin:list | grep -i mongo` and
+  `dokku config:get match-tracks MONGO_URL | sed -E 's#//[^@]*@#//***@#'` (the
+  `sed` hides the password): whether the mongo plugin manages the database
+  decides which backup and restore commands below you use.
+
+The window, in order:
+
+1. **Before the window:** apply the section 1 config (section 1 gives the
+   commands, with `--no-restart`). The running PR #14 build doesn't read the new
+   keys.
+2. **Stop serving:** `dokku ps:scale match-tracks web=0`. This stops the PR #14
+   containers, and later deploys start no web container while the scale is 0.
+3. **Back up the database** (after the scale-down, so nothing writes after the
+   dump); keep it until the new build is verified. Use one of:
+   - with the dokku mongo plugin (the app's `MONGO_URL` comes from
+     `dokku mongo:link`): `dokku mongo:export <service> > match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`
+     (over ssh the archive streams to your machine);
+   - otherwise, from a machine that can reach the `MONGO_URL` host (normally the
+     dokku host itself, with MongoDB Database Tools installed; read the URL with
+     `dokku config:get match-tracks MONGO_URL`):
+     ```
+     mongodump --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz
+     ```
+4. **Build the new image without serving:** from a checkout of `master`,
+   `git push dokku master:main` (section 4). With web at 0 it builds and
+   releases but starts nothing.
+5. **Run data steps 1–5 below**, the Python ones with `dokku run`.
+6. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
+
+**Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
+the migrated rows (strict models, above). Roll back by scaling web to 0
+(`dokku ps:scale match-tracks web=0`), restoring the backup, deploying
+`30c7e11`, then scaling web back to 1. dokku's `main` is then ahead of
+`30c7e11`, so the deploy is a force-push of that branch on the **dokku**
+remote (never force-push GitHub `master`):
+```
+git push -f dokku 30c7e11:refs/heads/main
+```
+Restore with `mongorestore` from the same machine as the dump:
+```
+mongorestore --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz --drop
+```
+or, with the plugin, `dokku mongo:import <service> < match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz`
+(check that it replaces existing collections rather than merging into them;
+if not, drop the migrated collections first).
+Anything written after the window (new teams, joins, purchases) is lost by the
+restore; App Store purchases come back when the app re-posts receipts.
+
+1. **Entitlements migration:** `dokku run match-tracks env PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
-   `kind`/`status`. Old code is unaffected by the index drop, so doing it first
-   is safe (and the new code never has to run against the old index). Re-runnable.
-2. **Grandfathered teams:** `ENV=prod PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
+   `kind`/`status`, so the new code never has to run against the old index.
+   Re-runnable.
+2. **Grandfathered teams:** `dokku run match-tracks env PYTHONPATH=. python scripts/grant_legacy_team_complimentary.py`,
    only after step 1. It refuses to run (exit 1) while the old
    `device_id_1_product_id_1` index exists, which would otherwise fail its
    second team with E11000. Details under "Grandfathered teams" below. Re-runnable.
-3. **Dedupe `join_requests`** on `(device_id, team_code)` (the new unique index);
-   keeps the newest request per pair:
-   ```
-   db.join_requests.aggregate([{$sort:{requested_at:-1}},{$group:{_id:{d:"$device_id",t:"$team_code"},keep:{$first:"$_id"},ids:{$push:"$_id"}}},{$match:{"ids.1":{$exists:true}}}]).forEach(g=>db.join_requests.deleteMany({_id:{$in:g.ids.filter(i=>i!==g.keep)}}))
-   ```
+3. **`join_requests` dedupe and TTL:** run both steps of section 3a (dedupe on
+   `(device_id, team_code)`, keeping the oldest request per pair, then the
+   `collMod` to the 30-day TTL). PR #14 has no join requests, so on prod the
+   collection normally doesn't exist yet; then skip this step.
 4. **`device_secrets.attest_key_id` must be unique** (new sparse unique index: one
-   attested key, one device id). Clear explicit nulls, then confirm no key backs
-   two device ids; the second command must print nothing:
+   attested key, one device id). PR #14 has no device secrets, so on prod the
+   collection normally doesn't exist yet; then skip this step. Otherwise clear
+   explicit nulls, then confirm no key backs two device ids; the second
+   command must print nothing:
    ```
    db.device_secrets.updateMany({attest_key_id:null},{$unset:{attest_key_id:""}})
    db.device_secrets.aggregate([{$match:{attest_key_id:{$type:"string"}}},{$group:{_id:"$attest_key_id",n:{$sum:1}}},{$match:{n:{$gt:1}}}])
    ```
-   If it lists a key, revoke or delete the stale device rows first.
+   If it lists a key, delete the stale `device_secrets` rows in `mongosh` (the
+   operator revoke route needs the app running, and it is stopped); the
+   affected device re-registers.
    New rows store the key id canonically (standard-alphabet, padded base64 of
    the decoded bytes), so URL-safe or unpadded spellings of one key collide.
    iOS already sends that form, so existing rows need no rewrite; this should
@@ -45,6 +119,40 @@ indexes on first use and would fail on existing duplicates.
    ```
    db.device_secrets.find({attest_key_id:{$type:"string",$not:/^([A-Za-z0-9+\/]{4})*([A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/}},{_id:1})
    ```
+5. **V3 teams migration:** `dokku run match-tracks python -m match_tracks.migrate_v3`.
+   It prints the memberships it created per team; check that they look like
+   real rosters. **Default:** it turns default-team players
+   (`Player.team_code`) into members. That only restores access PR #14 already
+   grants through its `Player.team_code` fallback (including to devices that
+   "left" under PR #14, whose leave kept that link), so it widens nothing. For
+   a stricter cut, add `--skip-first-run-backfill`: those players get no
+   membership, their default team is cleared, and they must join again through
+   captain approval. A team whose members were all default-team players then
+   has no captain to approve anyone: the run lists these under
+   `legacy_teams_without_members`, and each needs an operator (or the default
+   backfill) before anyone can rejoin it.
+   It gives default-team players membership rows, elects a captain where none
+   exists, and moves every legacy team (no `join_policy`: its code predates
+   server-minted codes and may be guessable) to `approval`, recording its
+   members then as the only devices that may claim it or captain it when it is
+   memberless. On teams it has not migrated yet it turns default-team players
+   into members; afterwards it clears every `Player.team_code` left without a
+   membership row (devices that left), since membership is now the row alone.
+   It needs nothing from steps 1–4 and they need nothing from it
+   (it touches only `teams`, `players` and `device_teams`; step 2 reads only
+   team codes, and it creates or deletes no team). With web at 0 the
+   order doesn't matter, so it goes last, which keeps the existing step
+   numbers that other sections cite. Re-runnable: if the window is interrupted
+   and the old build serves traffic again, re-run it before web is scaled up,
+   never after. Once the new build serves, an unmigrated legacy team reads as
+   `open`, so strangers who join before a late re-run would be recorded as
+   original members, and a captain's `PUT /join-policy` would make the
+   migration skip the team. Until it runs, the new build
+   already refuses claims on unowned teams and captaincy of memberless legacy
+   teams to strangers. It is also required, not optional: until it runs,
+   members linked only by `Player.team_code` get `403 not_a_member` and their
+   uploads are stored untagged for good, and the default teams it clears can
+   only be restored from the backup.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
@@ -76,10 +184,14 @@ Prod refuses to boot if `DEVICE_SECRET_DUAL_ACCEPT` is on.
 
 ## 1. Required dokku config (before deploy)
 `API_TOKENS`, `DEVICE_API_KEYS` and `LEGACY_SHARED_API_KEYS` are read from the
-env, so set them with `dokku config:set`:
+env, so set them with `dokku config:set`. Apply all of it **before** the
+pre-deploy window and always with `--no-restart`: `config:set` and
+`config:unset` otherwise restart the app, and a restart during or after the
+window would bring PR #14 back up against migrated rows. The new values take
+effect when the new build starts (window item 6).
 
 ```
-ssh dokku@service.nicemohawk.com config:set match-tracks \
+ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
   API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}'
 ```
 
@@ -169,9 +281,10 @@ needs `TRUSTED_PROXY_COUNT` set correctly, or every client shares nginx's IP.
 The rate limiter is in-process: with `--workers=4` each worker enforces its own
 budget (effective limit ≈ 4× per client). A shared Redis limiter is deferred.
 
-Full prod config in one command (fill the placeholders):
+Full prod config in one command (fill the placeholders; before the window,
+`--no-restart`, see section 1):
 ```
-ssh dokku@service.nicemohawk.com config:set match-tracks \
+ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
   API_TOKENS='{"<NEW_STRONG_KEY>":"operator"}' \
   ATTEST_APP_ID='<TEAMID>.com.nicemohawk.MatchTracker' \
   ATTEST_APPLE_ROOT_CERTS_PATH='/app/certs/app-attest' \
@@ -181,7 +294,7 @@ ssh dokku@service.nicemohawk.com config:set match-tracks \
   ENTITLEMENT_ALLOWED_ENVIRONMENTS='Production,Sandbox' \
   DEVICE_SECRET_DUAL_ACCEPT=0 \
   TRUSTED_PROXY_COUNT=1
-ssh dokku@service.nicemohawk.com config:unset match-tracks LEGACY_SHARED_API_KEYS
+ssh dokku@service.nicemohawk.com config:unset --no-restart match-tracks LEGACY_SHARED_API_KEYS
 ```
 This is the hard cut from section 0: dual-accept off, no legacy shared key. The
 two cert directories ship in the repo (`certs/`, see section 3), so they are in
@@ -234,7 +347,8 @@ the image at those paths.
   LEGACY_TEAM_COMPLIMENTARY_EXPIRES=2028-06-30` extends or shortens it,
   `=none` removes it, nothing to re-run. Re-running the script is safe but also
   covers teams created since the first run.
-- New teams require captain approval by default; existing teams stay open.
+- New teams require captain approval by default; pre-deploy step 5 moves
+  legacy teams to approval too.
 
 ## 2. Dependencies
 `Pipfile.lock` is committed and current; CI installs from it (`pipenv sync --dev`)
@@ -263,8 +377,8 @@ At boot mongoengine asks Mongo to create each declared index. A missing index
 is built; an existing index with the same keys but different options is **not**
 changed: Mongo raises `IndexOptionsConflict` (code 85) on the first access to
 that collection, so every query on it answers 500. Run both steps below in
-`mongosh` against prod **before** pushing. If `join_requests` does not exist
-yet, skip them.
+`mongosh` against prod **before** web is scaled up, as pre-deploy step 3.
+If `join_requests` does not exist yet, skip them.
 
 1. **Remove duplicate join requests.** The new unique index on
    `(device_id, team_code)` fails to build (`DuplicateKeyError`, then 500s on
@@ -286,7 +400,8 @@ yet, skip them.
      index: {keyPattern: {requested_at: 1}, expireAfterSeconds: 2592000}})
    ```
 
-**Rollback:** a build that declares the 14-day TTL hits the same conflict
+**Rollback** (to a later build, not PR #14, which needs the backup restore under
+"Pre-deploy data steps"): a build that declares the 14-day TTL hits the same conflict
 after step 2. Before rolling back to it, set the TTL back:
 ```
 db.runCommand({collMod: "join_requests",
@@ -296,10 +411,11 @@ The unique `(device_id, team_code)` index can stay: builds that declare it use
 the same options, and mongoengine leaves undeclared indexes alone.
 
 ## 4. Deploy + verify
+Push inside the pre-deploy window, with web scaled to 0 (window item 4):
 ```
-git push dokku <this-branch-or-master>:refs/heads/main
+git push dokku master:main
 ```
-Then verify:
+Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
 - `curl -s https://match-tracks.service.nicemohawk.com/health` → `{"status":"ok"}`.
 - `dokku logs match-tracks` shows no `RuntimeError: ENV=prod requires ... ;
   refusing to start` (that names the missing setting or cert path — fix config,

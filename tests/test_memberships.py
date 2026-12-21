@@ -93,8 +93,8 @@ def test_list_teams_returns_team_name_and_joined_at_sorted(client, device_key):
     device_uuid = '43cf9b66-bae9-5b18-bc41-f652a80048e3'
     headers = device_key('memtest-list-key', device_uuid)
 
-    Team(code='memtest-list-team-a', name='Team Alpha').save()
-    Team(code='memtest-list-team-b', name='Team Beta').save()
+    Team(code='memtest-list-team-a', name='Team Alpha', join_policy='open').save()
+    Team(code='memtest-list-team-b', name='Team Beta', join_policy='open').save()
 
     assert client.post(f'/devices/{device_uuid}/teams',
                         json={'team_code': 'memtest-list-team-a'}, headers=headers).status_code == 201
@@ -210,10 +210,11 @@ def test_is_member_true_via_membership_row(app):
         assert is_member('memtest-ismember-row', 'memtest-ismember-team') is True
 
 
-def test_is_member_true_via_legacy_player_team_code_only(app):
+def test_is_member_false_via_legacy_player_team_code_only(app):
+    # migrate_v3 gives real default-team members a row; the code alone is not access.
     with app.app_context():
         Player(device_id='memtest-ismember-legacy', team_code='memtest-ismember-legacy-team').save()
-        assert is_member('memtest-ismember-legacy', 'memtest-ismember-legacy-team') is True
+        assert is_member('memtest-ismember-legacy', 'memtest-ismember-legacy-team') is False
 
 
 def test_is_member_false_when_no_membership_or_legacy_team(app):

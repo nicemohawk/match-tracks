@@ -150,11 +150,17 @@ must not be in `API_TOKENS`, where it would be an operator (admin) key.
 Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - New teams default to `join_policy: "approval"`. `POST /teams` accepts
   `"join_policy": "open"`, and captains switch with
-  `PUT /teams/<code>/join-policy`. Existing teams stay open.
+  `PUT /teams/<code>/join-policy`. Legacy teams (from before server-generated
+  codes) are moved to `approval` by the deploy migration.
 - `POST /teams` makes the creating device the team's captain member
   immediately; its own later join is a no-op `200 {joined: false}`.
-- Joining an approval team returns `202 {pending: true, team_code, join_code}` (the first
-  member of a memberless legacy team still gets `201` and becomes captain).
+- Joining an approval team returns `202 {pending: true, team_code, join_code}`. The first
+  member of a memberless team still gets `201` and becomes captain, except on a
+  legacy team: there only a device that was a member when it was migrated (an
+  "original member") does; anyone else gets `202 pending`.
+- `POST /teams/<code>/claim` on an unowned **legacy** team also needs the captain
+  to be an original member, else `403 not_original_member`. Teams created by
+  `POST /teams` need only the captain (see below).
   A pending device stays pending after the team switches to `open`; an active
   decline cooldown (`429`) applies on open teams too.
 - `accept` in the decision body must be a JSON boolean, else `400 accept_required`. Pending devices get
@@ -226,7 +232,13 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   stored untagged and listed in `untagged_sessions`. Previously such a device
   kept reading and writing the team after leaving. To regain access it must join
   again.
-- **Owner powers end when the owner leaves or is removed.** `PATCH /teams/<code>`
+- **Team access is the membership alone.** A legacy default team (the team a
+  device's old uploads named) no longer grants access by itself. The deploy
+  migration gives every current default-team member a membership and clears
+  the default team of devices that had already left, which now get
+  `403 not_a_member` on that team and must join again.
+- **Owner powers end when the owner leaves, is removed or erases its device**
+  (`DELETE /devices/<id>`; erasure hands ownership over the same way). `PATCH /teams/<code>`
   (rename, archive, consent) and `DELETE /teams/<code>` answer
   `403 {"reason": "not_team_owner"}` to a team's creator once it is no longer a
   member; attaching a Team subscription

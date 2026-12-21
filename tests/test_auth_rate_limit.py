@@ -13,7 +13,7 @@ from flask import jsonify
 
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                               principal_may_read_team)
-from match_tracks.models import Player
+from match_tracks.models import DeviceTeamMembership, Player
 from match_tracks.rate_limit import rate_limited, reset_rate_limiter
 
 
@@ -94,6 +94,7 @@ def test_admin_principal_has_no_team_read_access(app):
 
 def test_device_on_team_may_read_own_team(app):
     Player(device_id='device-on-team', name='Alice', team_code='TEAM-A').save()
+    DeviceTeamMembership(device_id='device-on-team', team_code='TEAM-A').save()
     with app.app_context():
         principal = {'key': 'k', 'admin': False, 'device_id': 'device-on-team'}
         assert principal_may_read_team(principal, 'TEAM-A') is True

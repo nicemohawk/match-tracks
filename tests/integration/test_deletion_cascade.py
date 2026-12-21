@@ -127,8 +127,8 @@ def test_deleting_a_device_clears_every_collection_but_keeps_the_audit_trail(
     assert field.device_id is None
     assert device_id not in field.contributing_device_ids
 
-    # Team: unowned, captaincy handed to the teammate, device gone from the lineup.
-    assert Team.objects(code=code).first().owner_device_id is None
+    # Team: captaincy and ownership handed to the teammate, device gone from the lineup.
+    assert Team.objects(code=code).first().owner_device_id == teammate_id
     teammate_row = DeviceTeamMembership.objects(device_id=teammate_id, team_code=code).first()
     assert teammate_row.role == 'captain'
     lineup = TeamLineup.objects(team_code=code).first()

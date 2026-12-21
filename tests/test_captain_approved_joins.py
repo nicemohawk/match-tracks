@@ -80,10 +80,12 @@ def test_open_team_admits_second_device_immediately(client):
 
 
 def test_legacy_team_without_join_policy_is_open(client):
+    # Until migrate_v3 moves it to approval. A memberless legacy team holds
+    # joins instead (tests/test_legacy_teams.py), so seed its existing member.
     Team(code='legacy-open-team').save()
     assert Team.objects(code='legacy-open-team').first().join_policy is None
     first_id, first = _headers()
-    assert _join(client, first_id, first, 'legacy-open-team').status_code == 201
+    DeviceTeamMembership(device_id=first_id, team_code='legacy-open-team').save()
     _, _, response = _request_join(client, 'legacy-open-team')
     assert response.status_code == 201
     body = client.get('/teams/legacy-open-team', headers=first).get_json()

@@ -127,6 +127,11 @@ class Team(db.Document):
     # Captain-approved joins: 'approval' | 'open'. None (legacy rows) reads as
     # 'open'; requires_consent always behaves as 'approval'.
     join_policy = db.StringField(null=True, choices=('approval', 'open'))
+    # Set by migrate_v3 on legacy teams (no join_policy: they predate
+    # server-minted codes): the devices that were members then, possibly [].
+    # Only they may claim the team or take its empty captain seat. None for
+    # teams created by POST /teams.
+    legacy_member_device_ids = db.ListField(db.StringField(), null=True, default=None)
 
 
 class Player(db.Document):
