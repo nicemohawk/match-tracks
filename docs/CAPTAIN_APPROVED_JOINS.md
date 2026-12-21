@@ -35,7 +35,8 @@ request queue (`JoinRequest`) rather than adding a second one.
   read returns `403 not_a_member`. It can see its own pending state through
   `GET /devices/<id>/teams`, which lists `{team_code, join_code, status: "pending", requested_at}`
   (plus `status: "declined"` with `retry_after` during a decline cooldown, and
-  `status: "expired"` for requests older than 14 days).
+  `status: "expired"` for requests older than 14 days; these two carry
+  `team_code` only, never the `join_code`, so a rotated code is not leaked).
 - **Pending devices are invisible to members.** They are not in the roster,
   stats, live or events. Only the captain sees them, via
   `GET /teams/<code>/requests`.

@@ -466,17 +466,21 @@ def list_teams(identifier):
             'status': 'active',
         })
     # Requests carry no team data (not even the name). Rows older than 14 days
-    # stay visible as 'expired' until the 30-day TTL sweep removes them.
+    # stay visible as 'expired' until the 30-day TTL sweep removes them. Only
+    # pending rows carry the advertised join code: a refused or lapsed device
+    # must not learn a code the captain rotated to (``team_code`` is never
+    # joinable once rotated).
     expiry_cutoff = datetime.utcnow() - JOIN_REQUEST_LIFETIME
     for join_request in JoinRequest.objects(device_id=device_id).order_by('requested_at'):
         team = Team.objects(code=join_request.team_code).first()
         if team is None:
             continue
-        teams.append({
-            **team_code_pair(team),
-            'status': 'pending' if join_request.requested_at > expiry_cutoff else 'expired',
-            'requested_at': join_request.requested_at.strftime(TIMESTAMP_FORMAT),
-        })
+        if join_request.requested_at > expiry_cutoff:
+            request_row = {**team_code_pair(team), 'status': 'pending'}
+        else:
+            request_row = {'team_code': team.code, 'status': 'expired'}
+        request_row['requested_at'] = join_request.requested_at.strftime(TIMESTAMP_FORMAT)
+        teams.append(request_row)
     for decline in JoinDecline.objects(device_id=device_id).order_by('declined_at'):
         if active_decline(device_id, decline.team_code) is None:
             continue
@@ -486,7 +490,7 @@ def list_teams(identifier):
         retry_after = int((decline.declined_at + JOIN_DECLINE_COOLDOWN
                            - datetime.utcnow()).total_seconds())
         teams.append({
-            **team_code_pair(team),
+            'team_code': team.code,
             'status': 'declined',
             'retry_after': max(retry_after, 1),
         })

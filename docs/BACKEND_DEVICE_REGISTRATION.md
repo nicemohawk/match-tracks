@@ -138,7 +138,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `403 not_a_member` on every team read.
 - **One code pair everywhere.** Every team row and join response carries
   `team_code` (canonical, immutable id; use it as the key) and `join_code` (the
-  code currently advertised for sharing). `team_code` resolves for members on
+  code currently advertised for sharing; omitted on `declined`/`expired` rows). `team_code` resolves for members on
   every route and in session tags however often the code is rotated; only an
   old `join_code` stops working, 30 days after rotation. This covers `GET /devices/<id>/teams`
   rows, every `POST /devices/<id>/teams` response (`201`/`200`/`202`),
@@ -156,7 +156,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `joined_at`), `pending` (live request, `requested_at`), `declined` (cooldown
   active; `retry_after` seconds, no `requested_at`) and `expired` (request older
   than 14 days, `requested_at`; kept visible until its row is swept at 30 days).
-  A declined row disappears when the 7-day cooldown ends; joining again replaces
+  `declined` and `expired` rows carry `team_code` but no `join_code`, so a
+  refused device never learns a rotated code. A declined row disappears when the 7-day cooldown ends; joining again replaces
   an expired request with a fresh `pending` one. Removed memberships are not listed.
 - Session uploads (`POST /devices/<id>/sessions/`) answer
   `{added_sessions, untagged_sessions, rejected_sessions}` and never create teams or

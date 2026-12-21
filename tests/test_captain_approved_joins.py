@@ -454,13 +454,34 @@ def test_declined_request_lists_declined_with_retry_after_until_cooldown_ends(cl
 
     entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
     assert entry['status'] == 'declined'
-    assert entry['team_code'] == code and entry['join_code'] == code
+    assert entry['team_code'] == code and 'join_code' not in entry
     assert 0 < entry['retry_after'] <= 7 * 24 * 3600
     assert 'requested_at' not in entry
 
     JoinDecline.objects(device_id=device_id, team_code=code).update(
         set__declined_at=datetime.utcnow() - timedelta(days=7, seconds=1))
     assert client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams'] == []
+
+
+def test_declined_and_expired_rows_do_not_leak_a_rotated_join_code(client):
+    """A device the captain refused, or whose request lapsed, never sees the
+    code the team rotated to (S14C-3)."""
+    code, _, captain = _approval_team(client)
+    declined_id, declined_headers, _ = _request_join(client, code)
+    _decide(client, code, _pending_member_id(declined_id, code), captain, False)
+    new_code = client.post(f'/teams/{code}/code', headers=captain).get_json()['code']
+    lapsed_id, lapsed_headers, _ = _request_join(client, new_code)
+    JoinRequest.objects(device_id=lapsed_id).update(
+        set__requested_at=datetime.utcnow() - timedelta(days=20))
+
+    for device_id, headers, status in ((declined_id, declined_headers, 'declined'),
+                                       (lapsed_id, lapsed_headers, 'expired')):
+        response = client.get(f'/devices/{device_id}/teams', headers=headers)
+        entry, = response.get_json()['teams']
+        assert entry['status'] == status and entry['team_code'] == code
+        assert 'join_code' not in entry
+        current_code = Team.objects(code=code).first().current_code
+        assert current_code not in response.get_data(as_text=True)
 
 
 def test_expired_request_is_listed_expired_not_live_and_rerequest_makes_it_pending(client):
