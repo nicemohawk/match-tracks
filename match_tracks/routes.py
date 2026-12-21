@@ -717,11 +717,8 @@ def get_device_matches(identifier):
 
     device_id = str(identifier).lower()
 
-    limit = request.args.get('limit', default=20, type=int)
-    if limit > 100:
-        limit = 100
-    if limit < 0:
-        limit = 0
+    # At least 1: a Mongo limit of 0 means no limit at all.
+    limit = max(1, min(request.args.get('limit', default=20, type=int), 100))
     offset = request.args.get('offset', default=0, type=int)
     if offset < 0:
         offset = 0

@@ -357,6 +357,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   now come first. No app build calls either GET today (the 2019 app and
   MatchTrackerKit only POST to these routes), so no client change is needed; any
   new reader must follow `next_cursor`.
+- `GET /devices/<id>/matches?limit=N` returns 1 to 100 matches: `limit=0` or a
+  negative limit now means 1 (it used to return every match unpaged), larger
+  values are clamped to 100, and a non-numeric limit means the default 20. The
+  response's `limit` is the value applied.
 - Export includes `join_requests` and `join_declines`.
 - **Erasure reports shared-timeline deletions.** `DELETE /devices/<id>` still answers
   `202` and still deletes every event the device authored, including those on team

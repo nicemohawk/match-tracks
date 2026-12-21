@@ -3,6 +3,8 @@
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from helpers import make_field_payload, make_session_payload, new_uuid, register_device
 from match_tracks.models import CommunityField, Device, Match, Session
 
@@ -155,6 +157,20 @@ def test_malformed_cursor_is_a_400(client, admin_headers):
             response = _get(client, device_uuid, kind, cursor=cursor)
             assert response.status_code == 400, (kind, cursor)
             assert response.get_json() == {'reason': 'invalid_cursor'}
+
+
+@pytest.mark.parametrize('limit, page_size', [
+    ('0', 1), ('-5', 1), ('1', 1), ('100', 100), ('101', 100), ('99999999', 100),
+    ('abc', 20), ('', 20)])
+def test_matches_list_limit_is_clamped_to_one_through_the_maximum(
+        client, admin_headers, limit, page_size):
+    device_uuid = register_device(client, admin_headers)
+    _store_matches(device_uuid, [datetime(2026, 7, 1) + timedelta(minutes=index)
+                                 for index in range(101)])
+    body = client.get(f'/devices/{device_uuid}/matches', query_string={'limit': limit},
+                      headers={'X-Device-ID': device_uuid}).get_json()
+    assert len(body['matches']) == page_size
+    assert body['limit'] == page_size and body['total'] == 101
 
 
 def test_fields_get_pages_through_every_uploaded_field_exactly_once(client, admin_headers):
