@@ -59,9 +59,15 @@ The window, in order:
 6. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
 
 **Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
-the migrated rows (strict models, above). Roll back by scaling web to 0,
-restoring the backup, deploying `30c7e11`, then scaling web back to 1. Restore
-with `mongorestore` from the same machine as the dump:
+the migrated rows (strict models, above). Roll back by scaling web to 0
+(`dokku ps:scale match-tracks web=0`), restoring the backup, deploying
+`30c7e11`, then scaling web back to 1. dokku's `main` is then ahead of
+`30c7e11`, so the deploy is a force-push of that branch on the **dokku**
+remote (never force-push GitHub `master`):
+```
+git push -f dokku 30c7e11:refs/heads/main
+```
+Restore with `mongorestore` from the same machine as the dump:
 ```
 mongorestore --uri="<prod MONGO_URL>" --gzip --archive=match-tracks-pre-deploy-<YYYYMMDD-HHMM>.gz --drop
 ```
