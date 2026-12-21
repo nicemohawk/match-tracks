@@ -33,6 +33,9 @@ class Config(object):
     ATTEST_APPLE_ROOT_CERTS_PATH = os.environ.get('ATTEST_APPLE_ROOT_CERTS_PATH')
     # Test/dev only; match_tracks.attest hard-disables it whenever ENV=prod.
     ATTEST_ALLOW_UNVERIFIED = False
+    # Accept sandbox ("appattestdevelop") attestations from Xcode-signed builds.
+    # Still fully verified; leave off in prod (TestFlight/App Store use production).
+    ATTEST_ALLOW_DEVELOPMENT = os.environ.get('ATTEST_ALLOW_DEVELOPMENT', '0') in ('1', 'true', 'True')
     # Migration window: accept device-route calls with no X-Device-Secret. A
     # presented secret is always validated. Leave off once clients send it.
     DEVICE_SECRET_DUAL_ACCEPT = os.environ.get('DEVICE_SECRET_DUAL_ACCEPT', '0') in ('1', 'true', 'True')
@@ -51,6 +54,9 @@ class Config(object):
     MAX_STRING_LENGTH = int(os.environ.get('MAX_STRING_LENGTH', 4000))  # any free-text field
     # Hard ceiling on tracked rate-limit buckets (oldest/idle evicted first).
     RATE_LIMIT_MAX_BUCKETS = int(os.environ.get('RATE_LIMIT_MAX_BUCKETS', 50000))
+
+    # Optional error reporting (see match_tracks/observability.py); unset => off.
+    SENTRY_DSN = os.environ.get('SENTRY_DSN')
 
     # Length of server-generated team join codes (see memberships.generate_unique_team_code).
     TEAM_CODE_LENGTH = int(os.environ.get('TEAM_CODE_LENGTH', 8))

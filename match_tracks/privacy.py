@@ -3,16 +3,18 @@ consent-gated rosters, explicit team creation, and full device data deletion.
 """
 
 import uuid as uuid_module
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import field_service, payload_limits
-from match_tracks.auth import auth, effective_device_id
-from match_tracks.memberships import actor_denial, generate_unique_team_code
-from match_tracks.models import (CommunityField, Device, DeviceBlock, DeviceSecret,
-                                 DeviceTeamMembership, Entitlement, JoinRequest,
+from match_tracks.auth import auth, current_principal, effective_device_id
+from match_tracks.memberships import (actor_denial, advertised_code,
+                                       generate_unique_team_code, log_audit)
+from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
+                                 DeviceSchema, DeviceSecret, DeviceTeamMembership,
+                                 Entitlement, IdempotencyRecord, JoinRequest,
                                  LiveStatus, Match, MatchComment, MatchEvent,
                                  Player, SeedRequest, Team, TeamLineup, TeamNext)
 from match_tracks.rate_limit import rate_limited
@@ -82,6 +84,16 @@ def record_consent(identifier):
 @rate_limited('write')
 def create_team():
     json_data = request.get_json(silent=True) or {}
+    idempotency_key = request.headers.get('Idempotency-Key')
+    if idempotency_key is not None and not 1 <= len(idempotency_key) <= MAX_IDEMPOTENCY_KEY_LENGTH:
+        return jsonify({'reason': 'invalid_idempotency_key'}), 400
+    scope = _idempotency_scope()
+
+    if idempotency_key is not None:
+        existing = IdempotencyRecord.objects(scope=scope, key=idempotency_key).first()
+        if existing is not None:
+            return _replay_idempotent_team(existing)
+
     # Join codes are always server-generated; any client-supplied code is ignored.
     limit_denial = payload_limits.check_strings(json_data, ('name',))
     if limit_denial:
@@ -94,7 +106,36 @@ def create_team():
                 owner_device_id=effective_device_id(),
                 archived=False)
     team.save()
+
+    if idempotency_key is not None:
+        try:
+            IdempotencyRecord(scope=scope, key=idempotency_key, team_code=team.code).save()
+        except NotUniqueError:
+            # Lost a create race: discard our team and answer with the winner's.
+            team.delete()
+            return _replay_idempotent_team(
+                IdempotencyRecord.objects(scope=scope, key=idempotency_key).first())
     return jsonify({'team': _team_json(team)}), 201
+
+
+MAX_IDEMPOTENCY_KEY_LENGTH = 128
+
+
+def _idempotency_scope():
+    """Keys are per caller: the acting device, else the admin key's label."""
+    device_id = effective_device_id()
+    if device_id:
+        return 'device:%s' % device_id
+    principal = current_principal() or {}
+    label = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
+    return 'admin:%s' % label
+
+
+def _replay_idempotent_team(record):
+    team = Team.objects(code=record.team_code).first()
+    if team is None:
+        return jsonify({'reason': 'idempotency_key_reused'}), 409
+    return jsonify({'team': _team_json(team)}), 200
 
 
 def _team_json(team):
@@ -178,9 +219,85 @@ def delete_device_data(device_id):
     Entitlement.objects(device_id=normalized_device_id).delete()
     Device.objects(vendor_identifier=normalized_device_id).delete()
 
+    # The audit row is outside the cascade above (it only carries the device id).
+    log_audit(None, 'device_deleted', subject_device_id=normalized_device_id)
+
     deletion_id = str(uuid_module.uuid4())
     current_app.logger.warning(
         'device data deletion: device=%s deletion_id=%s (backups purge within 30 days)',
         normalized_device_id, deletion_id)
 
     return jsonify({'deletion_id': deletion_id}), 202
+
+
+# --- data export (GDPR/CCPA access) -----------------------------------------
+
+def _json_safe(value):
+    """Recursively convert Mongo values to JSON-safe ones (datetimes -> ISO8601 Z)."""
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.strftime(TIMESTAMP_FORMAT)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _document_json(document, exclude=()):
+    """A mongoengine document as a JSON-safe dict; ``_id`` becomes ``id``."""
+    raw = document.to_mongo().to_dict()
+    raw['id'] = raw.pop('_id', None)
+    return _json_safe({key: value for key, value in raw.items() if key not in exclude})
+
+
+# EXPORT everything the server holds about one device
+@privacy_blueprint.route('/devices/<identifier>/export', methods=['GET'])
+@auth.login_required
+@rate_limited('read')
+def export_device_data(identifier):
+    denial = actor_denial(identifier)
+    if denial:
+        return denial
+
+    device_id = str(identifier).lower()
+
+    legacy_device = Device.objects(vendor_identifier=device_id).first()
+    player = Player.objects(device_id=device_id).first()
+
+    memberships = []
+    for membership in DeviceTeamMembership.objects(device_id=device_id).order_by('joined_at'):
+        team = Team.objects(code=membership.team_code).first()
+        memberships.append({
+            'team_code': advertised_code(team) if team else membership.team_code,
+            'member_id': membership.member_id,
+            'role': membership.role,
+            'joined_at': _json_safe(membership.joined_at),
+            'removed_at': _json_safe(membership.removed_at),
+        })
+
+    blocks = [{'member_id': block.blocked_member_id, 'team_code': block.team_code,
+               'created_at': _json_safe(block.created_at)}
+              for block in DeviceBlock.objects(blocker_device_id=device_id).order_by('created_at')]
+
+    return jsonify({
+        'device_id': device_id,
+        'exported_at': _json_safe(datetime.utcnow()),
+        'device': DeviceSchema().dump(legacy_device) if legacy_device else None,
+        'player': _document_json(player, exclude=('device_id',)) if player else None,
+        'memberships': memberships,
+        'matches': [_document_json(match)
+                    for match in Match.objects(device_id=device_id).order_by('recorded_at')],
+        'events': [_document_json(event)
+                   for event in MatchEvent.objects(device_id=device_id).order_by('date')],
+        'comments': [_document_json(comment)
+                     for comment in MatchComment.objects(author_device=device_id).order_by('posted_at')],
+        'reports': [_document_json(report)
+                    for report in ContentReport.objects(reporter_device_id=device_id).order_by('created_at')],
+        'blocks': blocks,
+        'entitlements': [_document_json(entitlement)
+                         for entitlement in Entitlement.objects(device_id=device_id)],
+    })

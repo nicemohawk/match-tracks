@@ -13,7 +13,7 @@ import string
 import uuid as uuid_module
 from datetime import datetime, timedelta
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from mongoengine import NotUniqueError
 
 from match_tracks import attest, join_rate
@@ -269,11 +269,14 @@ def owner_denial(team):
     return jsonify({'reason': 'not_team_owner'}), 403
 
 
-def log_audit(team_code, action, subject_member_id=None, detail=None):
-    """Record a role change / removal for 90 days (V3 §3/§7)."""
+def log_audit(team_code, action, subject_member_id=None, detail=None,
+              subject_device_id=None):
+    """Record a role change / removal / operator action for 90 days (V3 §3/§7)."""
     AuditLog(team_code=team_code, action=action,
              actor_device=effective_device_id(),
-             subject_member_id=subject_member_id, detail=detail).save()
+             subject_member_id=subject_member_id, detail=detail,
+             subject_device_id=subject_device_id,
+             request_id=g.get('request_id')).save()
 
 
 # JOIN a team
@@ -527,4 +530,7 @@ def revoke_device_secret(identifier):
         return jsonify({'reason': 'no_secret_issued'}), 404
     record.revoked_at = datetime.utcnow()
     record.save()
+    log_audit(None, 'device_secret_revoked', subject_device_id=record.device_id,
+              detail='admin:%s' % (current_app.config.get('API_TOKENS') or {}).get(
+                  principal.get('key'), 'admin'))
     return '', 204
