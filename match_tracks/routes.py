@@ -765,7 +765,7 @@ def get_device_match(identifier, match_uuid):
 @device_auth_required
 @rate_limited('read')
 def get_team_stats(code):
-    from match_tracks import memberships
+    from match_tracks import blocks, memberships
 
     canonical = memberships.canonical_team_code(code) or code
     team = Team.objects(code=canonical).first()
@@ -778,15 +778,16 @@ def get_team_stats(code):
         return member_denial
 
     # V3 §0/§1/§3: expose only an opaque per-team member_id and role — never a
-    # device id — and leave removed or departed members' matches out of the totals.
+    # device id — and leave removed or departed members' matches out of the totals,
+    # and those of anyone the caller has blocked.
     memberships.ensure_team_roles(canonical)
-    active_members = memberships.active_members_by_device(canonical)
+    visible_members = blocks.without_blocked(memberships.active_members_by_device(canonical))
 
     since = _parse_timestamp(request.args.get('since'))
     if request.args.get('since') and since is None:
         return jsonify({'reason': 'invalid_since'}), 400
 
-    matches = Match.objects(team_code=canonical, device_id__in=list(active_members))
+    matches = Match.objects(team_code=canonical, device_id__in=list(visible_members))
     if since is not None:
         matches = matches.filter(recorded_at__gte=since)
 
@@ -826,8 +827,8 @@ def get_team_stats(code):
         if consent_blocked(player, team):
             continue
         # V3 §0: member_id (opaque) replaces device_id; player_name never null.
-        device_aggregate['member_id'] = active_members[device_id].member_id
-        device_aggregate['role'] = active_members[device_id].role
+        device_aggregate['member_id'] = visible_members[device_id].member_id
+        device_aggregate['role'] = visible_members[device_id].role
         device_aggregate['player_name'] = player_display_name(player) or 'No name'
         players.append(device_aggregate)
 

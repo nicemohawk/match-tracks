@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
-from match_tracks import entitlements, memberships, payload_limits, privacy
+from match_tracks import blocks, entitlements, memberships, payload_limits, privacy
 from match_tracks.auth import device_auth_required
 from match_tracks.models import Match, Player, Team
 from match_tracks.rate_limit import rate_limited
@@ -409,8 +409,12 @@ def get_formation(code):
 
     confidence = round(max(0.0, 1.0 - best_mean_cost / CONFIDENCE_COST_SCALE), 2)
 
+    # Dropped only now: a block must not change the shape or make it unavailable.
+    visible_members = blocks.without_blocked(active_members)
     slots = []
     for player_index, device_id in enumerate(ordered_device_ids):
+        if device_id not in visible_members:
+            continue
         player = Player.objects(device_id=device_id).first()
         # No fabricated fallback: leaking a device-id fragment would bypass
         # the display-name privacy rules; clients render anonymous slots.
