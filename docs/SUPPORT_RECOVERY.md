@@ -42,15 +42,19 @@ It writes nothing. Check that `team_name` matches the request, then read `refusa
 
 | `refusals` | What to do |
 |---|---|
-| empty | Check `old_captain.last_seen` (below), then go to step 4 |
+| empty | Check `old_captain` (below), then go to step 4 |
 | `no_confirmation` | Ask for a teammate's confirmation. One that has since left doesn't count |
 | `confirmation_too_recent` | Wait until `earliest_action_at` |
-| `captain_objected` | Stop. The captain has the phone and says no |
+| `captain_objected` | Stop. The captain has the phone and says no. No other recovery can open on that team until the captain declines the request or 14 days have passed |
 | `captain_seen_since_request` | The old phone was used after the new one asked to join. If it still opens, the captain should use Make Captain on it |
 
 `last_seen` is the time of the old phone's last request to the server, of any kind and
-from any team. It is written at most once an hour, so it can be up to an hour too
-early. `unknown` means nothing was recorded. It does **not** mean the phone is
+from any team. Until the first confirmation it is written at most once an hour; the
+captain's first request after that is always recorded, so from then on
+`captain_seen_since_request` is exact. `possibly_seen_since_request: true` means the
+phone was seen in the hour before the new one asked to join, so it may also have been
+used just after. That is not proof and refuses nothing: ask the requester when the old
+phone was last used. `last_seen: "unknown"` means nothing was recorded. It does **not** mean the phone is
 inactive: ask the requester what happened to it before going on. A phone that is
 offline isn't seen at all, so an old time alone doesn't prove that it is gone.
 
@@ -103,5 +107,5 @@ captain or owner.
 | The `member_id` is an active member, or a join request under 14 days old, of an unarchived team | Server, always |
 | The team ends with exactly one captain, and the change is audited (90 days) | Server, always |
 | The team name matches | Operator |
-| What an old or `unknown` `last_seen` means, and whether the phone is truly gone before forcing | Operator |
+| What an old or `unknown` `last_seen`, or a possible use, means, and whether the phone is truly gone before forcing | Operator |
 | The subscription is the requester's own, and the payer moves after the captain | Operator |

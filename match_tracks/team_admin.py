@@ -12,8 +12,8 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify
 
 from match_tracks import payload_limits
-from match_tracks.auth import (auth, current_principal, device_auth_required,
-                               effective_device_id)
+from match_tracks.auth import (LAST_SEEN_INTERVAL, auth, current_principal,
+                               device_auth_required, effective_device_id)
 from match_tracks.captain_recovery import (close_recovery, counted_confirmations,
                                            earliest_action_at, format_timestamp, live_recovery)
 from match_tracks.entitlements import attached_team_subscriptions
@@ -181,6 +181,14 @@ def _captain_recovery_refusals(recovery, confirmations, requested_at, captain_la
     return refusals
 
 
+def _captain_possibly_seen(asked_at, captain_last_seen):
+    """True when the captain's phone may have been used after the phone asked to
+    join at ``asked_at``: uses within an hour of ``last_seen`` aren't recorded
+    until a recovery opens."""
+    return bool(captain_last_seen and asked_at
+                and captain_last_seen <= asked_at < captain_last_seen + LAST_SEEN_INTERVAL)
+
+
 # OPERATOR captain recovery (admin APIKey only; docs/SUPPORT_RECOVERY.md)
 @team_admin_blueprint.route('/operator/teams/<code>/captain', methods=['POST'])
 @auth.login_required
@@ -240,10 +248,9 @@ def operator_set_captain(code):
     captain_last_seen = captain_secret.last_seen if captain_secret else None
     recovery = live_recovery(team.code, member_id)
     confirmations = counted_confirmations(recovery, members_by_device)
-    if recovery:
-        requested_at = recovery.requested_at or recovery.first_confirmed_at
-    else:
-        requested_at = join_request.requested_at if join_request else None
+    # When the phone asked to join: unknown (None) for one that was already a member.
+    asked_at = (recovery or join_request).requested_at if recovery or join_request else None
+    requested_at = asked_at or (recovery.first_confirmed_at if recovery else None)
     # Already promoted: a repeat only finishes what an interrupted call left.
     promoted = (membership is not None and membership.role == 'captain'
                 and old_owner_device_id == new_captain_device_id)
@@ -257,7 +264,9 @@ def operator_set_captain(code):
         'new_captain': {'member_id': member_id, 'device_id': new_captain_device_id,
                         'status': 'active' if membership else 'pending'},
         'old_captain': {'member_id': old_captain.member_id,
-                        'last_seen': format_timestamp(captain_last_seen) or 'unknown'}
+                        'last_seen': format_timestamp(captain_last_seen) or 'unknown',
+                        'possibly_seen_since_request': _captain_possibly_seen(
+                            asked_at, captain_last_seen)}
         if old_captain else None,
         'old_owner_member_id': old_owner.member_id if old_owner else None,
         'team_subscriptions': attached_team_subscriptions(team.code, new_captain_device_id),

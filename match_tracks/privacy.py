@@ -287,6 +287,7 @@ def delete_device_data(device_id):
                 nxt.save()
         memberships.reassign_captain(team_code)
         memberships.hand_ownership_to_captain(team_code, normalized_device_id)
+        captain_recovery.close_if_over(team_code)
     # Teams it owned without being a member (or left memberless) become unowned.
     Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
 

@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 from mongoengine import NotUniqueError
 
 from match_tracks import memberships
-from match_tracks.models import CaptainRecovery, JoinRequest
+from match_tracks.models import (CaptainRecovery, DeviceSecret, DeviceTeamMembership,
+                                 JoinRequest)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 CONFIRMATION_WAIT = timedelta(hours=72)
@@ -59,12 +60,26 @@ def close_recovery(team_code, reason):
         set__closed_at=datetime.utcnow(), set__closed_reason=reason, unset__open_team_code=True)
 
 
+def watch_captain(team_code):
+    """Have the captain's next authenticated request recorded in ``last_seen``,
+    whatever the hourly limit."""
+    captain_device_ids = DeviceTeamMembership.objects(
+        team_code=team_code, role='captain', removed_at=None).scalar('device_id')
+    DeviceSecret.objects(device_id__in=list(captain_device_ids)).update(
+        set__last_seen_watched_from=datetime.utcnow())
+
+
 def close_if_over(team_code, gone_reason='request_gone'):
-    """Store the end of the team's open recovery once it is no longer live."""
+    """Store the end of the team's open recovery once it is no longer live;
+    while it is, watch the captain, who may have changed."""
     recovery = CaptainRecovery.objects(open_team_code=team_code).first()
-    end_reason = _end_reason(recovery, gone_reason) if recovery else None
+    if recovery is None:
+        return
+    end_reason = _end_reason(recovery, gone_reason)
     if end_reason:
         close_recovery(team_code, end_reason)
+    else:
+        watch_captain(team_code)
 
 
 # --- confirming and objecting ----------------------------------------------
@@ -108,11 +123,14 @@ def confirm(sender_device_id, presented_code, member_id):
             retry_after = previous.first_confirmed_at + RECOVERY_LIMIT_WINDOW - now
             return _refusal('recovery_limit', 429,
                             retry_after=max(int(retry_after.total_seconds()), 1))
+        watch_captain(team_code)  # before the opening time, so no later use is missed
+        confirmation['confirmed_at'] = datetime.utcnow()
         try:
             recovery = CaptainRecovery(
                 team_code=team_code, open_team_code=team_code, member_id=member_id,
                 device_id=waiting_device_id, requested_at=requested_at,
-                first_confirmed_at=now, confirmations=[confirmation]).save()
+                first_confirmed_at=confirmation['confirmed_at'],
+                confirmations=[confirmation]).save()
             added = True
         except NotUniqueError:  # a concurrent confirmation opened one
             recovery = CaptainRecovery.objects(open_team_code=team_code).first()

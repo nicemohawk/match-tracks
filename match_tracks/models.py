@@ -410,6 +410,9 @@ class DeviceSecret(db.Document):
     rotated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
     last_seen = db.DateTimeField(null=True)  # authenticated request; written hourly at most
+    # The first request from here on updates last_seen whatever the hourly limit
+    # (set on a team's captain by captain_recovery.watch_captain).
+    last_seen_watched_from = db.DateTimeField(null=True)
 
 
 class DeviceChallenge(db.Document):
