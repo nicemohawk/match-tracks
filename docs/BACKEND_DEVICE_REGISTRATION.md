@@ -356,7 +356,18 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   are stored only as matches/community fields (no longer in the embedded
   `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
   embedded entries plus the device's matches/fields in the same
-  `{uuid, track, recorded_at}` shape.
+  `{uuid, track, recorded_at}` shape. `recorded_at` there, and in `added_sessions`
+  / `added_fields`, is UTC and ends in `Z`, with fractional seconds when the
+  stored time has them (`2026-07-14T12:09:58.558000Z`). It used to carry no zone.
+  An uploaded time with no zone is read as UTC.
+- **A trailing slash is optional on every route.** `POST /devices/<id>/sessions`
+  and `/sessions/` are the same route and neither redirects. A doubled slash
+  inside the path (`/devices//<id>/sessions`) does get a `308` to the clean path,
+  so avoid it: some clients drop the body or headers on a redirect.
+- A match's effort score (`stats.workrate_score`, `stats.effort_source`) is
+  returned only to the device that uploaded it, never in a team view.
+- `GET`/`POST /devices/<id>/blocks` return the canonical `team_code`, or `null`
+  once the caller is no longer an active member of that team.
 - `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
   either: they are ignored, and the response gains an additive
   `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped
