@@ -313,6 +313,7 @@ def hand_over_captain(code):
             row.save()
     new_captain.role = 'captain'
     new_captain.save()
+    memberships.outdate_lineup_and_next(canonical)
     memberships.log_audit(canonical, 'handover', subject_member_id=new_captain.member_id)
     return '', 204
 
@@ -350,8 +351,11 @@ def set_member_role(code, member_id):
     if row.role == 'captain':
         return jsonify({'reason': 'use_handover'}), 400
 
+    becomes_coach = new_role == 'coach' and row.role != 'coach'
     row.role = new_role
     row.save()
+    if becomes_coach:
+        memberships.outdate_lineup_and_next(canonical)
     memberships.log_audit(canonical, 'role', subject_member_id=member_id, detail=new_role)
     return '', 204
 

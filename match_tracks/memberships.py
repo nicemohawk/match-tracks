@@ -23,7 +23,8 @@ from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
 from match_tracks.json_body import json_object
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, ErasedMemberId, JoinDecline,
-                                 JoinRequest, LiveStatus, Player, RetiredMemberId, Team)
+                                 JoinRequest, LiveStatus, Player, RetiredMemberId, Team,
+                                 TeamLineup, TeamNext)
 from match_tracks.rate_limit import rate_limited
 
 memberships_blueprint = Blueprint('memberships', __name__)
@@ -296,12 +297,24 @@ def ensure_team_roles(team_code):
     if not captains:
         active[0].role = 'captain'
         active[0].save()
+        outdate_lineup_and_next(team_code)
     elif len(captains) > 1:
         keep = min(captains, key=lambda m: (m.joined_at or datetime.min))
         for membership in captains:
             if membership.id != keep.id:
                 membership.role = 'player'
                 membership.save()
+
+
+def outdate_lineup_and_next(team_code):
+    """Call after making someone coach or captain. What they fetched as a player
+    lacks the people they blocked, so saving it with ``If-Match`` must get 412."""
+    for document_class in (TeamLineup, TeamNext):
+        stored = document_class.objects(team_code=team_code).first()
+        if stored is not None and stored.updated_at is not None:
+            # A second on at least: If-Match compares whole seconds.
+            document_class.objects(team_code=team_code, updated_at=stored.updated_at).update_one(
+                set__updated_at=max(datetime.utcnow(), stored.updated_at + timedelta(seconds=1)))
 
 
 def reassign_captain(team_code):

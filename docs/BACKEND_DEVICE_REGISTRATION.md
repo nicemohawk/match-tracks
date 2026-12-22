@@ -455,18 +455,31 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   only on such a row. A captain gets it in the `GET /teams/<code>` members and in
   `/requests`, which stay complete so that the captain can manage the team. A
   coach or captain gets it on `/lineup` and `/next` entries, because an entry left
-  out would be deleted by their next save: send marked entries back as they came
-  (the mark is ignored and never stored), and fetch again after becoming a coach
-  or captain before saving. A coach's member list leaves the person out, so a
-  marked entry's `member_id` has no name there. In all other views a captain or
-  coach gets the same as any blocker.
-- **What a block can't remove.** The `/formation` shape and `confidence` come from
-  everyone, so that a block neither changes the shape nor makes it unavailable;
-  only the person's slot is missing. `member_count` (owner's `PATCH
-  /teams/<code>`) counts everyone. The score in a teammate's `/live` row is the
-  match's, whoever scored. Text that names no author stays: the team name, the
-  lineup's and next match's name, title, place and typed-in names, a
-  `coach_label` on someone else's event, and what others write about the person.
+  out would be deleted by their next save. **The app must hide or label every
+  marked row**; the server only marks it. Send marked entries back as they came
+  (the mark is ignored and never stored). A list fetched as a player lacks those
+  entries, so making someone coach or captain moves the `updated_at` of the lineup
+  and next match: a save with the old one in `If-Match` gets `412 stale`. Always
+  send `If-Match`; without it such a save goes through. A coach's member list
+  leaves the person out, so a marked entry's `member_id` has no name there. In all
+  other views a captain or coach gets the same as any blocker.
+- **What a block can't remove:**
+  - `/formation`: the shape, `confidence` and the other players' `x`, `y` and
+    `role` are computed with everyone, so that a block neither changes the shape
+    nor makes it unavailable. Only the person's slot is missing, and the gap can
+    show where they play.
+  - Goals: the score in a teammate's `/live` row, their `goals` in `/stats` and
+    `/matches`, and the goals in their `/events` count what that teammate logged
+    for the team, whoever scored.
+  - Times: the `updated_at` of `/lineup` and `/next` moves when the person saves.
+  - Totals: `member_count` (owner's `PATCH /teams/<code>`) counts everyone, and
+    `team_features` and `team_features_until` may come from their subscription.
+  - Text with no recorded author: the team name, the lineup's and next match's
+    name, title, place and typed-in names, and a `coach_label` on someone else's
+    event; also what others write about the person.
+- **A comment's id is its author's.** Sending a comment again with the same `id`
+  returns it to its author only; anyone else gets `409 {"reason": "id_conflict"}`,
+  as for an id used on another match, and learns nothing about the comment.
 - **Anyone the caller has seen can be blocked**, also by a block sent late: a
   current or removed member, someone asking to join, and, for 90 days, someone who
   has left or whose request was declined, withdrawn or dropped by a new join code.
