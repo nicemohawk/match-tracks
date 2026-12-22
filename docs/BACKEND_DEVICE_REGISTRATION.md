@@ -250,7 +250,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   canonical field's uuid, an unknown one is stored as `null`, and a re-upload
   without a known one keeps the link the match already has. Send it whenever the
   app knows the field; without it the match is unlinked, even when it was played
-  on a known field. A clipped or empty track is fine (`"coordinates": []`).
+  on a known field. The deploy migration removes fields that were derived only
+  from matches; a match linked to one then has `field_uuid: null`, and a cached
+  uuid of one is unknown. A clipped or empty track is fine (`"coordinates": []`).
   `stats.avg_hr` is not used by the server and may be omitted.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions
   and one `POST /devices/<id>/fields/` at most 200 fields; a larger request is

@@ -122,7 +122,7 @@ The window, in order:
 5. **Build the new image without serving:** from a checkout of `master`,
    `git push dokku master:main` (section 4). With web at 0 it builds and
    releases but starts nothing.
-6. **Run data steps 1–5 below**, the Python ones with `dokku run`, each after
+6. **Run data steps 1–6 below**, the Python ones with `dokku run`, each after
    its preview.
 7. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
 
@@ -271,7 +271,7 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    It needs nothing from steps 1–4 and they need nothing from it
    (it writes only `teams`, `players` and `device_teams`, and reads `matches`; step 2 reads only
    team codes, and it creates or deletes no team). With web at 0 the
-   order doesn't matter, so it goes last, which keeps the existing step
+   order doesn't matter, so it comes after them, which keeps the existing step
    numbers that other sections cite. Re-runnable: if the window is interrupted
    and the old build serves traffic again, re-run it before web is scaled up,
    never after. Once the new build serves, an unmigrated legacy team reads as
@@ -283,6 +283,42 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    members linked only by `Player.team_code` get `403 not_a_member` and their
    uploads are stored untagged for good, and the default teams it clears can
    only be restored from the backup.
+6. **Remove fields inferred from match tracks.** The new build never makes a
+   field from a match; this removes the ones PR #14 did. It must not run while
+   PR #14 can still serve, or uploads recreate them; inside the window that
+   holds. Same sequence as step 5:
+   1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_track_fields --dry-run`.
+      It writes nothing (no documents and no indexes) and prints one line per
+      field it would remove or is unsure of (uuid, source, rounded size,
+      observation, device, match and alias counts), one per walked field whose
+      rectangle tracks moved, then the totals and a `plan_hash`. It never
+      prints coordinates, device ids or names.
+   2. **Review.** `remove` lines are fields no device uploaded an outline for:
+      only match tracks built them, from one device (`inferred`) or several
+      (`community`). They go, with their cached imagery, and matches linked to
+      them keep everything but that link. `AMBIGUOUS, kept` lines stay unless
+      you add `--include-field <uuid>` (repeatable). Most would be pitches
+      found in satellite imagery that a track then confirmed: PR #14 replaced
+      their rectangle with the track's, so nothing of the imagery result is
+      left, but removing one lets a later seed job find the pitch again.
+      With no imagery provider ever configured, expect none.
+      `--refit-walked` puts back the walked rectangle of fields listed as
+      `moved by tracks`; it changes only the rectangle, and only where a single
+      outline was uploaded. Tracks averaged into a field with several outlines
+      can't be undone; `walked_fields_moved_and_not_refittable` is the least
+      number of those. `walked_fields_shared_only_through_tracks` counts walked
+      fields (at least) that everyone can see only because another device
+      played there; the migration leaves them as they are. After adding any
+      flag, run the dry run again and review its table and `plan_hash`.
+   3. **Real run** with the same flags and that hash:
+      `dokku run match-tracks python -m match_tracks.migrate_track_fields --confirm-plan <plan_hash> [the same flags]`.
+      It recomputes the plan, prints the same table and applies it only if the
+      hash matches; otherwise it exits 2 and writes nothing (go back to 1).
+   It writes only `community_fields` and `matches.field_uuid`, needs nothing
+   from steps 1–5 and is needed by none of them. Only the backup restores what
+   it removes. Re-runnable, also after the new build serves. Cached imagery
+   lives in the container (`instance/imagery`) unless `IMAGERY_CACHE_DIR` is on
+   mounted storage; in the first case PR #14's cache went with its container.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
