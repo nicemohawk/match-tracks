@@ -22,26 +22,31 @@ Run with (see docs/DEPLOY_RUNBOOK.md)::
 ``--dry-run`` prints rows and bytes per place, rows per key and a plan hash, and
 writes nothing (no documents, no indexes). The real run recomputes the plan,
 prints the same table and applies it only if the hash matches; otherwise it exits
-2 and writes nothing. The output has no ids and no values. Clients chose the key
-names, so only names that look like identifiers are printed. Rows are read one at
-a time, and of each only its id, key names, size and a digest are kept.
+2 and writes nothing. The output has no ids and no values. A client can
+make up key names, even personal ones, so only names the app is known to have
+sent are printed and the others are counted together. Rows are read one at a
+time, and of each only its id, key names, size and a digest are kept.
 """
 
 import argparse
 import hashlib
 import hmac
 import json
-import re
 from collections import Counter, defaultdict
 
 import bson
 
 from match_tracks.migrate_v3 import _keyed_digest, _no_index_builds
 from match_tracks.models import Device, LiveStatus, Match
-from match_tracks.payload_limits import NUMERIC_STATS_KEYS, stored_event
+from match_tracks.payload_limits import EVENT_KEYS, NUMERIC_STATS_KEYS, stored_event
 
 LIVE_FIELDS = ('heart_rate', 'current_speed', 'x', 'y')
-PRINTABLE_KEY = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,29}')
+# The only names printed: a key a client made up could be personal.
+PRINTABLE_KEYS = {
+    'track', *EVENT_KEYS, *LIVE_FIELDS,
+    # The ``stats`` keys the app is known to have sent.
+    'avg_hr', 'workrate_score', 'effort_source', 'position_role', 'position_side', 'run_count',
+    'speed_zones', 'reported_positions'}
 ROWS_PER_WRITE = 1000  # keeps a list of ids far below Mongo's 16 MB per command
 
 
@@ -164,7 +169,7 @@ def _print_plan(plan):
             continue
         counts, other_names = Counter(), set()
         for dropped in rows.values():
-            odd_names = {key for key in dropped['keys'] if not PRINTABLE_KEY.fullmatch(key)}
+            odd_names = set(dropped['keys']) - PRINTABLE_KEYS
             other_names |= odd_names
             counts.update(set(dropped['keys']) - odd_names)
             counts.update(['(other)'] if odd_names else [])

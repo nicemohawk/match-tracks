@@ -383,9 +383,9 @@ refused). PR #14 does not read the section 1 config, so that can stay.
       It writes nothing (no documents and no indexes) and prints, per place,
       how many rows and bytes it would remove and how many rows hold each key,
       then a `plan_hash`, with no ids or values. The hash covers the removed
-      values, so one changed track point changes it. Key
-      names come from clients, so only plain identifiers are printed; the rest
-      are counted as `other key name(s)`.
+      values, so one changed track point changes it. A client can make up key
+      names, so only the ones the app is known to have sent are printed; the
+      rest are counted together as `other key name(s)`.
    2. **Review** the key names: none may be one the server should keep.
    3. **Real run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_data --confirm-plan <plan_hash>`.
       It applies the plan only if the data still gives that hash; otherwise it

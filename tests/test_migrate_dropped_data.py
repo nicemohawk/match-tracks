@@ -115,7 +115,7 @@ def test_only_dropped_data_is_removed_and_the_rest_is_byte_identical(app, capsys
 
 
 def test_dry_run_writes_nothing_and_prints_only_counts_and_plain_names(app, capsys):
-    hostile = ['\x1b[31mred', 'line\nplan_hash: forged', new_uuid(), 'k' * 31]
+    hostile = ['\x1b[31mred', 'line\nplan_hash: forged', new_uuid(), 'coach_jane_doe']
     match_uuid = _insert_match({**ACCEPTED, **DROPPED, **dict.fromkeys(hostile, 'Back garden')},
                                events=[{**EVENT, 'latitude': 41.98765}], track=TRACK)
     _insert_match({'avg_hr': 99.25}, track=TRACK)
@@ -141,9 +141,9 @@ def test_dry_run_writes_nothing_and_prints_only_counts_and_plain_names(app, caps
                      output, re.MULTILINE)
     assert '  avg_hr: 2 row(s)\n' in output
     assert '  4 other key name(s): 1 row(s)\n' in output
-    assert '  latitude: 1 row(s)\n' in output
+    assert '  1 other key name(s): 1 row(s)\n' in output  # of the events
     assert '  heart_rate: 1 row(s)\n' in output
-    for secret in (*hostile, match_uuid, live, str(device), 'garden', '151.5', '99.25', 'keeper',
+    for secret in (*hostile, 'latitude', match_uuid, live, str(device), 'garden', '151.5', '99.25', 'keeper',
                    'HERONS', '41.98', '83.12'):
         assert secret not in output
 
