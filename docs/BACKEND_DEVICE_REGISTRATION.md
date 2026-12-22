@@ -87,6 +87,12 @@ means the 1500 m default.
   secret, and re-issue returns `409 secret_already_issued`. The app starts over
   with a new device id (see "New device id" below for moving a subscription).
 
+## How long the server keeps things
+
+| Record | What it holds | How long | In the export | Removed by erasure |
+|---|---|---|---|---|
+| Match GPS track (`matches`, `device`) | Nothing: ignored on upload, never returned | Not kept. The deploy clears the tracks earlier builds stored; copies remain only in database backups, and the pre-deploy backup is deleted within 30 days of the deploy | No | Nothing to remove |
+
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).
 - Apple receipt (`attStmt.receipt`) validation / fraud metric.
@@ -249,17 +255,27 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - **Session shapes are checked.** A session upload is refused whole, nothing
   stored, when any session's `stats` is not an object, or its `time_on_pitch_s`,
   `total_distance_m`, `sprint_count`, `mean_x` or `mean_y` is neither a number
-  nor null (`400 {"reason": "invalid_stats"}`); when `events` is not a list of
-  objects (`invalid_events`); or when `track` is not an object whose `coordinates`
-  is a list of `[lat, lon]` number pairs (`invalid_track`). Keys starting with `$`
-  or containing `.` are refused the same way. Each of the three may be omitted or
+  nor null (`400 {"reason": "invalid_stats"}`); or when `events` is not a list of
+  objects (`invalid_events`). Keys starting with `$`
+  or containing `.` are refused the same way. Both may be omitted or
   `null`; other `stats` keys are not stored (see below). These used to be a 500 on first
   upload or, on a re-upload, stored and then broke the team's stats. Team stats,
   matches and formation skip any match already stored in such a shape.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
   server-minted uuid, returned in `added_sessions` / `added_fields`.
-- **Match uploads don't create or change fields.** A session's `track` is stored
-  with the match and is never used as field evidence, so the field-sharing
+- **The server keeps no match GPS.** A session's `track` is ignored, whatever its
+  shape or number of points, and the upload succeeds: send an empty one
+  (`{"coordinates": []}`) or leave it out. Only the size of the whole body still
+  counts (`413`). No response carries a match or session track: not
+  `added_sessions`, `GET /devices/<id>/sessions/`, the match detail, the device
+  responses or the export, also for matches stored before this change. The
+  reasons `invalid_track` and, for sessions, `too_many_track_points` are gone.
+  Field uploads and field responses keep their `track`, the outline.
+- **Accepted event keys.** Each of a session's `events` keeps exactly `id`,
+  `kind`, `date`, `note` and `source`, with plain values. Any other key (a
+  location, for example), and an object or list as one of these values, is
+  dropped and the upload still succeeds. The app sends no other keys.
+- **Match uploads don't create or change fields.** The field-sharing
   setting only has to gate `POST /devices/<id>/fields/`. `field_uuid` only links
   the match: a known uuid (or an alias of a merged field) is stored as the
   canonical field's uuid, an unknown one is stored as `null`, and a re-upload
@@ -269,8 +285,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   from matches; a match linked to one then has `field_uuid: null`, and a cached
   uuid of one is unknown. With its `--restore-walked` flag it also gives most
   fields that one device walked and others only played on back to the walker, so
-  the others no longer get them from `/fields/nearby`. A clipped or empty track is
-  fine (`"coordinates": []`).
+  the others no longer get them from `/fields/nearby`.
 - **Accepted `stats` keys.** A session's `stats` keeps exactly `total_distance_m`,
   `time_on_pitch_s`, `sprint_count`, `mean_x` and `mean_y`, the ones the team
   views read. Any other key is dropped: the match is stored without it and the
@@ -290,7 +305,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   or fewer. Today's app sends one match per session upload, but posts its whole
   field list (`UploadService.uploadFields`) in one request: past 200 saved fields
   it must batch. This is a 400, like the other payload caps (`too_many_events`,
-  `too_many_track_points`), not a 413: 413 stays reserved for the byte-size cap
+  and `too_many_track_points` for a field outline), not a 413: 413 stays reserved for the byte-size cap
   Flask enforces before the route runs.
 - **Per-device match ceiling.** A device stores at most 20,000 matches. Once it is
   full, a session that would add a new match is skipped and listed in
@@ -415,8 +430,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - Legacy `GET /devices/<id>/sessions/` and `/fields/` still work, but new uploads
   are stored only as matches/community fields (no longer in the embedded
   `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
-  embedded entries plus the device's matches/fields in the same
-  `{uuid, track, recorded_at}` shape. `recorded_at` there, in `added_sessions`
+  embedded entries plus the device's matches/fields in the same shape:
+  `{uuid, track, recorded_at}` for fields, `{uuid, recorded_at}` for sessions. `recorded_at` there, in `added_sessions`
   / `added_fields`, and in the old embedded entries of the device responses and
   the export, is UTC and ends in `Z`, with fractional seconds when the
   stored time has them (`2026-07-14T12:09:58.558000Z`). It used to carry no zone.
