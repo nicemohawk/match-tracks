@@ -26,6 +26,16 @@ else `400 invalid_device_id`.
    `201 {secret}`. Store the secret in the Keychain; it is returned once.
 5. Send `X-Device-ID` + `X-Device-Secret` on every later request.
 
+**Updating from a build that had no secret.** Register once, the same way, with
+the device id the install already uses. The answer is `201 {secret}`, and the
+device keeps the memberships the deploy migration confirmed, any captaincy, and
+its matches. The app must not mint a new id for such an install. An id registers
+once: a second phone that has the same id (restored from the same backup) gets
+`409 secret_already_issued`, and the app must start over with a new id. To the server it is a
+new device with no teams. Matches the first phone already uploaded are listed in
+its `rejected_sessions` as `uuid_taken`; matches only it has are stored under its
+new id.
+
 Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
 `{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
 only, so there is no `detail` key any more),
@@ -208,6 +218,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `GET /teams/<code>`, `PUT /teams/<code>`, `PUT /teams/<code>/join-policy` and
   `POST /teams/<code>/code`. `code` stays for compatibility (the advertised code).
   Join responses used to echo the presented code in `team_code`; it is now canonical.
+- **Only the current `join_code` joins a team.** After a rotation, every earlier
+  code, including the canonical `team_code`, gets `404 team_not_found` from
+  `POST /devices/<id>/teams`, exactly like a code that never existed (it used to be
+  `409 code_rotated`). Until the first rotation the two codes are the same.
+  Invites must carry `join_code`.
 - **Codes are case-insensitive.** Every route that takes a team or join code (path
   `<code>` or a `team_code` body/query field) trims it and, if the code as typed is
   unknown, retries it upper-cased. Server-minted codes are upper-case letters and
@@ -410,14 +425,42 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   and `/sessions/` are the same route and neither redirects. A doubled slash
   inside the path (`/devices//<id>/sessions`) does get a `308` to the clean path,
   so avoid it: some clients drop the body or headers on a redirect.
-- `GET`/`POST /devices/<id>/blocks` return the canonical `team_code`, or `null`
-  once the caller is no longer an active member of that team.
+- **Blocks outlive the team.** `GET /devices/<id>/blocks` rows (and the `POST`
+  response) are `{member_id, current_member_id, player_name, team_code, created_at}`.
+  `member_id` is the block's stable id, one row per caller and member.
+  `current_member_id` is the blocked person's id in that team now: the same id, a
+  new one if they left and joined again, or `null` when they or the caller aren't
+  on the team. `player_name` is the
+  display name the caller saw when blocking, so it doesn't follow later renames;
+  it is `null` when the player had no name, either wasn't on the team then, or the
+  name was held back for consent. `team_code` is canonical, or `null` once the
+  caller is no longer an active member. `DELETE /devices/<id>/blocks/<member_id>`
+  works whether or not either player is still on the team, and takes either id.
+- **What a block hides.** The server leaves a blocked person's comments and events
+  out, by device, so also after they leave and join again. The roster, stats, team
+  matches, live view, formation, lineup (`slots`) and next (`in`) still list them:
+  the app hides those rows, and must match `current_member_id` as well as
+  `member_id`. A lineup's `updated_by` is a name without an id. The captain also
+  sees a blocked person's request to join, under that request's own id.
+- **A block ends when the blocked player erases their data.** Nothing is kept to
+  match them later: the row is deleted, posting their old `member_id` again gets
+  `404 member_not_found` and stores nothing, and if they join again they get a new
+  `member_id`. What stands against erasing to dodge a block is the captain's
+  approval of joins (on teams with `join_policy: "approval"`; an open team admits
+  anyone with the code) and reporting.
+- Posting a block the server already holds gets `200` with the row, even after the
+  blocked player has left. `404 member_not_found` means the server holds neither
+  the block nor a membership with that id, and doesn't say why: the player erased
+  their data, had left before this block first reached the server (sent late, or
+  lost by the server), or is only asking to join.
+- Every join creates a new `member_id`, also for someone who left and comes back.
+  Only a captain's restore of a removed member keeps the old one.
 - `team_subscriptions[].team_code` (entitlements, receipt and attach responses)
   and the `team_code`s in the data export are canonical too, whatever the current
   join code. Match them against the `team_code` that `GET /devices/<id>/teams` and
   the join response return, not against the code the player typed. In the export a
-  removed membership's `team_code` is `null`, and a report keeps the code as typed
-  when the server didn't recognise it.
+  removed membership's `team_code` is `null`, and so is a report's or a block's
+  unless the caller is an active member of that team.
 - `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
   either: they are ignored, and the response gains an additive
   `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped

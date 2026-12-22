@@ -6,7 +6,8 @@ from datetime import datetime
 import pytest
 
 from match_tracks.models import (ContentReport, DeviceBlock, DeviceTeamMembership,
-                                 Match, MatchComment, MatchEvent)
+                                 Match, MatchComment, MatchEvent, Player, Team)
+from tests.conftest import ensure_device_secret
 
 TEAM = 'UGC-TEAM'
 DEVICE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'   # blocker / reporter
@@ -222,6 +223,107 @@ def test_unblock_lifts_a_block_made_via_another_team(client, team, headers, memb
     assert response.status_code == 204
     assert DeviceBlock.objects(blocker_device_id=DEVICE_A).count() == 0
     assert comment_ids(client, headers['a']) == ['from-b']
+
+
+def test_a_block_can_be_shown_and_lifted_after_leaving_the_team(client, team, headers):
+    Player(device_id=DEVICE_B, name='Billie Jones', initials_only=True).save()
+    created = block(client, headers['a'], MEMBER_B).get_json()
+    assert created['player_name'] == 'B. J.'
+    Player.objects(device_id=DEVICE_B).update(set__name='Someone Else', set__initials_only=False)
+    assert client.delete(f'/devices/{DEVICE_A}/teams/{TEAM}',
+                         headers=headers['a']).status_code in (200, 204)
+
+    listed, = client.get(f'/devices/{DEVICE_A}/blocks', headers=headers['a']).get_json()['blocks']
+    assert listed == {**created, 'team_code': None, 'current_member_id': None}
+    exported, = client.get(f'/devices/{DEVICE_A}/export', headers=headers['a']).get_json()['blocks']
+    assert exported['player_name'] == 'B. J.'
+
+    lifted = client.delete(f'/devices/{DEVICE_A}/blocks/{MEMBER_B}', headers=headers['a'])
+    assert lifted.status_code == 204
+    assert DeviceBlock.objects.count() == 0
+
+
+def _member_id_after_rejoining(client, request_headers):
+    joined = client.post(f'/devices/{DEVICE_B}/teams', json={'team_code': TEAM},
+                         headers=request_headers)
+    assert joined.status_code == 201
+    return DeviceTeamMembership.objects(device_id=DEVICE_B, team_code=TEAM).get().member_id
+
+
+def test_an_erased_member_cannot_be_blocked_again(client, team, headers):
+    Player(device_id=DEVICE_B, name='Billie Jones').save()
+    assert block(client, headers['a'], MEMBER_B).status_code == 201
+    assert client.delete(f'/devices/{DEVICE_B}', headers=headers['b']).status_code == 202
+    assert DeviceBlock.objects.count() == 0
+
+    resent = block(client, headers['a'], MEMBER_B)
+    assert (resent.status_code, resent.get_json()) == (404, {'reason': 'member_not_found'})
+    assert DeviceBlock.objects.count() == 0
+
+    ensure_device_secret(DEVICE_B)  # the same phone registers and joins again
+    assert _member_id_after_rejoining(client, headers['b']) != MEMBER_B
+    assert block(client, headers['a'], MEMBER_B).status_code == 404
+
+
+def test_a_block_holds_when_the_blocked_member_leaves_and_rejoins(client, team, headers):
+    created = block(client, headers['a'], MEMBER_B).get_json()
+    assert client.delete(f'/devices/{DEVICE_B}/teams/{TEAM}',
+                         headers=headers['b']).status_code == 204
+    resent = block(client, headers['a'], MEMBER_B)
+    assert (resent.status_code, resent.get_json()) == (200, {**created, 'current_member_id': None})
+
+    new_member_id = _member_id_after_rejoining(client, headers['b'])
+    assert new_member_id != MEMBER_B
+    add_comment('from-b')
+    assert comment_ids(client, headers['a']) == []
+    listed, = client.get(f'/devices/{DEVICE_A}/blocks', headers=headers['a']).get_json()['blocks']
+    assert (listed['member_id'], listed['current_member_id']) == (MEMBER_B, new_member_id)
+
+    # Someone outside the team can't use an id of it; the blocker can lift by either id.
+    outsider = client.delete(f'/devices/{DEVICE_C}/blocks/{new_member_id}', headers=headers['c'])
+    assert outsider.status_code == 404
+    lifted = client.delete(f'/devices/{DEVICE_A}/blocks/{new_member_id}', headers=headers['a'])
+    assert lifted.status_code == 204
+    assert comment_ids(client, headers['a']) == ['from-b']
+
+
+@pytest.mark.parametrize('erased_first', [True, False])
+def test_a_block_posted_during_an_erasure_leaves_no_row(client, team, headers, monkeypatch,
+                                                        erased_first):
+    original_save = DeviceBlock.save
+
+    def save_around_an_erasure(self, *args, **kwargs):
+        monkeypatch.setattr(DeviceBlock, 'save', original_save)
+
+        def erase():
+            assert client.delete(f'/devices/{DEVICE_B}', headers=headers['b']).status_code == 202
+        if erased_first:
+            erase()
+        saved = original_save(self, *args, **kwargs)
+        if not erased_first:
+            erase()
+        return saved
+
+    monkeypatch.setattr(DeviceBlock, 'save', save_around_an_erasure)
+    response = block(client, headers['a'], MEMBER_B)
+    assert (response.status_code, response.get_json()) == (404, {'reason': 'member_not_found'})
+    assert DeviceBlock.objects.count() == 0
+
+
+def test_a_block_names_nobody_the_caller_could_not_see(client, team, headers, device_key):
+    Player(device_id=DEVICE_B, name='Billie Jones').save()
+    stranger = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    outsider = block(client, device_key('key-d', stranger), MEMBER_B, device_id=stranger)
+    assert outsider.status_code == 201 and outsider.get_json()['player_name'] is None
+
+    Team.objects(code=TEAM).update_one(set__requires_consent=True, upsert=True)
+    held_back = block(client, headers['a'], MEMBER_B)
+    assert held_back.status_code == 201 and held_back.get_json()['player_name'] is None
+
+    Team.objects(code=TEAM).update_one(set__requires_consent=False)
+    DeviceTeamMembership.objects(member_id=MEMBER_B).update(set__removed_at=datetime.utcnow())
+    already_gone = block(client, headers['c'], MEMBER_B, device_id=DEVICE_C)
+    assert already_gone.status_code == 201 and already_gone.get_json()['player_name'] is None
 
 
 def test_self_block_is_400(client, team, headers):

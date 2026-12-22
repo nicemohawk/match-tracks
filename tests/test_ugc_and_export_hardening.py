@@ -124,6 +124,22 @@ def test_export_hides_team_code_for_removed_memberships(client, team):
     assert 'ROTATED2' not in str(active_export)
 
 
+def test_a_reporters_export_does_not_tell_whether_a_code_names_a_team(client, team):
+    Team.objects(code=TEAM).update_one(set__current_code='ROTATED3', upsert=True)
+    stranger = new_uuid()
+    for device_id in (stranger, DEVICE_A):
+        for code in (TEAM.lower(), 'ROTATED3', 'NOSUCHCODE'):
+            assert client.post(f'/devices/{device_id}/reports', headers=_as(device_id),
+                               json={'target_type': 'other', 'reason': 'x', 'team_code': code}
+                               ).status_code == 201
+
+    def exported_codes(device_id):
+        export = client.get(f'/devices/{device_id}/export', headers=_as(device_id)).get_json()
+        return [report['team_code'] for report in export['reports']]
+    assert exported_codes(stranger) == [None, None, None]
+    assert exported_codes(DEVICE_A) == [TEAM, TEAM, None]
+
+
 # --- S03-6 -------------------------------------------------------------------
 
 def test_default_body_caps_are_2_mib_and_16_mib_for_uploads():
