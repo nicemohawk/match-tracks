@@ -200,7 +200,8 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    ```
    If it lists a key, delete the stale `device_secrets` rows in `mongosh` (the
    operator revoke route needs the app running, and it is stopped); the
-   affected device re-registers.
+   affected device re-registers. A device that has data can't register again
+   after `LEGACY_REGISTRATION_CLOSES_AT`, so delete its row before that date.
    New rows store the key id canonically (standard-alphabet, padded base64 of
    the decoded bytes), so URL-safe or unpadded spellings of one key collide.
    iOS already sends that form, so existing rows need no rewrite; this should

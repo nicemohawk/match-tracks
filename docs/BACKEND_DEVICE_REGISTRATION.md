@@ -170,7 +170,8 @@ must not be in `API_TOKENS`, where it would be an operator (admin) key.
   `{device_id, reason}` with an admin `Authorization: APIKey`. Audited as
   `subscription_payer_reassigned`; the team is detached if the new payer cannot
   manage it. Device credentials get 401.
-- Export rows include `app_account_token`.
+- Export rows include `app_account_token` only when it is the exporting device's
+  own id; otherwise the key is absent.
 - A Team subscription auto-attaches when the payer captains or owns exactly one
   team. Otherwise the app attaches it with
   `PUT /devices/<id>/entitlements/<original_transaction_id>/team {team_code}`;

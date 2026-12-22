@@ -673,9 +673,15 @@ def issue_device_secret(identifier):
             return jsonify({'reason': 'attest_key_already_registered'}), 409
         return jsonify({'reason': 'secret_already_issued'}), 409
     if is_legacy_device:  # only the request whose insert won gets here
-        log_audit(None, 'legacy_device_registered', subject_device_id=device_id,
-                  detail=json.dumps({'attest_key_id': key_id,
-                                     'app_version': verified.bundle_version}))
+        try:
+            log_audit(None, 'legacy_device_registered', subject_device_id=device_id,
+                      detail=json.dumps({'attest_key_id': key_id,
+                                         'app_version': verified.bundle_version}))
+        except Exception:
+            # The device never sees this secret: withdraw it, so that it can register again.
+            DeviceSecret.objects(device_id=device_id,
+                                 secret_hash=hash_device_secret(secret)).delete()
+            raise
     return jsonify({'secret': secret}), 201
 
 

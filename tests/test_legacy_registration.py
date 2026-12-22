@@ -164,6 +164,32 @@ def test_a_registration_that_loses_a_race_is_not_audited(bare_client, monkeypatc
     assert _registrations().count() == 1
 
 
+def test_a_registration_whose_audit_fails_is_withdrawn_and_can_be_retried(
+        bare_client, issue_device_secret, monkeypatch):
+    device_id, other_device = new_uuid(), new_uuid()
+    Player(device_id=device_id).save()
+    issue_device_secret(other_device)
+
+    def register_with_a_new_challenge():
+        challenge = bare_client.get('/devices/challenge', headers={
+            'X-Device-ID': device_id}).get_json()['challenge']
+        return _register(bare_client, device_id, key_id='abcd', attestation='x',
+                         challenge=challenge)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('database went away')
+
+    with monkeypatch.context() as patched:
+        patched.setattr(memberships, 'log_audit', fail)
+        with pytest.raises(RuntimeError):
+            register_with_a_new_challenge()
+    assert list(DeviceSecret.objects.scalar('device_id')) == [other_device]
+    assert _registrations().count() == 0
+
+    assert register_with_a_new_challenge().status_code == 201
+    assert _registrations().count() == 1
+
+
 # --- GET /operator/legacy-devices -------------------------------------------
 
 def test_operator_route_lists_registered_and_unregistered_devices(

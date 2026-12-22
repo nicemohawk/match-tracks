@@ -410,6 +410,8 @@ def export_device_data(identifier):
         'blocks': blocks,
         'join_requests': join_requests,
         'join_declines': join_declines,
-        'entitlements': [_document_json(entitlement)
-                         for entitlement in Entitlement.objects(device_id=device_id)],
+        'entitlements': [
+            _document_json(entitlement, exclude=(
+                () if entitlement.app_account_token == device_id else ('app_account_token',)))
+            for entitlement in Entitlement.objects(device_id=device_id)],
     })

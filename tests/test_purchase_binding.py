@@ -348,3 +348,17 @@ def test_export_includes_token_for_own_rows_only(client):
     rows = body['entitlements']
     assert len(rows) == 1 and rows[0]['app_account_token'] == device
     assert other not in str(body)
+
+
+def test_export_leaves_out_a_token_that_is_another_devices_id(client, bare_client, admin_headers):
+    purchaser, payer = new_uuid(), new_uuid()
+    submit_receipt(client, purchaser)
+    moved = bare_client.post(f'/operator/entitlements/{CONNECTED}/payer', headers=admin_headers,
+                             json={'device_id': payer, 'reason': 'new phone'})
+    assert moved.status_code == 200
+
+    body = client.get(f'/devices/{payer}/export', headers=headers_for(payer)).get_json()
+
+    [row] = body['entitlements']
+    assert row['original_transaction_id'] and 'app_account_token' not in row
+    assert purchaser not in str(body)
