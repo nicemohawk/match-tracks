@@ -286,6 +286,27 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   is not a canonical UUID (any case) is not stored either and is listed as
   `{uuid, reason: "invalid_uuid"}`; a field sent without a `uuid` still gets a
   server-minted one.
+- **Detected fields carry `"detected": true`.** Each field may say that the app
+  worked its outline out rather than the player walking it. Absent, `null` or
+  `false` means walked, as every older build sends. Any other value rejects that
+  field alone: `{uuid, reason: "invalid_detected"}` in `rejected_fields`. Upload
+  a detected field only when the user shares fields, with the fitted rectangle's
+  four corners, in order around it, as `track.coordinates`:
+  ```
+  {"uuid": "<uuid>", "recorded_at": "2026-07-13T09:00:00Z", "detected": true,
+   "track": {"coordinates": [[lat, lon], [lat, lon], [lat, lon], [lat, lon]]}}
+  ```
+  - The corners are stored and returned as the field's `outline`.
+  - Alone, a detected field has `source: "inferred"` and confidence 0.3 (walked:
+    `"trained"`, 0.7); as for walked fields, `source` becomes `"community"` once
+    a second device uploads the field.
+  - A detected upload that matches a walked field counts as an observation of it
+    but never moves its rectangle or replaces its outline.
+  - Walking a detected field upgrades it to a walked one and replaces its
+    rectangle and outline. The app may reuse the detected field's `uuid` while
+    no other device has contributed to that field; after that, use a new `uuid`
+    (a known one is treated as a retry and changes nothing).
+  - Who sees it, `GET /devices/<id>/fields/` and erasure work as for walked fields.
 - **`GET /fields/nearby` hides single-contributor fields from other devices.**
   A field's `outline` is the raw `[[lat, lon], ...]` perimeter one device walked
   (or traced), at GPS precision, and `rectangle`/`created_at` say where and when

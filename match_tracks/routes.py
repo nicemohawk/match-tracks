@@ -353,14 +353,17 @@ def _legacy_field_wire_entries(device):
     """``(entries, next_cursor)``: old embedded fields plus one page of the
     device's uploaded ``CommunityField`` rows.
 
-    A trained upload is either a canonical field carrying the outline or an
-    alias stub that points at the canonical field it merged into; stubs are
-    rendered with the canonical outline. The embedded fields lead the first page only.
+    An upload (walked or detected) is either a canonical field carrying the
+    outline or an alias stub that points at the canonical field it merged into;
+    stubs are rendered with the canonical outline. An outline marks an upload
+    whatever its ``source`` says: another device's upload makes it ``community``.
+    The embedded fields lead the first page only.
     """
     embedded_uuids = [embedded.uuid for embedded in device.fields if embedded.uuid]
     uploaded, next_cursor = _legacy_page(
         CommunityField.objects(
-            Q(merged_into__nin=[None, '']) | Q(source='trained', seeded__ne=True),
+            Q(merged_into__nin=[None, '']) | Q(source='trained', seeded__ne=True)
+            | Q(outline__0__exists=True),
             device_id=device.vendor_identifier.lower(), uuid__nin=embedded_uuids),
         'created_at')
     rendered_fields = []
@@ -655,9 +658,13 @@ def add_fields(identifier):
             rejected_fields.append({'uuid': field.uuid, 'reason': 'invalid_uuid'})
             continue
         field.uuid = str(field.uuid).lower()
+        detected = field_dict.get('detected')  # absent or null: the player walked it
+        if detected is not None and not isinstance(detected, bool):
+            rejected_fields.append({'uuid': field.uuid, 'reason': 'invalid_detected'})
+            continue
         stored_field = field_service.ingest_trained_field(
             device_id, field.uuid, _track_coordinates(field_dict.get('track')),
-            sport_id=field_dict.get('sport_id'))
+            sport_id=field_dict.get('sport_id'), detected=bool(detected))
         if stored_field is None:
             rejected_fields.append({'uuid': field.uuid, 'reason': 'outline_not_fittable'})
         else:

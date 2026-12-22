@@ -1,8 +1,15 @@
 """Community field database: merging field observations into canonical fields.
 
-Devices contribute trained field outlines: a player walks the perimeter and
-uploads the raw ``[[lat, lon], ...]`` outline. Match GPS tracks are never used
-as field evidence: a match upload only links the match to a known field.
+Devices upload two kinds of field outline, as raw ``[[lat, lon], ...]`` points:
+
+* trained: a player walked the perimeter (high-quality geometry), and
+* detected: the app worked the field out itself, usually as the four corners of
+  a rectangle (lower-quality; stored as an inferred field).
+
+Both are stored as the field's ``outline``, but walked geometry outranks
+detected geometry: a detected outline never moves or replaces a walked one, and
+the first walked outline replaces a detected one. Match GPS tracks are never
+used as field evidence: a match upload only links the match to a known field.
 
 Each observation is fit to an oriented rectangle (``geometry.FittedRect``) and
 either merged into an existing canonical :class:`~match_tracks.models.CommunityField`
@@ -31,7 +38,7 @@ from match_tracks import geometry, sports_config
 from match_tracks.geometry import FittedRect
 from match_tracks.models import CommunityField
 
-# Confidence bases: trained outlines are trusted more than anything inferred.
+# Confidence bases: trained outlines are trusted more than detected ones.
 CONFIDENCE_BASE_TRAINED = 0.7
 CONFIDENCE_BASE_INFERRED = 0.3
 # Per-observation shrink factor of the remaining gap to full confidence.
@@ -120,29 +127,34 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     average with weights ``(observation_count, 1)``, so a new observation moves
     each toward its value by ``1 / (observation_count + 1)`` of the delta.
     Heading uses ``geometry.average_headings_deg`` (wrap-correct). A richer
-    outline replaces a poorer one; contributing devices, trained-evidence flag,
-    source, confidence, and observation count are updated per the merge rules.
+    outline replaces a poorer one. Walked geometry outranks detected geometry:
+    the first trained observation replaces the rectangle and outline outright,
+    and an untrained one leaves those of a trained field alone. Contributing
+    devices, trained-evidence flag, source, confidence, and observation count
+    are updated per the merge rules.
     """
     existing_count = canonical.observation_count or 0
 
-    canonical.rect_center_lat = _weighted_average(
-        canonical.rect_center_lat, existing_count, rect.center_lat)
-    canonical.rect_center_lon = _weighted_average(
-        canonical.rect_center_lon, existing_count, rect.center_lon)
-    canonical.rect_length_m = _weighted_average(
-        canonical.rect_length_m, existing_count, rect.length_m)
-    canonical.rect_width_m = _weighted_average(
-        canonical.rect_width_m, existing_count, rect.width_m)
-    canonical.rect_heading_deg = geometry.average_headings_deg(
-        canonical.rect_heading_deg, existing_count, rect.heading_deg, 1)
+    if observed_trained or not canonical.has_trained_observation:
+        first_trained = observed_trained and not canonical.has_trained_observation
+        geometry_weight = 0 if first_trained else existing_count
+        canonical.rect_center_lat = _weighted_average(
+            canonical.rect_center_lat, geometry_weight, rect.center_lat)
+        canonical.rect_center_lon = _weighted_average(
+            canonical.rect_center_lon, geometry_weight, rect.center_lon)
+        canonical.rect_length_m = _weighted_average(
+            canonical.rect_length_m, geometry_weight, rect.length_m)
+        canonical.rect_width_m = _weighted_average(
+            canonical.rect_width_m, geometry_weight, rect.width_m)
+        canonical.rect_heading_deg = geometry.average_headings_deg(
+            canonical.rect_heading_deg, geometry_weight, rect.heading_deg, 1)
+
+        # Outline: of the same kind, keep whichever has the most perimeter points.
+        if outline is not None and (
+                first_trained or len(outline) > len(canonical.outline or [])):
+            canonical.outline = list(outline)
 
     canonical.observation_count = existing_count + 1
-
-    # Outline: keep whichever has the most perimeter points.
-    if outline is not None:
-        stored_outline = canonical.outline or []
-        if len(outline) > len(stored_outline):
-            canonical.outline = list(outline)
 
     if device_id is not None and device_id not in canonical.contributing_device_ids:
         canonical.contributing_device_ids.append(device_id)
@@ -171,11 +183,14 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
 def ingest_trained_field(device_id: str, field_uuid: str,
                          outline_coordinates: Sequence[Sequence[float]],
                          name: Optional[str] = None,
-                         sport_id: Optional[str] = None) -> Optional[CommunityField]:
-    """Ingest a device-uploaded trained field outline.
+                         sport_id: Optional[str] = None,
+                         detected: bool = False) -> Optional[CommunityField]:
+    """Ingest a device-uploaded field outline: walked, or ``detected`` by the app.
 
     Idempotent on ``field_uuid``: if the uuid already resolves (canonical or
     alias), returns the canonical without bumping counts (client retry safety).
+    The exception is a device walking a field that only it has contributed to
+    and that nobody has walked: that upgrades the field.
     Otherwise fits a rectangle to the outline (returning ``None`` on a
     degenerate outline — caller treats this as non-fatal). A matching canonical
     field of the same sport absorbs the observation and an alias stub is
@@ -185,21 +200,25 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     normalized_sport = sports_config.normalized_sport_id(sport_id)
 
     existing = resolve_field_uuid(normalized_uuid)
-    if existing is not None:
+    if existing is not None and (
+            detected or existing.has_trained_observation
+            or existing.contributing_device_ids != [device_id]):
         return existing
 
     rect = geometry.fit_rect_to_coordinates(outline_coordinates)
     if rect is None:
-        return None
+        return existing
 
-    canonical = find_matching_canonical_field(rect, sport_id=normalized_sport)
+    canonical = existing or find_matching_canonical_field(rect, sport_id=normalized_sport)
     if canonical is not None:
         merge_observation_into_field(
             canonical, rect,
             outline=outline_coordinates,
             device_id=device_id,
-            observed_trained=True,
+            observed_trained=not detected,
         )
+        if existing is not None:
+            return canonical
         # Alias stub so later references by the incoming uuid resolve.
         alias = CommunityField(
             uuid=normalized_uuid,
@@ -220,10 +239,10 @@ def ingest_trained_field(device_id: str, field_uuid: str,
         rect_length_m=rect.length_m,
         rect_width_m=rect.width_m,
         rect_heading_deg=rect.heading_deg,
-        source='trained',
+        source='inferred' if detected else 'trained',
         observation_count=1,
-        confidence=compute_confidence(CONFIDENCE_BASE_TRAINED, 1),
-        has_trained_observation=True,
+        confidence=CONFIDENCE_BASE_INFERRED if detected else CONFIDENCE_BASE_TRAINED,
+        has_trained_observation=not detected,
         contributing_device_ids=[device_id],
         sport_id=normalized_sport,
     )
