@@ -96,6 +96,8 @@ def create_block(identifier):
     except NotUniqueError:  # a concurrent duplicate request won the insert
         block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                     blocked_member_id=member_id).first()
+        if block is None:  # and withdrew it again, see below
+            return jsonify({'reason': 'member_not_found'}), 404
         return jsonify(_block_json(block, blocker_device_id)), 200
     # An erasure deletes memberships, then blocks: one that ran since the lookup
     # may have missed this row, which must not outlive it.

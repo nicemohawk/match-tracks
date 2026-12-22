@@ -423,8 +423,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   works whether or not either player is still on the team, and takes either id.
 - **What a block hides.** The server leaves a blocked person's comments and events
   out, by device, so also after they leave and join again. The roster, stats, team
-  matches, live view, formation and lineup still list them: the app hides those
-  rows, and must match `current_member_id` as well as `member_id`.
+  matches, live view, formation, lineup (`slots`) and next (`in`) still list them:
+  the app hides those rows, and must match `current_member_id` as well as
+  `member_id`. A lineup's `updated_by` is a name without an id. The captain also
+  sees a blocked person's request to join, under that request's own id.
 - **A block ends when the blocked player erases their data.** Nothing is kept to
   match them later: the row is deleted, posting their old `member_id` again gets
   `404 member_not_found` and stores nothing, and if they join again they get a new
