@@ -33,6 +33,13 @@ def requesting_blocked_device_ids():
     return blocked_device_ids(effective_device_id())
 
 
+def without_blocked(members_by_device):
+    """``members_by_device`` minus the people the calling device has blocked."""
+    hidden_device_ids = set(requesting_blocked_device_ids())
+    return {device_id: row for device_id, row in members_by_device.items()
+            if device_id not in hidden_device_ids}
+
+
 def _block_json(block, viewer_device_id):
     """Wire form of a block. The canonical ``team_code`` is shown only while the
     blocker is an active member of that team; otherwise it is null. So is

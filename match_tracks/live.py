@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify
 
-from match_tracks import entitlements, memberships, payload_limits
+from match_tracks import blocks, entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required
 from match_tracks.json_body import json_object
 from match_tracks.models import LiveStatus, Player, Team
@@ -157,15 +157,15 @@ def get_team_live(code):
 
     team = Team.objects(code=canonical).first()
     memberships.ensure_team_roles(canonical)
-    active_members = memberships.active_members_by_device(canonical)
+    visible_members = blocks.without_blocked(memberships.active_members_by_device(canonical))
 
     now = datetime.utcnow()
     stale_cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
 
     players = []
-    # A removed or departed member's live data leaves the team view.
+    # A removed, departed or (for the caller) blocked member's live data is left out.
     for live_status in LiveStatus.objects(team_code=canonical,
-                                          device_id__in=list(active_members)):
+                                          device_id__in=list(visible_members)):
         player = Player.objects(device_id=live_status.device_id).first()
         if consent_blocked(player, team):
             continue
@@ -173,7 +173,7 @@ def get_team_live(code):
         updated_at = live_status.updated_at
         # No device id, position, speed, heart rate or effort ever leaves here.
         players.append({
-            'member_id': active_members[live_status.device_id].member_id,
+            'member_id': visible_members[live_status.device_id].member_id,
             'player_name': player_display_name(player) or 'No name',
             'updated_at': _format_timestamp(updated_at),
             'distance_m': live_status.distance_m,

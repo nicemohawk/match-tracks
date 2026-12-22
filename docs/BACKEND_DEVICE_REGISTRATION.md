@@ -437,12 +437,43 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   name was held back for consent. `team_code` is canonical, or `null` once the
   caller is no longer an active member. `DELETE /devices/<id>/blocks/<member_id>`
   works whether or not either player is still on the team, and takes either id.
-- **What a block hides.** The server leaves a blocked person's comments and events
-  out, by device, so also after they leave and join again. The roster, stats, team
-  matches, live view, formation, lineup (`slots`) and next (`in`) still list them:
-  the app hides those rows, and must match `current_member_id` as well as
-  `member_id`. A lineup's `updated_by` is a name without an id. The captain also
-  sees a blocked person's request to join, under that request's own id.
+- **What a block hides.** The server leaves the blocked person out of every team
+  view, for the blocker only and by device, so also after they leave and join
+  again: comments, events, the `GET /teams/<code>` members, `/stats`, `/matches`
+  (a group's players, `kickoff` and `length_minutes`, and a group only they
+  recorded), `/live`, `/formation`, `/lineup` (`slots`) and `/next` (`in`). A
+  lineup's `updated_by` is `null` when the blocker blocked its author. Nothing
+  tells anyone that they are blocked. The app keeps its own filter as a second
+  layer; it must match `current_member_id` as well as `member_id`.
+- **Who still sees a blocked person, marked `"blocked": true`.** The key is there
+  only on such a row. A captain gets it in the `GET /teams/<code>` members and in
+  `/requests`, which stay complete so that the captain can manage the team. A
+  coach or captain gets it on `/lineup` and `/next` entries, because an entry left
+  out would be deleted by their next save. **The app must hide or label every
+  marked row**; the server only marks it. Send marked entries back as they came
+  (the mark is ignored and never stored). A list fetched as a player lacks those
+  entries, so making someone coach or captain moves the `updated_at` of the lineup
+  and next match: a save with the old one in `If-Match` gets `412 stale`. Always
+  send `If-Match`; without it such a save goes through. A coach's member list
+  leaves the person out, so a marked entry's `member_id` has no name there. In all
+  other views a captain or coach gets the same as any blocker.
+- **What a block can't remove:**
+  - `/formation`: the shape, `confidence` and the other players' `x`, `y` and
+    `role` are computed with everyone, so that a block neither changes the shape
+    nor makes it unavailable. Only the person's slot is missing, and the gap can
+    show where they play.
+  - Goals: the score in a teammate's `/live` row, their `goals` in `/stats` and
+    `/matches`, and the goals in their `/events` count what that teammate logged
+    for the team, whoever scored.
+  - Times: the `updated_at` of `/lineup` and `/next` moves when the person saves.
+  - Totals: `member_count` (owner's `PATCH /teams/<code>`) counts everyone, and
+    `team_features` and `team_features_until` may come from their subscription.
+  - Text with no recorded author: the team name, the lineup's and next match's
+    name, title, place and typed-in names, and a `coach_label` on someone else's
+    event; also what others write about the person.
+- **A comment's id is its author's.** Sending a comment again with the same `id`
+  returns it to its author only; anyone else gets `409 {"reason": "id_conflict"}`,
+  as for an id used on another match, and learns nothing about the comment.
 - **A block ends when the blocked player erases their data.** Nothing is kept to
   match them later: the row is deleted, posting their old `member_id` again gets
   `404 member_not_found` and stores nothing, and if they join again they get a new

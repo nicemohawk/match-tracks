@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks import entitlements, memberships, payload_limits
+from match_tracks import blocks, entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
 from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
@@ -67,12 +67,20 @@ def _members_payload(team, canonical, viewer_device_id):
     """The members list for GET /teams/<code>, newest-sharer fields included.
 
     Removed members are excluded (they are not active rows); a consent-blocked
-    member is hidden from everyone but themselves (§7).
+    member is hidden from everyone but themselves (§7). Someone the viewer has
+    blocked is left out, or marked ``blocked`` for the captain, who manages them.
     """
     memberships.ensure_team_roles(canonical)
+    blocked_device_ids = set(blocks.requesting_blocked_device_ids())
+    rows = list(DeviceTeamMembership.objects(
+        team_code=canonical, removed_at=None).order_by('joined_at'))
+    viewer_is_captain = any(row.device_id == viewer_device_id and row.role == 'captain'
+                            for row in rows)
     members = []
-    for row in DeviceTeamMembership.objects(
-            team_code=canonical, removed_at=None).order_by('joined_at'):
+    for row in rows:
+        blocked = row.device_id in blocked_device_ids
+        if blocked and not viewer_is_captain:
+            continue
         player = Player.objects(device_id=row.device_id).first()
         if consent_blocked(player, team) and row.device_id != viewer_device_id:
             continue
@@ -86,6 +94,7 @@ def _members_payload(team, canonical, viewer_device_id):
             'joined_at': _format_timestamp(row.joined_at),
             'matches_shared': matches_shared,
             'last_shared_at': _format_timestamp(latest.recorded_at) if latest else None,
+            **({'blocked': True} if blocked else {}),
         })
     return members
 
@@ -304,6 +313,7 @@ def hand_over_captain(code):
             row.save()
     new_captain.role = 'captain'
     new_captain.save()
+    memberships.outdate_lineup_and_next(canonical)
     memberships.log_audit(canonical, 'handover', subject_member_id=new_captain.member_id)
     return '', 204
 
@@ -341,8 +351,11 @@ def set_member_role(code, member_id):
     if row.role == 'captain':
         return jsonify({'reason': 'use_handover'}), 400
 
+    becomes_coach = new_role == 'coach' and row.role != 'coach'
     row.role = new_role
     row.save()
+    if becomes_coach:
+        memberships.outdate_lineup_and_next(canonical)
     memberships.log_audit(canonical, 'role', subject_member_id=member_id, detail=new_role)
     return '', 204
 
@@ -414,23 +427,35 @@ def get_lineup(code):
         return jsonify({'reason': 'no_lineup'}), 404
 
     active_members = memberships.active_members_by_device(canonical)
-    # A writer who has since left or been removed is not named (null).
+    visible_members = blocks.without_blocked(active_members)
+    # A writer who has since left or been removed, or whom the caller has
+    # blocked, is not named (null).
     updater = Player.objects(device_id=lineup.updated_by_device).first() \
-        if lineup.updated_by_device in active_members else None
+        if lineup.updated_by_device in visible_members else None
     return jsonify({
         'updated_at': _format_timestamp(lineup.updated_at),
         'updated_by': player_display_name(updater),  # initials-only honored (§7)
         'name': lineup.name,
-        'slots': _without_departed_members(lineup.slots, active_members),
+        'slots': _entries_for_caller(lineup.slots, active_members, visible_members),
     })
 
 
-def _without_departed_members(entries, active_members):
+def _entries_for_caller(entries, active_members, visible_members):
     """Lineup/next entries minus member slots whose member was removed or left
-    (kept stored, so a restored member's slot returns); name slots stay."""
-    active_member_ids = {row.member_id for row in active_members.values()}
-    return [entry for entry in entries or []
-            if not entry.get('member_id') or entry['member_id'] in active_member_ids]
+    (kept stored, so a restored member's slot returns); name slots stay.
+
+    People the caller has blocked are left out too, but only marked ``blocked``
+    for a coach or captain, whose next save would otherwise delete them.
+    """
+    caller = active_members.get(effective_device_id())
+    listed_members = (active_members if caller and caller.role in ('coach', 'captain')
+                      else visible_members)
+    listed_member_ids = {row.member_id for row in listed_members.values()}
+    visible_member_ids = {row.member_id for row in visible_members.values()}
+    return [entry if not entry.get('member_id') or entry['member_id'] in visible_member_ids
+            else {**entry, 'blocked': True}
+            for entry in entries or []
+            if not entry.get('member_id') or entry['member_id'] in listed_member_ids]
 
 
 def _clean_slots(raw_slots):
@@ -511,12 +536,13 @@ def get_next(code):
     if nxt is None or _next_expired(nxt):
         return jsonify({'reason': 'no_next'}), 404
 
+    active_members = memberships.active_members_by_device(canonical)
     return jsonify({
         'kickoff': _format_timestamp(nxt.kickoff),
         'title': nxt.title,
         'place': nxt.place,
-        'in': _without_departed_members(
-            nxt.entries, memberships.active_members_by_device(canonical)),
+        'in': _entries_for_caller(nxt.entries, active_members,
+                                  blocks.without_blocked(active_members)),
         'updated_at': _format_timestamp(nxt.updated_at),
     })
 
@@ -609,7 +635,8 @@ def get_team_matches(code):
         return denial
 
     memberships.ensure_team_roles(canonical)
-    active_members = memberships.active_members_by_device(canonical)
+    # Without the people the caller has blocked, so nor do they shape the groups.
+    visible_members = blocks.without_blocked(memberships.active_members_by_device(canonical))
 
     since = _parse_timestamp(request.args.get('since'))
     limit = request.args.get('limit', default=20, type=int)
@@ -619,7 +646,7 @@ def get_team_matches(code):
         limit = 0
 
     query = Match.objects(team_code=canonical,
-                          device_id__in=list(active_members)).order_by('recorded_at')
+                          device_id__in=list(visible_members)).order_by('recorded_at')
     if since is not None:
         query = query.filter(recorded_at__gte=since)
 
@@ -648,7 +675,7 @@ def get_team_matches(code):
         players = []
         for match, player in group['matches']:
             players.append(_match_player_row(
-                match, active_members[match.device_id].member_id,
+                match, visible_members[match.device_id].member_id,
                 player_display_name(player) or 'No name'))
         result.append({
             'kickoff': _format_timestamp(group['kickoff']),
@@ -712,6 +739,7 @@ def list_join_requests(code):
     if captain_denial:
         return captain_denial
 
+    blocked_device_ids = set(blocks.requesting_blocked_device_ids())
     requests = []
     for req in memberships.live_join_requests(
             team_code=canonical).order_by('requested_at'):
@@ -720,6 +748,7 @@ def list_join_requests(code):
             'member_id': req.member_id,
             'player_name': player_display_name(player) or 'No name',
             'requested_at': _format_timestamp(req.requested_at),
+            **({'blocked': True} if req.device_id in blocked_device_ids else {}),
         })
     return jsonify({'requests': requests})
 

@@ -218,13 +218,12 @@ def get_team_events(code):
         since_hours = DEFAULT_SINCE_HOURS
 
     memberships.ensure_team_roles(canonical)
-    active_members = memberships.active_members_by_device(canonical)
     # Only active members' events, minus authors the caller has blocked.
-    visible_device_ids = set(active_members) - set(blocks.requesting_blocked_device_ids())
+    visible_members = blocks.without_blocked(memberships.active_members_by_device(canonical))
 
     cutoff = datetime.utcnow() - timedelta(hours=since_hours)
     rows = MatchEvent.objects(team_code=canonical, date__gte=cutoff, hidden_at=None,
-                              device_id__in=list(visible_device_ids)).order_by('date')
+                              device_id__in=list(visible_members)).order_by('date')
 
     events = []
     for row in rows:
@@ -232,7 +231,7 @@ def get_team_events(code):
         item = {
             'id': row.event_uuid,
             # Opaque per-team id (V3 §2); never the device id.
-            'member_id': active_members[row.device_id].member_id,
+            'member_id': visible_members[row.device_id].member_id,
             # Always a string: the client's TeamEvent.player_name is non-optional,
             # so an authorless event (no Player row) must still carry "".
             'player_name': player_display_name(player) or '',
