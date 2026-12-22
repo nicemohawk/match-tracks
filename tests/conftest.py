@@ -111,8 +111,9 @@ def app():
     flask_app.test_client_class = DeviceSecretClient
     # drop_database below also drops indexes, which mongoengine only creates
     # once per process; recreate the ones tests rely on.
-    from match_tracks.models import DeviceSecret
+    from match_tracks.models import CaptainRecovery, DeviceSecret
     DeviceSecret.ensure_indexes()
+    CaptainRecovery.ensure_indexes()
     yield flask_app
     # Isolate tests: wipe every collection and any rate-limiter state.
     connection = mongoengine.get_connection()

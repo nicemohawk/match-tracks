@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, current_app, g, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import attest, join_rate
+from match_tracks import attest, captain_recovery, join_rate
 from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
@@ -523,6 +523,7 @@ def leave_team(identifier, code):
     LiveStatus.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
     hand_ownership_to_captain(team_code, device_id)
+    captain_recovery.close_if_over(team_code, 'left')
     return '', 204
 
 
@@ -561,8 +562,11 @@ def list_teams(identifier):
         if team is None:
             continue
         if join_request.requested_at > expiry_cutoff:
+            recovery = captain_recovery.live_recovery(team.code, join_request.member_id)
             request_row = {**team_code_pair(team), 'status': 'pending',
-                           'member_id': join_request.member_id}
+                           'member_id': join_request.member_id,
+                           'earliest_action_at': captain_recovery.format_timestamp(
+                               captain_recovery.earliest_action_at(recovery)) if recovery else None}
         else:
             request_row = {'team_code': team.code, 'status': 'expired'}
         request_row['requested_at'] = join_request.requested_at.strftime(TIMESTAMP_FORMAT)

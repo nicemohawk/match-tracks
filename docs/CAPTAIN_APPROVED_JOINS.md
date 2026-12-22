@@ -39,11 +39,11 @@ request queue (`JoinRequest`) rather than adding a second one.
 - **A decline cooldown applies whatever the policy**: a declined device gets
   `429 join_declined_recently` for 7 days even if the team is, or later
   becomes, `open`.
-- Joining an `approval` team returns `202 {"pending": true, "team_code": …, "join_code": …}` and
+- Joining an `approval` team returns `202 {"pending": true, "team_code": …, "join_code": …, "member_id": …}` and
   creates or keeps one `JoinRequest`.
 - **A pending device sees no team data.** It has no membership, so every team
   read returns `403 not_a_member`. It can see its own pending state through
-  `GET /devices/<id>/teams`, which lists `{team_code, join_code, status: "pending", requested_at}`
+  `GET /devices/<id>/teams`, which lists `{team_code, join_code, status: "pending", requested_at, member_id, earliest_action_at}`
   (plus `status: "declined"` with `retry_after` during a decline cooldown, and
   `status: "expired"` for requests older than 14 days; these two carry
   `team_code` only, never the `join_code`, so a rotated code is not leaked).

@@ -14,6 +14,8 @@ from flask import Blueprint, current_app, jsonify
 from match_tracks import payload_limits
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id)
+from match_tracks.captain_recovery import (close_recovery, counted_confirmations,
+                                           earliest_action_at, format_timestamp, live_recovery)
 from match_tracks.entitlements import attached_team_subscriptions
 from match_tracks.json_body import json_object
 from match_tracks.memberships import (JOIN_REQUEST_LIFETIME, active_members_by_device,
@@ -22,10 +24,8 @@ from match_tracks.memberships import (JOIN_REQUEST_LIFETIME, active_members_by_d
                                      make_sole_captain, membership_by_member_id, owner_denial,
                                      principal_owns_team, require_captain,
                                      require_member)
-from match_tracks.models import (AuditLog, CommunityField, ContentReport, DeviceBlock,
-                                 DeviceSecret, DeviceTeamMembership, JoinRequest,
-                                 LiveStatus, Match, MatchComment, MatchEvent, Player,
-                                 SeedRequest, Team, TeamLineup)
+from match_tracks.models import (DeviceSecret, DeviceTeamMembership, JoinRequest, Player,
+                                 Team)
 from match_tracks.rate_limit import rate_limited
 
 team_admin_blueprint = Blueprint('team_admin', __name__)
@@ -162,57 +162,23 @@ def operator_patch_team(code):
     }}), 200
 
 
-# (model, device field, time field) of every row a device's own request writes.
-# Not DeviceChallenge (needs no credentials) or Entitlement (Apple also updates it).
-DEVICE_ACTIVITY_TIMESTAMPS = (
-    (Match, 'device_id', 'created_at'),
-    (MatchEvent, 'device_id', 'created_at'),
-    (MatchComment, 'author_device', 'posted_at'),
-    (LiveStatus, 'device_id', 'updated_at'),
-    (CommunityField, 'device_id', 'created_at'),
-    (SeedRequest, 'device_id', 'requested_at'),
-    (Player, 'device_id', 'updated_at'),
-    (JoinRequest, 'device_id', 'requested_at'),
-    (TeamLineup, 'updated_by_device', 'updated_at'),
-    (ContentReport, 'reporter_device_id', 'created_at'),
-    (DeviceBlock, 'blocker_device_id', 'created_at'),
-    (AuditLog, 'actor_device', 'created_at'),
-    (DeviceSecret, 'device_id', 'created_at'),
-    (DeviceSecret, 'device_id', 'rotated_at'),
-)
+CAPTAIN_SEEN_MESSAGE = (
+    'The captain\'s phone was used after this request. If it still opens, the captain should '
+    'use Make Captain on it. Send force only when that phone is truly gone.')
 
 
-def _device_last_active_at(device_id):
-    """The latest time the device is known to have written something, or None.
-
-    Reads leave no trace, so the device may have been used since. A live update
-    stores the device's own clock, so a future time counts as now.
-    """
-    latest_times = [
-        model.objects(**{device_field: device_id}).order_by(f'-{time_field}').scalar(time_field).first()
-        for model, device_field, time_field in DEVICE_ACTIVITY_TIMESTAMPS]
-    known_times = [latest_time for latest_time in latest_times if latest_time]
-    return min(max(known_times), datetime.utcnow()) if known_times else None
-
-
-def _captain_recovery_confirmations(team_code, members_by_device, membership_or_request):
-    """Active members, other than the requested one, whose ``captain_recovery``
-    report names it: one entry each, with their latest report's time."""
-    latest_report_by_device = {
-        report.reporter_device_id: report
-        for report in ContentReport.objects(
-            team_code=team_code, target_type='captain_recovery',
-            target_id=membership_or_request.member_id).order_by('created_at')}
-    return [{'member_id': members_by_device[device_id].member_id,
-             'role': members_by_device[device_id].role,
-             'joined_at': _format(members_by_device[device_id].joined_at),
-             'reported_at': _format(report.created_at)}
-            for device_id, report in latest_report_by_device.items()
-            if device_id in members_by_device and device_id != membership_or_request.device_id]
-
-
-def _format(value):
-    return value.strftime(TIMESTAMP_FORMAT) if value else None
+def _captain_recovery_refusals(recovery, confirmations, requested_at, captain_last_seen):
+    """Every reason not to change the captain without ``force``, most basic first."""
+    refusals = []
+    if not confirmations:
+        refusals.append({'reason': 'no_confirmation'})
+    if recovery and datetime.utcnow() < earliest_action_at(recovery):
+        refusals.append({'reason': 'confirmation_too_recent'})
+    if recovery and recovery.objected_at:
+        refusals.append({'reason': 'captain_objected'})
+    if captain_last_seen and requested_at and captain_last_seen > requested_at:
+        refusals.append({'reason': 'captain_seen_since_request', 'message': CAPTAIN_SEEN_MESSAGE})
+    return refusals
 
 
 # OPERATOR captain recovery (admin APIKey only; docs/SUPPORT_RECOVERY.md)
@@ -222,9 +188,9 @@ def _format(value):
 def operator_set_captain(code):
     """Make an active member, or a live join requester, the only captain and owner.
 
-    Body: ``{member_id, reason, dry_run?}``. The answer describes the team as it
-    was before the change, with the facts support must check; the route shows
-    them and does not enforce them. Subscriptions are never changed.
+    Body: ``{member_id, reason, dry_run?, force?}``. The answer describes the
+    team as it was before the change. ``refusals`` lists what stops the change;
+    ``force`` overrides them. Subscriptions are never changed.
     """
     principal = current_principal()
     if not (principal and principal.get('admin')):
@@ -240,12 +206,15 @@ def operator_set_captain(code):
     member_id = json_data.get('member_id')
     reason = json_data.get('reason')
     dry_run = json_data.get('dry_run', False)
+    force = json_data.get('force', False)
     if not isinstance(member_id, str) or not member_id:
         return jsonify({'reason': 'invalid_member_id'}), 400
     if not isinstance(reason, str) or not reason.strip():
         return jsonify({'reason': 'reason_required'}), 400
     if not isinstance(dry_run, bool):
         return jsonify({'reason': 'invalid_dry_run'}), 400
+    if not isinstance(force, bool):
+        return jsonify({'reason': 'invalid_force'}), 400
     if team.archived:
         return jsonify({'reason': 'team_archived'}), 409
 
@@ -267,39 +236,66 @@ def operator_set_captain(code):
     old_captain = next((row for row in captains if row.device_id != new_captain_device_id), None)
     old_owner_device_id = team.owner_device_id
     old_owner = members_by_device.get(old_owner_device_id)
-    recovery = {
+    captain_secret = old_captain and DeviceSecret.objects(device_id=old_captain.device_id).first()
+    captain_last_seen = captain_secret.last_seen if captain_secret else None
+    recovery = live_recovery(team.code, member_id)
+    confirmations = counted_confirmations(recovery, members_by_device)
+    if recovery:
+        requested_at = recovery.requested_at or recovery.first_confirmed_at
+    else:
+        requested_at = join_request.requested_at if join_request else None
+    # Already promoted: a repeat only finishes what an interrupted call left.
+    promoted = (membership is not None and membership.role == 'captain'
+                and old_owner_device_id == new_captain_device_id)
+    refusals = [] if promoted else _captain_recovery_refusals(
+        recovery, confirmations, requested_at, captain_last_seen)
+    answer = {
         'dry_run': dry_run,
+        'force': force,
         'team_code': team.code,
         'team_name': team.name,
         'new_captain': {'member_id': member_id, 'device_id': new_captain_device_id,
                         'status': 'active' if membership else 'pending'},
         'old_captain': {'member_id': old_captain.member_id,
-                        'last_active_at': _format(_device_last_active_at(old_captain.device_id))}
+                        'last_seen': format_timestamp(captain_last_seen) or 'unknown'}
         if old_captain else None,
         'old_owner_member_id': old_owner.member_id if old_owner else None,
         'team_subscriptions': attached_team_subscriptions(team.code, new_captain_device_id),
-        'confirmations': _captain_recovery_confirmations(
-            team.code, members_by_device, membership or join_request),
+        'recovery': {
+            'requested_at': format_timestamp(recovery.requested_at),
+            'first_confirmed_at': format_timestamp(recovery.first_confirmed_at),
+            'earliest_action_at': format_timestamp(earliest_action_at(recovery)),
+            'objected_at': format_timestamp(recovery.objected_at),
+            'confirmations': confirmations,
+        } if recovery else None,
+        'refusals': refusals,
     }
-    already_done = (membership is not None and membership.role == 'captain'
-                    and old_captain is None and old_owner_device_id == new_captain_device_id)
-    if dry_run or already_done:
-        return jsonify(recovery)
+    if dry_run:
+        return jsonify(answer)
+    if refusals and not force:
+        return jsonify({**refusals[0], 'refusals': refusals}), 409
+    if promoted and old_captain is None:
+        close_recovery(team.code, 'captain_changed')  # in case an interruption left it open
+        return jsonify(answer)
 
     # Claim the request before acting on it, as decide_join_request does.
     if join_request and JoinRequest.objects(member_id=member_id, team_code=team.code).delete() != 1:
         return jsonify({'reason': 'unknown_member'}), 404
     # Audited before the change, so an interrupted one is on record too.
     operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
+    overridden = ','.join(refusal['reason'] for refusal in refusals) or 'nothing'
     log_audit(team.code, 'operator_captain_recovery', subject_member_id=member_id,
               subject_device_id=new_captain_device_id,
               detail=(f'old_captain={old_captain.member_id if old_captain else None} '
-                      f'old_owner_device={old_owner_device_id} operator={operator} reason={reason}'))
+                      f'old_owner_device={old_owner_device_id} '
+                      + (f'forced=true overrode={overridden} ' if force else '')
+                      + f'operator={operator} reason={reason}'))
     if join_request:
         membership = admit_requester(join_request)
     if membership is None or not make_sole_captain(membership):
         return jsonify({'reason': 'unknown_member'}), 404
-    return jsonify(recovery)
+    close_recovery(team.code, 'captain_changed')
+    return jsonify(answer)
 
 
 # DELETE a team → reversible soft-archive (owner)

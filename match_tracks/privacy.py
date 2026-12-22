@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import field_service, payload_limits, seeding
+from match_tracks import captain_recovery, field_service, payload_limits, seeding
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
 from match_tracks.memberships import (active_membership, actor_denial,
@@ -245,8 +245,7 @@ def delete_device_data(device_id):
     affected_teams = {m.team_code for m in device_memberships}
 
     # Reports about this device's members no longer point at anyone.
-    requested_member_ids = JoinRequest.objects(device_id=normalized_device_id).scalar('member_id')
-    reported_identifiers = [*member_ids, *requested_member_ids, normalized_device_id]
+    reported_identifiers = list(member_ids | {normalized_device_id})
     ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
     LiveStatus.objects(device_id=normalized_device_id).delete()
@@ -256,6 +255,8 @@ def delete_device_data(device_id):
     DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
     JoinDecline.objects(device_id=normalized_device_id).delete()
+    # After the memberships and requests, which ``captain_recovery.confirm`` re-checks.
+    captain_recovery.erase_device(normalized_device_id)
     # Events on a team timeline are counted so the app can state how many
     # shared-timeline entries the erasure removed.
     deleted_team_events = MatchEvent.objects(
@@ -412,6 +413,7 @@ def export_device_data(identifier):
         'blocks': blocks,
         'join_requests': join_requests,
         'join_declines': join_declines,
+        'captain_recoveries': captain_recovery.export_for_device(device_id),
         'entitlements': [_document_json(entitlement)
                          for entitlement in Entitlement.objects(device_id=device_id)],
     })

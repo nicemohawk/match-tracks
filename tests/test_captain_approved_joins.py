@@ -367,7 +367,8 @@ def test_device_teams_list_shows_pending_and_active(client):
     device_id, headers, _ = _request_join(client, code)
 
     pending_entry, = client.get(f'/devices/{device_id}/teams', headers=headers).get_json()['teams']
-    assert set(pending_entry) == {'team_code', 'join_code', 'status', 'requested_at', 'member_id'}
+    assert set(pending_entry) == {'team_code', 'join_code', 'status', 'requested_at', 'member_id',
+                                  'earliest_action_at'}
     assert pending_entry['status'] == 'pending'
     assert pending_entry['member_id'] == _pending_member_id(device_id, code)
     assert pending_entry['team_code'] == code

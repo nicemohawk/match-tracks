@@ -654,19 +654,12 @@ def _caller_manages(team):
     return role_of(effective_device_id(), team.code) == 'captain' or principal_owns_team(team)
 
 
-def _payer_loses_team(entitlement, payer_device_id):
-    """True when the attached team is one `payer_device_id` may not manage."""
-    team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
-    return team is not None and not _device_manages(payer_device_id, team)
-
-
 def _detach_if_payer_cannot_manage(entitlement, now):
     """After the payer changed: the team stays attached only if the new payer
-    may manage it. Returns whether it was detached."""
-    detaches_team = _payer_loses_team(entitlement, entitlement.device_id)
-    if detaches_team:
+    may manage it."""
+    team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
+    if team is not None and not _device_manages(entitlement.device_id, team):
         _detach(entitlement, now)
-    return detaches_team
 
 
 def attached_team_subscriptions(team_code, device_id):
@@ -1069,9 +1062,8 @@ def transfer_subscription(identifier, original_transaction_id):
 @auth.login_required
 @rate_limited('write')
 def operator_reassign_payer(original_transaction_id):
-    """Body ``{device_id, reason, dry_run?}``. The only path for a token-less purchase
-    claimed by the wrong device, or a transfer whose old secret is lost.
-    ``detaches_team`` says whether the team is lost; ``dry_run`` writes nothing."""
+    """Body ``{device_id, reason}``. The only path for a token-less purchase
+    claimed by the wrong device, or a transfer whose old secret is lost."""
     principal = current_principal()
     if not (principal and principal.get('admin')):
         return jsonify({'reason': 'admin_required'}), 403
@@ -1089,16 +1081,7 @@ def operator_reassign_payer(original_transaction_id):
         return jsonify({'reason': 'invalid_device_id'}), 400
     if not isinstance(reason, str) or not reason.strip():
         return jsonify({'reason': 'reason_required'}), 400
-    dry_run = json_data.get('dry_run', False)
-    if not isinstance(dry_run, bool):
-        return jsonify({'reason': 'invalid_dry_run'}), 400
     new_device_id = new_device_id.lower()
-    if dry_run:
-        detaches_team = _payer_loses_team(entitlement, new_device_id)
-        return jsonify({'original_transaction_id': entitlement_reference(entitlement),
-                        'device_id': new_device_id,
-                        'team_code': None if detaches_team else entitlement.team_code,
-                        'detaches_team': detaches_team, 'dry_run': True})
 
     operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
     now = datetime.utcnow()
@@ -1110,10 +1093,9 @@ def operator_reassign_payer(original_transaction_id):
               detail=(f'original_transaction_id={entitlement_reference(entitlement)} '
                       f'operator={operator} reason={reason}'),
               subject_device_id=new_device_id)
-    detaches_team = _detach_if_payer_cannot_manage(entitlement, now)
+    _detach_if_payer_cannot_manage(entitlement, now)
     return jsonify({'original_transaction_id': entitlement_reference(entitlement),
-                    'device_id': new_device_id, 'team_code': entitlement.team_code,
-                    'detaches_team': detaches_team, 'dry_run': False})
+                    'device_id': new_device_id, 'team_code': entitlement.team_code})
 
 
 # --- App Store Server Notifications V2 --------------------------------------------
