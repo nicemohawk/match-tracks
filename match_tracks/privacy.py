@@ -249,10 +249,11 @@ def delete_device_data(device_id):
     reported_identifiers = list(member_ids | {normalized_device_id})
     ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
-    DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
-    DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     LiveStatus.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
+    # After the memberships: ``create_block`` re-checks those once it has stored a row.
+    DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
+    DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
     JoinDecline.objects(device_id=normalized_device_id).delete()
     # Events on a team timeline are counted so the app can state how many
@@ -372,11 +373,19 @@ def export_device_data(identifier):
         })
 
     blocks = [{'member_id': block.blocked_member_id,
+               'player_name': block.blocked_name,
                # Same rule as the blocks API: no team code once the device left or was removed.
                'team_code': (block.team_code
                              if active_membership(device_id, block.team_code) else None),
                'created_at': _json_safe(block.created_at)}
               for block in DeviceBlock.objects(blocker_device_id=device_id).order_by('created_at')]
+
+    # Same rule for reports: whether a code was recognised says that the team exists.
+    reports = [{**_document_json(report),
+                'team_code': (report.team_code
+                              if active_membership(device_id, report.team_code) else None)}
+               for report in ContentReport.objects(
+                   reporter_device_id=device_id).order_by('created_at')]
 
     join_requests = [{'team_code': request_row.team_code,
                       'requested_at': _json_safe(request_row.requested_at)}
@@ -397,8 +406,7 @@ def export_device_data(identifier):
                    for event in MatchEvent.objects(device_id=device_id).order_by('date')],
         'comments': [_document_json(comment)
                      for comment in MatchComment.objects(author_device=device_id).order_by('posted_at')],
-        'reports': [_document_json(report)
-                    for report in ContentReport.objects(reporter_device_id=device_id).order_by('created_at')],
+        'reports': reports,
         'blocks': blocks,
         'join_requests': join_requests,
         'join_declines': join_declines,

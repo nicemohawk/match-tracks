@@ -516,6 +516,7 @@ class DeviceBlock(db.Document):
     blocker_device_id = db.StringField(required=True)
     blocked_member_id = db.StringField(required=True)
     blocked_device_id = db.StringField(required=True)
+    blocked_name = db.StringField(null=True)  # display name when blocked, so the row outlives the team
     team_code = db.StringField(null=True)
     created_at = db.DateTimeField(default=datetime.utcnow)
 

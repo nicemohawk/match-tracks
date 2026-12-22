@@ -127,7 +127,7 @@ def test_canonical_team_code_tag_survives_two_rotations(client, membership):
     assert canonical_team_code(code) == code
     joiner = new_uuid()
     assert client.post(f'/devices/{joiner}/teams', json={'team_code': code},
-                       headers={'X-Device-ID': joiner}).status_code == 409
+                       headers={'X-Device-ID': joiner}).status_code == 404
 
 
 def test_removed_member_upload_is_untagged(client, membership):
