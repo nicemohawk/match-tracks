@@ -257,12 +257,12 @@ def test_an_erased_member_cannot_be_blocked_again(client, team, headers):
     assert DeviceBlock.objects.count() == 0
 
     resent = block(client, headers['a'], MEMBER_B)
-    assert (resent.status_code, resent.get_json()) == (404, {'reason': 'member_not_found'})
+    assert (resent.status_code, resent.get_json()) == (410, {'reason': 'member_erased'})
     assert DeviceBlock.objects.count() == 0
 
     ensure_device_secret(DEVICE_B)  # the same phone registers and joins again
     assert _member_id_after_rejoining(client, headers['b']) != MEMBER_B
-    assert block(client, headers['a'], MEMBER_B).status_code == 404
+    assert block(client, headers['a'], MEMBER_B).status_code == 410
 
 
 def test_a_block_holds_when_the_blocked_member_leaves_and_rejoins(client, team, headers):
@@ -306,7 +306,7 @@ def test_a_block_posted_during_an_erasure_leaves_no_row(client, team, headers, m
 
     monkeypatch.setattr(DeviceBlock, 'save', save_around_an_erasure)
     response = block(client, headers['a'], MEMBER_B)
-    assert (response.status_code, response.get_json()) == (404, {'reason': 'member_not_found'})
+    assert (response.status_code, response.get_json()) == (410, {'reason': 'member_erased'})
     assert DeviceBlock.objects.count() == 0
 
 

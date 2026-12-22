@@ -22,8 +22,8 @@ from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               hash_device_secret)
 from match_tracks.json_body import json_object
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
-                                 DeviceTeamMembership, JoinDecline, JoinRequest,
-                                 LiveStatus, Player, Team)
+                                 DeviceTeamMembership, ErasedMemberId, JoinDecline,
+                                 JoinRequest, LiveStatus, Player, RetiredMemberId, Team)
 from match_tracks.rate_limit import rate_limited
 
 memberships_blueprint = Blueprint('memberships', __name__)
@@ -224,6 +224,36 @@ def membership_by_member_id(team_code, member_id):
     if not member_id:
         return None
     return DeviceTeamMembership.objects(team_code=team_code, member_id=member_id).first()
+
+
+def was_on_team(device_id, team_code):
+    """True when the device is or was a member of the team: active, removed, or
+    left in the last 90 days. Having only asked to join doesn't count."""
+    return (DeviceTeamMembership.objects(device_id=device_id, team_code=team_code).first()
+            or RetiredMemberId.objects(device_id=device_id, team_code=team_code,
+                                       was_member=True).first()) is not None
+
+
+def delete_and_retire(rows):
+    """Delete a queryset of memberships or join requests, keeping whose each
+    member_id was (``RetiredMemberId``); returns how many rows were deleted.
+
+    Recorded before the delete, so that an id never stops resolving in between.
+    """
+    was_member = rows._document is DeviceTeamMembership
+    member_ids = [row.member_id for row in rows if row.member_id]
+    for row in rows:
+        if row.member_id:
+            RetiredMemberId.objects(member_id=row.member_id).update_one(
+                set__device_id=row.device_id, set__team_code=row.team_code,
+                set__was_member=was_member, set__retired_at=datetime.utcnow(), upsert=True)
+    deleted_count = rows.delete()
+    # An erasure writes its tombstones, then deletes these records: one that ran
+    # since ``rows`` was read may have missed those written here.
+    erased_member_ids = list(ErasedMemberId.objects(member_id__in=member_ids).scalar('member_id'))
+    if erased_member_ids:
+        RetiredMemberId.objects(member_id__in=erased_member_ids).delete()
+    return deleted_count
 
 
 def active_members_by_device(team_code):
@@ -434,9 +464,9 @@ def join_team(identifier):
     has_active_members = DeviceTeamMembership.objects(
         team_code=team_code, removed_at=None).first() is not None
     # Expired requests count as absent: replace them.
-    JoinRequest.objects(
+    delete_and_retire(JoinRequest.objects(
         device_id=device_id, team_code=team_code,
-        requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME).delete()
+        requested_at__lte=datetime.utcnow() - JOIN_REQUEST_LIFETIME))
     pending_request = live_join_requests(device_id=device_id, team_code=team_code).first()
     if has_active_members:
         held_for_captain = (effective_join_policy(team) == 'approval'
@@ -452,7 +482,7 @@ def join_team(identifier):
                 pass  # a concurrent join already filed the (device, team) request
         return jsonify({'pending': True, **team_code_pair(team)}), 202
 
-    JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
+    delete_and_retire(JoinRequest.objects(device_id=device_id, team_code=team_code))
     role = 'player' if has_active_members else 'captain'
     try:
         DeviceTeamMembership(device_id=device_id, team_code=team_code,
@@ -477,11 +507,11 @@ def leave_team(identifier, code):
     team_code = canonical_team_code(code) or code
     # Leaving drops only an active membership: a captain's soft removal must
     # survive a leave-and-rejoin, so the removed row stays and keeps blocking joins.
-    DeviceTeamMembership.objects(
-        device_id=device_id, team_code=team_code, removed_at=None).delete()
+    delete_and_retire(DeviceTeamMembership.objects(
+        device_id=device_id, team_code=team_code, removed_at=None))
     # Drop a matching legacy default team too, or is_member would still admit the device.
     Player.objects(device_id=device_id, team_code=team_code).update(team_code=None)
-    JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
+    delete_and_retire(JoinRequest.objects(device_id=device_id, team_code=team_code))
     LiveStatus.objects(device_id=device_id, team_code=team_code).delete()
     reassign_captain(team_code)
     hand_ownership_to_captain(team_code, device_id)

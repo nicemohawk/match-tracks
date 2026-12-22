@@ -16,10 +16,11 @@ from match_tracks.memberships import (active_membership, actor_denial,
                                        generate_unique_team_code, log_audit, team_code_pair)
 from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
                                  DeviceSchema, DeviceSecret, DeviceTeamMembership,
-                                 Entitlement, IdempotencyRecord, JoinDecline,
-                                 JoinRequest,
+                                 Entitlement, ErasedMemberId, IdempotencyRecord,
+                                 JoinDecline, JoinRequest,
                                  LiveStatus, Match, MatchComment, MatchEvent,
-                                 Player, SeedRequest, Team, TeamLineup, TeamNext)
+                                 Player, RetiredMemberId, SeedRequest, Team, TeamLineup,
+                                 TeamNext)
 from match_tracks.rate_limit import rate_limited
 
 privacy_blueprint = Blueprint('privacy', __name__)
@@ -239,21 +240,34 @@ def delete_device_data(device_id):
     # next-match entries, lineup authorship, pending requests and the device
     # secret — and hand over captaincy on any team it led.
     from match_tracks import memberships
+    # Read in the order an id moves (request, membership, retired), to miss none.
+    requested_member_ids = set(
+        JoinRequest.objects(device_id=normalized_device_id).scalar('member_id'))
     device_memberships = list(
         DeviceTeamMembership.objects(device_id=normalized_device_id))
     member_ids = {m.member_id for m in device_memberships if m.member_id}
     affected_teams = {m.team_code for m in device_memberships}
+    retired_member_ids = set(
+        RetiredMemberId.objects(device_id=normalized_device_id).scalar('member_id'))
+    issued_member_ids = requested_member_ids | member_ids | retired_member_ids
+
+    # Tombstones first. ``create_block`` and ``delete_and_retire`` check them once
+    # they have stored a row, so a row this erasure misses below is withdrawn; and
+    # an erasure that stops part-way still finds the ids when it is sent again.
+    for member_id in issued_member_ids:
+        ErasedMemberId.objects(member_id=member_id).update_one(
+            set__erased_at=datetime.utcnow(), upsert=True)
 
     # Reports about this device's members no longer point at anyone.
-    reported_identifiers = list(member_ids | {normalized_device_id})
+    reported_identifiers = list(issued_member_ids | {normalized_device_id})
     ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
     LiveStatus.objects(device_id=normalized_device_id).delete()
+    JoinRequest.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
-    # After the memberships: ``create_block`` re-checks those once it has stored a row.
+    RetiredMemberId.objects(device_id=normalized_device_id).delete()
     DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
     DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
-    JoinRequest.objects(device_id=normalized_device_id).delete()
     JoinDecline.objects(device_id=normalized_device_id).delete()
     # Events on a team timeline are counted so the app can state how many
     # shared-timeline entries the erasure removed.
@@ -392,6 +406,15 @@ def export_device_data(identifier):
     join_declines = [{'team_code': decline.team_code,
                       'declined_at': _json_safe(decline.declined_at)}
                      for decline in JoinDecline.objects(device_id=device_id)]
+    retired_member_ids = [{'member_id': retired.member_id,
+                           # Same rule as a removed membership's.
+                           'team_code': (retired.team_code
+                                         if active_membership(device_id, retired.team_code)
+                                         else None),
+                           'was_member': retired.was_member,
+                           'retired_at': _json_safe(retired.retired_at)}
+                          for retired in RetiredMemberId.objects(
+                              device_id=device_id).order_by('retired_at')]
 
     return jsonify({
         'device_id': device_id,
@@ -409,6 +432,7 @@ def export_device_data(identifier):
         'blocks': blocks,
         'join_requests': join_requests,
         'join_declines': join_declines,
+        'retired_member_ids': retired_member_ids,
         'entitlements': [_document_json(entitlement)
                          for entitlement in Entitlement.objects(device_id=device_id)],
     })

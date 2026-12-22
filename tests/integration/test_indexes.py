@@ -11,8 +11,9 @@ from mongoengine import NotUniqueError
 from pymongo.errors import DuplicateKeyError
 
 from match_tracks.models import (AuditLog, CommunityField, DeviceChallenge, DeviceSecret,
-                                 DeviceTeamMembership, Entitlement, IdempotencyRecord,
-                                 JoinDecline, JoinRequest, Match)
+                                 DeviceTeamMembership, Entitlement, ErasedMemberId,
+                                 IdempotencyRecord, JoinDecline, JoinRequest, Match,
+                                 RetiredMemberId)
 from tests.integration.conftest import _document_classes
 
 pytestmark = pytest.mark.integration
@@ -109,6 +110,8 @@ EXPECTED_TTL = {
     JoinDecline: ('declined_at', 7 * DAY),
     AuditLog: ('created_at', 90 * DAY),
     IdempotencyRecord: ('created_at', DAY),
+    RetiredMemberId: ('retired_at', 90 * DAY),
+    ErasedMemberId: ('erased_at', 90 * DAY),
 }
 
 

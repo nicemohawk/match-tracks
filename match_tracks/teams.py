@@ -375,7 +375,7 @@ def rotate_code(code):
     team.save()
 
     # The old code may have leaked: drop every request made with it.
-    cleared = JoinRequest.objects(team_code=canonical).delete()
+    cleared = memberships.delete_and_retire(JoinRequest.objects(team_code=canonical))
     if cleared:
         memberships.log_audit(canonical, 'join_requests_cleared_on_rotation',
                               detail=str(cleared))
@@ -771,7 +771,9 @@ def decide_join_request(code, member_id):
         return jsonify({'reason': 'accept_required'}), 400
     # Claim the request before acting on it: a code rotation or a second
     # decision that removed it in the meantime must not still admit the device.
-    if JoinRequest.objects(member_id=req.member_id, team_code=canonical).delete() != 1:
+    # Accepted, its member_id lives on in the membership; declined, it is retired.
+    claimed = JoinRequest.objects(member_id=req.member_id, team_code=canonical)
+    if (claimed.delete() if accept else memberships.delete_and_retire(claimed)) != 1:
         return jsonify({'reason': 'unknown_request'}), 404
     if accept:
         from mongoengine import NotUniqueError

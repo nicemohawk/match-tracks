@@ -8,7 +8,8 @@ import pytest
 from match_tracks.models import (AuditLog, CommunityField, ContentReport, Device, DeviceBlock,
                                  DeviceSecret, DeviceTeamMembership, Entitlement,
                                  IdempotencyRecord, JoinDecline, JoinRequest, LiveStatus, Match,
-                                 MatchComment, MatchEvent, Player, SeedRequest, Team, TeamLineup)
+                                 MatchComment, MatchEvent, Player, RetiredMemberId, SeedRequest,
+                                 Team, TeamLineup)
 from tests.helpers import create_team, new_uuid
 from tests.test_entitlements_v4 import TEAM_YEARLY
 
@@ -37,6 +38,7 @@ def seed_device_everywhere(client, device_headers_for):
     other_code = create_team(client, join_policy='approval')
     JoinRequest(member_id=new_uuid(), device_id=device_id, team_code=other_code).save()
     JoinDecline(device_id=device_id, team_code=other_code).save()
+    RetiredMemberId(member_id=new_uuid(), device_id=device_id, team_code=other_code).save()
 
     Device(vendor_identifier=device_id, name='Cascade').save()
     Player(device_id=device_id, name='Cascade Kid', team_code=code).save()
@@ -116,6 +118,7 @@ def test_deleting_a_device_clears_every_collection_but_keeps_the_audit_trail(
     assert DeviceTeamMembership.objects(device_id=device_id).count() == 0
     assert JoinRequest.objects(device_id=device_id).count() == 0
     assert JoinDecline.objects(device_id=device_id).count() == 0
+    assert RetiredMemberId.objects(device_id=device_id).count() == 0
     assert Entitlement.objects(device_id=device_id).count() == 0
     assert IdempotencyRecord.objects(scope=f'device:{device_id}').count() == 0
     assert DeviceBlock.objects(blocker_device_id=device_id).count() == 0

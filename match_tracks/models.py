@@ -519,6 +519,31 @@ class DeviceBlock(db.Document):
     created_at = db.DateTimeField(default=datetime.utcnow)
 
 
+class RetiredMemberId(db.Document):
+    """Whose a ``member_id`` was, for 90 days after its membership or join request
+    was deleted, so that a block sent late still finds the person.
+
+    Exported with the device's data and deleted by its erasure.
+    """
+    meta = {'collection': 'retired_member_ids',
+            'indexes': ['device_id',
+                        {'fields': ['retired_at'], 'expireAfterSeconds': 60 * 60 * 24 * 90}]}
+    member_id = db.StringField(primary_key=True)
+    device_id = db.StringField(required=True)
+    team_code = db.StringField(required=True)
+    was_member = db.BooleanField(default=False)  # False: only asked to join
+    retired_at = db.DateTimeField(default=datetime.utcnow)
+
+
+class ErasedMemberId(db.Document):
+    """A ``member_id`` whose device erased its data, for 90 days: a block sent late
+    is answered 410 and stores nothing. Holds no device, team or name on purpose."""
+    meta = {'collection': 'erased_member_ids',
+            'indexes': [{'fields': ['erased_at'], 'expireAfterSeconds': 60 * 60 * 24 * 90}]}
+    member_id = db.StringField(primary_key=True)
+    erased_at = db.DateTimeField(default=datetime.utcnow)
+
+
 class AuditLog(db.Document):
     """Role changes and member removals (V3 §3/§7): who, whom, action, when.
 
