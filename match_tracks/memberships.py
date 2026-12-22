@@ -21,7 +21,7 @@ from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
 from match_tracks.json_body import json_object
-from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
+from match_tracks.models import (AuditLog, DeviceBlock, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, ErasedMemberId, JoinDecline,
                                  JoinRequest, LiveStatus, Player, RetiredMemberId, Team,
                                  TeamLineup, TeamNext)
@@ -249,12 +249,45 @@ def delete_and_retire(rows):
                 set__device_id=row.device_id, set__team_code=row.team_code,
                 set__was_member=was_member, set__retired_at=datetime.utcnow(), upsert=True)
     deleted_count = rows.delete()
-    # An erasure writes its tombstones, then deletes these records: one that ran
-    # since ``rows`` was read may have missed those written here.
+    withdraw_if_erased(member_ids)
+    return deleted_count
+
+
+def withdraw_if_erased(member_ids):
+    """Delete the records of those member_ids whose device was erased; True if any.
+
+    Call after storing a row for someone else's device. An erasure writes its
+    tombstones, then deletes the rows, so one that ran meanwhile either finds the
+    new row or has left a tombstone to find here. Blocks go last: ``create_block``
+    accepts a member_id for as long as a record of it exists.
+    """
     erased_member_ids = list(ErasedMemberId.objects(member_id__in=member_ids).scalar('member_id'))
     if erased_member_ids:
+        DeviceTeamMembership.objects(member_id__in=erased_member_ids).delete()
         RetiredMemberId.objects(member_id__in=erased_member_ids).delete()
-    return deleted_count
+        DeviceBlock.objects(blocked_member_id__in=erased_member_ids).delete()
+    return bool(erased_member_ids)
+
+
+def admit_requester(join_request):
+    """Make a join request claimed with ``delete_and_retire`` a membership with the
+    same member_id; returns the device's active membership, or None when the
+    device was erased meanwhile."""
+    member_id, team_code = join_request.member_id, join_request.team_code
+    if active_membership(join_request.device_id, team_code) is None:
+        try:
+            DeviceTeamMembership(device_id=join_request.device_id, team_code=team_code,
+                                 member_id=member_id, role='player').save()
+        except NotUniqueError:
+            pass
+    if withdraw_if_erased([member_id]):
+        return None
+    if membership_by_member_id(team_code, member_id) is not None:
+        # The membership holds the id now. (A member who has left again retired it anew.)
+        RetiredMemberId.objects(member_id=member_id, was_member=False).delete()
+    ensure_team_roles(team_code)
+    log_audit(team_code, 'join_request_accepted', subject_member_id=member_id)
+    return active_membership(join_request.device_id, team_code)
 
 
 def active_members_by_device(team_code):

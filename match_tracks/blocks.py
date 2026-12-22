@@ -62,11 +62,12 @@ def _block_json(block, viewer_device_id):
 
 def _find_member(member_id):
     """The join request, membership or retired id that says whose the member_id
-    is, or None. Looked up in the order an id moves, so that a concurrent accept
-    or leave doesn't hide it."""
+    is, or None. A leave moves an id from the membership to the retired ids, an
+    accept from there to the membership: hence memberships twice, to miss neither."""
     return (JoinRequest.objects(member_id=member_id).first()
             or DeviceTeamMembership.objects(member_id=member_id).first()
-            or RetiredMemberId.objects(member_id=member_id).first())
+            or RetiredMemberId.objects(member_id=member_id).first()
+            or DeviceTeamMembership.objects(member_id=member_id).first())
 
 
 def _visible_name(member, viewer_device_id):
@@ -88,8 +89,13 @@ def _visible_name(member, viewer_device_id):
 
 def _erased_denial(blocker_device_id, member_id):
     """(response, 410) when the member_id's device erased its data, also dropping
-    a block that a request cut short by that erasure left; else None."""
-    if ErasedMemberId.objects(member_id=member_id).first() is None:
+    a block that a request cut short by that erasure left; else None.
+
+    While a record of the member_id exists the erasure is unfinished and the
+    person may still be on a team, so blocks hold; it deletes them after the
+    records."""
+    if (ErasedMemberId.objects(member_id=member_id).first() is None
+            or _find_member(member_id) is not None):
         return None
     DeviceBlock.objects(blocker_device_id=blocker_device_id,
                         blocked_member_id=member_id).delete()
@@ -140,8 +146,8 @@ def create_block(identifier):
         block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                     blocked_member_id=member_id).first()
         status_code = 200
-    # An erasure writes its tombstones, then deletes blocks: one that ran since
-    # the first check may have missed this row, which must not outlive it.
+    # An erasure writes its tombstones, then deletes the member_id's records, then
+    # blocks: one that ran since the first check may have missed this row.
     erased_denial = _erased_denial(blocker_device_id, member_id)
     if erased_denial:
         return erased_denial

@@ -92,7 +92,7 @@ means the 1500 m default.
 | Record | What it holds | How long | In the export | Removed by erasure |
 |---|---|---|---|---|
 | Retired member id (`retired_member_ids`) | A `member_id` whose membership or join request was deleted, its device id and team, whether it was a member, time | 90 days | Yes, `retired_member_ids` | Yes |
-| Erased member id (`erased_member_ids`) | The bare random `member_id` of someone who erased their data, the day | 90 days | No: it holds no device id to find it by | No: erasure writes it, and it expires |
+| Erased member id (`erased_member_ids`) | The bare random `member_id` of someone who erased their data, the day. Identifies nobody by itself; an operator could match it to an audit log entry about the same `member_id` | 90 days | No: it holds no device id to find it by | No: erasure writes it, and it expires |
 
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).
@@ -494,6 +494,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   and if they join again they get a new `member_id` that nothing links to the old
   one. For 90 days, posting an old `member_id` gets `410 {"reason":
   "member_erased"}` and stores nothing: drop the block and don't send it again.
+  Any caller who holds the id gets this answer, on the team or not, because the
+  server no longer knows which team it was. Until the erasure is complete, the
+  person's blocks hold and their ids are answered as before.
   What stands against erasing to dodge a block is the captain's approval of joins
   (on teams with `join_policy: "approval"`; an open team admits anyone with the
   code) and reporting.

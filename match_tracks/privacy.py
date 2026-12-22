@@ -241,32 +241,30 @@ def delete_device_data(device_id):
     # next-match entries, lineup authorship, pending requests and the device
     # secret — and hand over captaincy on any team it led.
     from match_tracks import memberships
-    # Read in the order an id moves (request, membership, retired), to miss none.
-    requested_member_ids = set(
-        JoinRequest.objects(device_id=normalized_device_id).scalar('member_id'))
-    device_memberships = list(
-        DeviceTeamMembership.objects(device_id=normalized_device_id))
-    member_ids = {m.member_id for m in device_memberships if m.member_id}
-    affected_teams = {m.team_code for m in device_memberships}
-    retired_member_ids = set(
-        RetiredMemberId.objects(device_id=normalized_device_id).scalar('member_id'))
-    issued_member_ids = requested_member_ids | member_ids | retired_member_ids
+    # Every id issued to the device, on teams it has left too. A leave or an accept
+    # moves an id between these: see ``_find_member`` in blocks.py for the order.
+    issued_rows = [row for document_class in (JoinRequest, DeviceTeamMembership,
+                                              RetiredMemberId, DeviceTeamMembership)
+                   for row in document_class.objects(device_id=normalized_device_id)]
+    member_ids = {row.member_id for row in issued_rows if row.member_id}
+    affected_teams = {row.team_code for row in issued_rows}
 
-    # Tombstones first. ``create_block`` and ``delete_and_retire`` check them once
-    # they have stored a row, so a row this erasure misses below is withdrawn; and
-    # an erasure that stops part-way still finds the ids when it is sent again.
-    for member_id in issued_member_ids:
+    # Tombstones first. ``create_block`` and ``withdraw_if_erased`` check them once
+    # a row is stored, so a row this erasure misses below is withdrawn; and an
+    # erasure that stops part-way still finds the ids when it is sent again.
+    for member_id in member_ids:
         ErasedMemberId.objects(member_id=member_id).update_one(
             set__erased_on=datetime.combine(datetime.utcnow(), time.min), upsert=True)
 
     # Reports about this device's members no longer point at anyone.
-    reported_identifiers = list(issued_member_ids | {normalized_device_id})
+    reported_identifiers = list(member_ids | {normalized_device_id})
     ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
     LiveStatus.objects(device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
     RetiredMemberId.objects(device_id=normalized_device_id).delete()
+    # After the three above: ``create_block`` accepts an id while one of them has it.
     DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
     DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     JoinDecline.objects(device_id=normalized_device_id).delete()

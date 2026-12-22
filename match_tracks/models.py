@@ -539,8 +539,9 @@ class RetiredMemberId(db.Document):
 
 class ErasedMemberId(db.Document):
     """A ``member_id`` whose device erased its data, for 90 days: a block sent late
-    is answered 410 and stores nothing. Holds no device, team or name on purpose,
-    and only the day of the erasure, so that it can't be matched to other records."""
+    is answered 410 and stores nothing. By itself it identifies nobody: no device,
+    team or name on purpose, and only the day of the erasure. The audit log can
+    hold the same member_id for as long, so an operator could still match the two."""
     meta = {'collection': 'erased_member_ids',
             'indexes': [{'fields': ['erased_on'], 'expireAfterSeconds': 60 * 60 * 24 * 90}]}
     member_id = db.StringField(primary_key=True)

@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta
 import pytest
 
 from match_tracks.models import (DeviceBlock, DeviceTeamMembership, ErasedMemberId, JoinRequest,
-                                 Player, RetiredMemberId, Team)
+                                 Player, RetiredMemberId, Team, TeamLineup, TeamNext)
 from tests.helpers import create_team, new_uuid
 
 NOT_FOUND = (404, {'reason': 'member_not_found'})
@@ -176,6 +176,80 @@ def test_a_block_left_by_an_interrupted_request_goes_when_it_is_sent_again(clien
                 blocked_device_id=requester).save()
     assert _block(client, player, member_id) == ERASED
     assert DeviceBlock.objects.count() == 0
+
+
+def _before_the_membership_is_saved(monkeypatch, action):
+    """Run ``action`` in the gap of an accept: request deleted, membership not saved."""
+    original_save = DeviceTeamMembership.save
+
+    def save_after_the_action(self, *args, **kwargs):
+        monkeypatch.setattr(DeviceTeamMembership, 'save', original_save)
+        assert JoinRequest.objects.count() == 0
+        action()
+        return original_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(DeviceTeamMembership, 'save', save_after_the_action)
+
+
+def test_a_requester_can_be_blocked_while_being_accepted(client, team, monkeypatch):
+    code, captain, player, _, member_id = team
+    answers = []
+    _before_the_membership_is_saved(
+        monkeypatch, lambda: answers.append(_block(client, player, member_id)))
+    _decide(client, captain, code, member_id, accept=True)
+    assert [status for status, _ in answers] == [201]
+    assert member_id not in _members(client, player, code)
+    assert RetiredMemberId.objects.count() == 0
+
+
+def test_an_erasure_during_an_accept_leaves_no_member(client, team, monkeypatch):
+    code, captain, player, requester, member_id = team
+
+    def erase():
+        assert client.delete(f'/devices/{requester}', headers=_as(requester)).status_code == 202
+    _before_the_membership_is_saved(monkeypatch, erase)
+    accepted = client.post(f'/teams/{code}/requests/{member_id}', json={'accept': True},
+                           headers=_as(captain))
+    assert (accepted.status_code, accepted.get_json()) == (404, {'reason': 'unknown_request'})
+    assert member_id not in _members(client, captain, code)
+    for document_class in (DeviceTeamMembership, RetiredMemberId):
+        assert document_class.objects(device_id=requester).count() == 0
+    assert _block(client, player, member_id) == ERASED
+
+
+def test_blocks_hold_until_an_interrupted_erasure_is_finished(client, team, monkeypatch):
+    code, captain, player, requester, member_id = team
+    _decide(client, captain, code, member_id, accept=True)
+    assert _block(client, player, member_id)[0] == 201
+
+    def interrupted(*args, **kwargs):
+        raise ConnectionError
+    with monkeypatch.context() as interruption:
+        # The first thing the erasure touches after the tombstones.
+        interruption.setattr('match_tracks.privacy.LiveStatus.objects', interrupted)
+        with pytest.raises(ConnectionError):
+            client.delete(f'/devices/{requester}', headers=_as(requester))
+    assert ErasedMemberId.objects(member_id=member_id).count() == 1
+    assert _block(client, player, member_id)[0] == 200
+    assert _block(client, captain, member_id)[0] == 201
+    assert member_id not in _members(client, player, code)
+
+    assert client.delete(f'/devices/{requester}', headers=_as(requester)).status_code == 202
+    assert _block(client, player, member_id) == ERASED
+    assert DeviceBlock.objects.count() == 0
+
+
+def test_an_erasure_clears_the_lineup_and_next_of_a_team_already_left(client, team):
+    code, captain, _, requester, member_id = team
+    _decide(client, captain, code, member_id, accept=True)
+    TeamLineup(team_code=code, updated_by_device=requester,
+               slots=[{'member_id': member_id, 'x': 0.5, 'y': 0.5}]).save()
+    TeamNext(team_code=code, entries=[{'member_id': member_id}]).save()
+    _leave(client, requester, code)
+    assert client.delete(f'/devices/{requester}', headers=_as(requester)).status_code == 202
+    lineup = TeamLineup.objects(team_code=code).get()
+    assert (lineup.slots, lineup.updated_by_device) == ([], None)
+    assert TeamNext.objects(team_code=code).get().entries == []
 
 
 def test_an_erasure_during_a_code_rotation_leaves_no_record(client, team, monkeypatch):
