@@ -35,10 +35,14 @@ def requesting_blocked_device_ids():
 
 def _block_json(block, viewer_device_id):
     """Wire form of a block. The canonical ``team_code`` is shown only while the
-    blocker is an active member of that team; otherwise it is null."""
+    blocker is an active member of that team; otherwise it is null. So is
+    ``current_member_id``, the blocked person's id in that team now: rejoining
+    gives them a new one, and team views carry only that."""
     is_member = active_membership(viewer_device_id, block.team_code) is not None
+    current = active_membership(block.blocked_device_id, block.team_code) if is_member else None
     return {
         'member_id': block.blocked_member_id,
+        'current_member_id': current.member_id if current else None,
         'player_name': block.blocked_name,
         'team_code': block.team_code if is_member else None,
         'created_at': block.created_at.strftime(TIMESTAMP_FORMAT),
@@ -93,6 +97,11 @@ def create_block(identifier):
         block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                     blocked_member_id=member_id).first()
         return jsonify(_block_json(block, blocker_device_id)), 200
+    # An erasure deletes memberships, then blocks: one that ran since the lookup
+    # may have missed this row, which must not outlive it.
+    if DeviceTeamMembership.objects(member_id=member_id).first() is None:
+        block.delete()
+        return jsonify({'reason': 'member_not_found'}), 404
     return jsonify(_block_json(block, blocker_device_id)), 201
 
 
@@ -109,10 +118,15 @@ def delete_block(identifier, member_id):
     blocker_device_id = str(identifier).lower()
     block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                 blocked_member_id=member_id).first()
-    if block is None:
+    blocked_device_id = block.blocked_device_id if block else None
+    if block is None:  # perhaps the id they have now (``current_member_id``)
+        membership = DeviceTeamMembership.objects(member_id=member_id).first()
+        if membership and active_membership(blocker_device_id, membership.team_code):
+            blocked_device_id = membership.device_id
+    lifted = blocked_device_id and DeviceBlock.objects(
+        blocker_device_id=blocker_device_id, blocked_device_id=blocked_device_id).delete()
+    if not lifted:
         return jsonify({'reason': 'block_not_found'}), 404
-    DeviceBlock.objects(blocker_device_id=blocker_device_id,
-                        blocked_device_id=block.blocked_device_id).delete()
     return '', 204
 
 
