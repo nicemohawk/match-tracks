@@ -319,6 +319,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   server-minted one. Two simultaneous posts of the same new `uuid` store one
   field and both list it as added. `{uuid, reason: "uuid_taken"}` means the
   `uuid` is held by a merged field that no longer exists: use a new `uuid`.
+  `{uuid, reason: "field_busy"}` means other uploads kept changing the same field:
+  send it again later with the same `uuid`.
 - **Detected fields carry `"detected": true`.** Each field may say that the app
   worked its outline out rather than the player walking it. Absent, `null` or
   `false` means walked, as every older build sends. Any other value rejects that

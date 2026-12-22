@@ -54,6 +54,9 @@ CENTER_BOUNDING_BOX_DEGREES = 0.002
 # How many merged uploads a field remembers, so that a retry never counts twice.
 MERGED_UPLOADS_REMEMBERED = 200
 
+# How often an upload is tried while others keep changing the same field.
+INGEST_ATTEMPTS = 10
+
 
 class FieldUploadRefused(ValueError):
     """An outline that can't be stored under its uuid; ``reason`` goes on the wire."""
@@ -150,8 +153,10 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     devices, trained-evidence flag, source, confidence, and observation count
     are updated per the merge rules.
 
-    With ``upload_uuid``, the same write records that upload as merged, and
-    raises ``SaveConditionError``, changing nothing, if it already was.
+    Raises ``SaveConditionError``, changing nothing, if the stored count is no
+    longer the one read: another merge got in between, and this write would drop
+    its contributor. With ``upload_uuid``, the same write records that upload as
+    merged, and also refuses one that already was.
     """
     existing_count = canonical.observation_count or 0
     trained_count = 0
@@ -202,12 +207,12 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
                        else CONFIDENCE_BASE_INFERRED)
     canonical.confidence = compute_confidence(confidence_base, canonical.observation_count)
 
-    if upload_uuid is None:
-        canonical.save()
-    else:
+    save_condition = {'observation_count': existing_count}
+    if upload_uuid is not None:
         canonical.merged_upload_uuids = [
             *canonical.merged_upload_uuids, upload_uuid][-MERGED_UPLOADS_REMEMBERED:]
-        canonical.save(save_condition={'merged_upload_uuids__ne': upload_uuid})
+        save_condition['merged_upload_uuids__ne'] = upload_uuid
+    canonical.save(save_condition=save_condition)
     return canonical
 
 
@@ -233,20 +238,24 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     merges stores its alias stub first; if it dies before the merge, a retry
     does the merge, and never twice (``merged_upload_uuids``).
     ``FieldUploadRefused('uuid_taken')`` when the row holding the uuid leads to
-    no field.
+    no field, ``'field_busy'`` when others kept changing the field meanwhile; a
+    later retry of the same uuid then finishes the upload.
     """
-    upload = (device_id, field_uuid.lower(), outline_coordinates, name, sport_id, detected)
-    try:
-        return _ingest_outline(*upload)
-    except NotUniqueError:
-        if resolve_field_uuid(field_uuid) is None:
-            raise FieldUploadRefused('uuid_taken') from None
-        return _ingest_outline(*upload)
+    for _attempt in range(INGEST_ATTEMPTS):
+        try:
+            return _ingest_outline(device_id, field_uuid.lower(), outline_coordinates, name,
+                                   sport_id, detected)
+        except (NotUniqueError, SaveConditionError):
+            continue  # another post got in between: look again
+    raise FieldUploadRefused(
+        'uuid_taken' if resolve_field_uuid(field_uuid) is None else 'field_busy')
 
 
 def _ingest_outline(device_id, normalized_uuid, outline_coordinates, name, sport_id, detected):
-    """One attempt at ``ingest_trained_field``; ``NotUniqueError``, with nothing
-    changed, when another post stored the uuid since it was looked up."""
+    """One attempt at ``ingest_trained_field``. ``NotUniqueError``, with nothing
+    changed, when another post stored the uuid since it was looked up;
+    ``SaveConditionError`` when another changed the field since it was read, which
+    leaves at most this upload's stub, marked ``merge_pending`` for the next attempt."""
     normalized_sport = sports_config.normalized_sport_id(sport_id)
 
     existing = resolve_field_uuid(normalized_uuid)
@@ -285,19 +294,13 @@ def _ingest_outline(device_id, normalized_uuid, outline_coordinates, name, sport
             ).save(force_insert=True)
             merge_pending = True
         if not merge_pending or normalized_uuid not in canonical.merged_upload_uuids:
-            try:
-                merge_observation_into_field(
-                    canonical, rect,
-                    outline=outline_coordinates,
-                    device_id=device_id,
-                    observed_trained=not detected,
-                    upload_uuid=normalized_uuid if merge_pending else None,
-                )
-            except SaveConditionError:
-                # Another post of this uuid merged it, or the field was just erased.
-                canonical = resolve_field_uuid(normalized_uuid)
-                if canonical is None:
-                    raise FieldUploadRefused('uuid_taken') from None
+            merge_observation_into_field(
+                canonical, rect,
+                outline=outline_coordinates,
+                device_id=device_id,
+                observed_trained=not detected,
+                upload_uuid=normalized_uuid if merge_pending else None,
+            )
         if merge_pending:
             CommunityField.objects(uuid=normalized_uuid).update_one(unset__merge_pending=True)
         return canonical

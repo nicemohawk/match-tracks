@@ -153,6 +153,41 @@ def test_a_post_that_arrives_during_the_merge_of_its_twin_is_not_counted_again(c
     assert field.observation_count == 2
 
 
+def test_overlapping_merges_of_different_uploads_keep_both_contributors(client, monkeypatch):
+    """S33-12: each writes the whole contributor list, so the later one must reread it."""
+    first, second, third = new_uuid(), new_uuid(), new_uuid()
+    _post(client, first, new_uuid())
+    _around_first_merge(monkeypatch, before=lambda: _post(client, second, new_uuid()))
+
+    assert _post(client, third, new_uuid())['rejected_fields'] == []
+
+    field = CommunityField.objects(merged_into=None).get()
+    assert field.contributing_device_ids == [first, second, third]
+    assert field.observation_count == field.trained_observation_count == 3
+    assert CommunityField.objects(merge_pending=True).count() == 0
+
+
+def test_an_upload_that_keeps_losing_is_refused_and_can_be_retried(client, monkeypatch):
+    first, second, field_uuid = new_uuid(), new_uuid(), new_uuid()
+    _post(client, first, new_uuid())
+    original = field_service.merge_observation_into_field
+
+    def always_beaten(*arguments, **options):
+        CommunityField.objects(merged_into=None).update(inc__observation_count=1)
+        return original(*arguments, **options)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(field_service, 'merge_observation_into_field', always_beaten)
+        assert _post(client, second, field_uuid)['rejected_fields'] == [
+            {'uuid': field_uuid, 'reason': 'field_busy'}]
+    count = CommunityField.objects(merged_into=None).get().observation_count
+
+    assert _post(client, second, field_uuid)['rejected_fields'] == []
+
+    field = CommunityField.objects(merged_into=None).get()
+    assert (field.contributing_device_ids, field.observation_count) == ([first, second], count + 1)
+
+
 def test_an_earlier_builds_stub_is_never_merged_again(client):
     """Its merge came before the stub, so a stub without the marker is complete."""
     first, second, field_uuid = new_uuid(), new_uuid(), new_uuid()
