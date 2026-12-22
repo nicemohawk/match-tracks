@@ -3,10 +3,12 @@
 Rows are inserted as raw documents in the shapes ``30c7e11`` stores.
 """
 
+import os
 import re
 from datetime import datetime, timedelta
 
 import mongoengine
+import mongomock
 import pytest
 from bson import ObjectId
 
@@ -407,6 +409,79 @@ def test_fields_with_several_outlines_or_no_uploader_are_listed_and_left_alone(a
         assert re.search(f"^field '{field_uuid}'.*left as is: {reason}", output, re.MULTILINE)
     assert 'walked_fields_shared_by_several_uploaders: 1' in output
     assert 'walked_fields_left_as_is_for_other_reasons: 2' in output
+
+
+class _Interrupted(Exception):
+    pass
+
+
+def _stop_after_write(monkeypatch, stop_after=None):
+    """Count the writes to Mongo and the imagery cache, and stop after the given one."""
+    writes = []
+
+    def counting(original):
+        def write(*arguments, **options):
+            result = original(*arguments, **options)
+            writes.append(original.__name__)
+            if len(writes) == stop_after:
+                raise _Interrupted()
+            return result
+        return write
+
+    for name in ('update_one', 'update_many', 'delete_one', 'delete_many'):
+        monkeypatch.setattr(mongomock.Collection, name, counting(getattr(mongomock.Collection, name)))
+    monkeypatch.setattr(os, 'remove', counting(os.remove))
+    return writes
+
+
+def test_a_run_interrupted_after_any_write_can_be_finished(app, capsys, monkeypatch, tmp_path):
+    """S33-9: a new dry run and run always reach the end state of an uninterrupted one."""
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    player = new_uuid()
+    removable = [_insert(), _insert(source='community', observation_count=2),
+                 _insert_walked_then_played(new_uuid(), contributing_device_ids=[player]),
+                 # Only its match and its stub show that a track created it.
+                 _insert_played_then_walked(new_uuid(), new_uuid(), erased=True)]
+    included = _insert()
+    _insert_alias(included)
+    removable.append(included)
+    restorable = [_insert_walked_then_played(new_uuid(), player),
+                  _insert_played_then_walked(new_uuid(), new_uuid())]
+    _insert_track_confirmed_seed()
+    for field_uuid in removable + restorable:
+        _insert_match(field_uuid)
+    images = [tmp_path / f'{field_uuid}.png' for field_uuid in removable]
+    before = _snapshot()
+
+    def reset():
+        for collection in (_fields(), _matches()):
+            collection.delete_many({})
+            collection.insert_many(before[collection.name])
+        for image in images:
+            image.write_bytes(b'png')
+
+    def finish():
+        flags = ['--include-field', included] if included in _field_uuids() else []
+        return _run(capsys, '--restore-walked', *flags)
+
+    reset()
+    with monkeypatch.context() as patches:
+        writes = _stop_after_write(patches)
+        output = finish()
+        write_count = len(writes)
+    assert 'walked_fields_restored: 2' in output and 'erased_walkers_fields_removed: 2' in output
+    end_state = _snapshot()
+    assert not _field_uuids() & set(removable)
+
+    for stop_after in range(1, write_count + 1):
+        reset()
+        with monkeypatch.context() as patches:
+            _stop_after_write(patches, stop_after)
+            with pytest.raises(_Interrupted):
+                finish()
+        finish()
+        assert _snapshot() == end_state, f'stopped after write {stop_after} of {write_count}'
+        assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize('upload_is_recorded', [True, False])

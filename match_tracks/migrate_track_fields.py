@@ -210,7 +210,7 @@ def plan_track_field_removal(included_fields=(), restore_walked=False):
     holds ``(row, values to set)`` pairs. ``erased_walks`` and ``restores`` are
     written only when ``restore_walked``. ``left_as_is`` holds ``(row, reason)``
     for the other walked fields that a device besides the uploader sees or may see.
-    ``UnknownFieldError`` if a uuid in ``included_fields`` is not an ambiguous field.
+    ``UnknownFieldError`` if a uuid in ``included_fields`` is not a field to remove.
     """
     # Raw documents: loading the model would hide which keys a row lacks.
     rows = list(CommunityField.objects.order_by('uuid').as_pymongo())
@@ -244,9 +244,16 @@ def plan_track_field_removal(included_fields=(), restore_walked=False):
             possible_uploads = ([stubs[0] if stubs else row] if walker else
                                 [] if row.get('seeded_origin') else
                                 [upload for upload in (row, *stubs) if upload.get('device_id')])
-            erased = not any(upload['device_id'] in contributors
-                             or upload_records.never_erased(upload)
-                             for upload in possible_uploads)
+            if contributors:
+                erased = not any(upload['device_id'] in contributors
+                                 or upload_records.never_erased(upload)
+                                 for upload in possible_uploads)
+            else:
+                # Not from a racing merge, which lists at least its own device.
+                # Either everyone erased their data, or an interrupted run
+                # emptied the list, so only a recorded upload speaks against it.
+                erased = not any(upload['_id'] in upload_records.uploaded_uuids
+                                 for upload in possible_uploads)
             if erased and (possible_uploads or not contributors):
                 erased_walks.append(candidate)
             elif walker:
@@ -256,12 +263,14 @@ def plan_track_field_removal(included_fields=(), restore_walked=False):
             elif len(contributors) != 1 or (stubs and reason == UNPROVEN):
                 left_as_is.append((row, reason))
 
-    ambiguous_uuids = {removal['row']['_id'] for removal in removals if removal['ambiguity']}
-    unknown_fields = included_fields - ambiguous_uuids
+    # A field already certain is accepted: an interrupted run may have removed
+    # the stubs that made it ambiguous.
+    unknown_fields = included_fields - {removal['row']['_id'] for removal in removals}
     if unknown_fields:
         raise UnknownFieldError(
             f'--include-field matches no ambiguous field: {sorted(unknown_fields)}')
     return {
+        'included_fields': sorted(included_fields),
         'removals': removals,
         'kept_ambiguous': kept_ambiguous,
         'restore_walked': bool(restore_walked),
@@ -278,6 +287,7 @@ def plan_hash(plan):
                  candidate['match_uuids']] for candidate in candidates]
 
     contents = {
+        'included_fields': plan['included_fields'],
         'removals': listed(plan['removals']),
         'kept_ambiguous': listed(plan['kept_ambiguous']),
         'restore_walked': plan['restore_walked'],
@@ -295,9 +305,15 @@ def _planned_removals(plan):
 def apply_track_field_removal(plan):
     """Make the changes the plan lists. Needs an app context (imagery cache path).
 
-    The field rows go last, so a run that is interrupted finds them again.
+    A new dry run after an interruption at any point finds what is left to do:
+    the field rows go last, and emptying the contributor lists first marks the
+    erased walks for good. Without it the matches and stubs removed next would
+    take along the proof that a track created the field. The other removals
+    need no such proof, and each restore is one write.
     """
     if plan['restore_walked']:
+        CommunityField.objects(uuid__in=[walk['row']['_id'] for walk in plan['erased_walks']]
+                               ).update(set__contributing_device_ids=[])
         for row, values in plan['restores']:
             CommunityField.objects(uuid=row['_id']).update_one(
                 **{f'set__{key}': value for key, value in values.items()})
