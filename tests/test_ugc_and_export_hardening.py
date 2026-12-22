@@ -120,7 +120,8 @@ def test_export_hides_team_code_for_removed_memberships(client, team):
     assert all(block['team_code'] is None for block in removed_export['blocks'])
 
     active_export = client.get(f'/devices/{DEVICE_A}/export', headers=_as(DEVICE_A)).get_json()
-    assert active_export['memberships'][0]['team_code'] == 'ROTATED2'
+    assert active_export['memberships'][0]['team_code'] == TEAM
+    assert 'ROTATED2' not in str(active_export)
 
 
 # --- S03-6 -------------------------------------------------------------------

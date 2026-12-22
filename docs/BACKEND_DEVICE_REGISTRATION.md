@@ -374,6 +374,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   so avoid it: some clients drop the body or headers on a redirect.
 - `GET`/`POST /devices/<id>/blocks` return the canonical `team_code`, or `null`
   once the caller is no longer an active member of that team.
+- `team_subscriptions[].team_code` (entitlements, receipt and attach responses)
+  and every `team_code` in the data export are canonical too, so they match the
+  app's team key after the join code is rotated. The export has no join codes; a
+  removed membership's `team_code` there is `null`.
 - `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
   either: they are ignored, and the response gains an additive
   `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped
