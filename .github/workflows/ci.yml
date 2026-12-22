@@ -91,3 +91,25 @@ jobs:
         run: pipenv requirements --dev > requirements-audit.txt
       - name: Audit locked dependencies for known CVEs
         run: pip-audit -r requirements-audit.txt
+
+  # The one check branch protection requires. It always reports, and passes
+  # only when every job above succeeded: a failed, cancelled or skipped job
+  # fails it, so a skipped job can't count as green.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [test, integration, lint, audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::a required job concluded '$result'"
+              exit 1
+            fi
+          done
