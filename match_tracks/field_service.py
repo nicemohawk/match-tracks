@@ -49,6 +49,14 @@ CONFIDENCE_DECAY = 0.85
 CENTER_BOUNDING_BOX_DEGREES = 0.002
 
 
+class FieldUploadRefused(ValueError):
+    """An outline that can't be stored under its uuid; ``reason`` goes on the wire."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def compute_confidence(base: float, observation_count: int) -> float:
     """Confidence for a field seen ``observation_count`` times from ``base``.
 
@@ -190,7 +198,8 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     Idempotent on ``field_uuid``: if the uuid already resolves (canonical or
     alias), returns the canonical without bumping counts (client retry safety).
     The exception is a device walking a field that only it has contributed to
-    and that nobody has walked: that upgrades the field.
+    and that nobody has walked: that upgrades the field, or raises
+    ``FieldUploadRefused`` when the walk is somewhere else (``_walk_upgrades``).
     Otherwise fits a rectangle to the outline (returning ``None`` on a
     degenerate outline — caller treats this as non-fatal). A matching canonical
     field of the same sport absorbs the observation and an alias stub is
@@ -207,7 +216,9 @@ def ingest_trained_field(device_id: str, field_uuid: str,
 
     rect = geometry.fit_rect_to_coordinates(outline_coordinates)
     if rect is None:
-        return existing
+        return None
+    if existing is not None and not _walk_upgrades(existing, rect):
+        raise FieldUploadRefused('different_field')
 
     canonical = existing or find_matching_canonical_field(rect, sport_id=normalized_sport)
     if canonical is not None:
@@ -248,6 +259,23 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     )
     new_field.save()
     return new_field
+
+
+def _walk_upgrades(existing: CommunityField, rect: FittedRect) -> bool:
+    """True when a walk sent under ``existing``'s own uuid may replace its geometry.
+
+    A detected rectangle can be badly wrong in size or heading (half a pitch,
+    say), and correcting it is what the walk is for, so only the place must
+    agree: the centers are within the same-field distance. A pitch found in
+    imagery is shown to everyone, so its walk must pass the full same-field
+    test, as it would under a new uuid.
+    """
+    existing_rect = _rect_from_field(existing)
+    if existing.seeded_origin:
+        return geometry.rects_match_same_field(existing_rect, rect)
+    return geometry.haversine_distance_m(
+        existing_rect.center_lat, existing_rect.center_lon, rect.center_lat, rect.center_lon,
+    ) < geometry.SAME_FIELD_CENTER_DISTANCE_M
 
 
 def _weighted_average(existing_value: float, existing_count: int, new_value: float) -> float:

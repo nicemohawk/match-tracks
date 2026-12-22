@@ -305,7 +305,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   - Walking a detected field upgrades it to a walked one and replaces its
     rectangle and outline. The app may reuse the detected field's `uuid` while
     no other device has contributed to that field; after that, use a new `uuid`
-    (a known one is treated as a retry and changes nothing).
+    (a known one is treated as a retry and changes nothing). The walk must be at
+    the same place: with the same `uuid`, its centre must be within 40 m of the
+    detected one (size and heading may differ, since correcting them is the
+    point), and for a pitch found in satellite imagery its size and heading must
+    match too (within 15 m and 10°). Otherwise nothing changes and the field is
+    listed as `{uuid, reason: "different_field"}`: upload it with a new `uuid`.
   - Who sees it, `GET /devices/<id>/fields/` and erasure work as for walked fields.
 - **`GET /fields/nearby` hides single-contributor fields from other devices.**
   A field's `outline` is the raw `[[lat, lon], ...]` perimeter one device walked

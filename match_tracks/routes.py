@@ -662,9 +662,13 @@ def add_fields(identifier):
         if detected is not None and not isinstance(detected, bool):
             rejected_fields.append({'uuid': field.uuid, 'reason': 'invalid_detected'})
             continue
-        stored_field = field_service.ingest_trained_field(
-            device_id, field.uuid, _track_coordinates(field_dict.get('track')),
-            sport_id=field_dict.get('sport_id'), detected=bool(detected))
+        try:
+            stored_field = field_service.ingest_trained_field(
+                device_id, field.uuid, _track_coordinates(field_dict.get('track')),
+                sport_id=field_dict.get('sport_id'), detected=bool(detected))
+        except field_service.FieldUploadRefused as refusal:
+            rejected_fields.append({'uuid': field.uuid, 'reason': refusal.reason})
+            continue
         if stored_field is None:
             rejected_fields.append({'uuid': field.uuid, 'reason': 'outline_not_fittable'})
         else:

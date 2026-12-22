@@ -36,6 +36,13 @@ def _upload(client, device_id, coordinates, field_uuid=None, **flags):
     return field_uuid
 
 
+def _seed_pitch():
+    CommunityField(
+        uuid=new_uuid(), source='community', confidence=0.25, observation_count=0, seeded=True,
+        seeded_origin=True, rect_center_lat=VENUE_LAT, rect_center_lon=VENUE_LON,
+        rect_length_m=100.0, rect_width_m=64.0, rect_heading_deg=0.0).save()
+
+
 def _canonical():
     return CommunityField.objects(merged_into=None).get()
 
@@ -145,6 +152,76 @@ def test_walking_a_detected_field_upgrades_it(client, same_uuid):
     assert field.confidence == pytest.approx(compute_confidence(0.7, 2))
 
 
+def test_a_walk_may_correct_a_poor_detection_at_the_same_place(client):
+    # Half the pitch was detected: 48 m shorter, 25 m off centre, turned by 90 degrees.
+    device_id = new_uuid()
+    field_uuid = _upload(client, device_id, _corners(length_m=52.0, width_m=40.0,
+                                                     east_offset_m=25.0), detected=True)
+
+    walked = make_field_outline(VENUE_LAT, VENUE_LON, heading_deg=90.0)
+    _upload(client, device_id, walked, field_uuid=field_uuid)
+
+    assert _canonical().outline == walked
+    assert _canonical().source == 'trained'
+
+
+@pytest.mark.parametrize('east_offset_m', [60.0, 1100.0])
+def test_a_walk_elsewhere_under_the_detected_uuid_is_refused(client, east_offset_m):
+    device_id = new_uuid()
+    field_uuid = _upload(client, device_id, _corners(), detected=True)
+    before = _canonical().to_mongo()
+
+    elsewhere = make_field_outline(*offset_coordinate(VENUE_LAT, VENUE_LON, east_offset_m))
+    _, body = _post_field(client, device_id, elsewhere, field_uuid)
+
+    assert body == {'added_fields': [], 'rejected_fields': [
+        {'uuid': field_uuid, 'reason': 'different_field'}]}
+    assert _canonical().to_mongo() == before
+
+
+def test_an_unfittable_walk_under_the_detected_uuid_is_refused(client):
+    device_id = new_uuid()
+    field_uuid = _upload(client, device_id, _corners(), detected=True)
+    before = _canonical().to_mongo()
+
+    _, body = _post_field(client, device_id, [[VENUE_LAT, VENUE_LON]], field_uuid)
+
+    assert body['rejected_fields'] == [{'uuid': field_uuid, 'reason': 'outline_not_fittable'}]
+    assert _canonical().to_mongo() == before
+
+
+@pytest.mark.parametrize('garden_offset_m', [35.0, 1100.0])
+def test_a_garden_walk_cannot_take_over_a_public_imagery_pitch(client, garden_offset_m):
+    device_id, stranger = new_uuid(), new_uuid()
+    _seed_pitch()
+    field_uuid = _upload(client, device_id, _corners(), detected=True)
+    before = _canonical()
+    garden = make_field_outline(*offset_coordinate(VENUE_LAT, VENUE_LON, garden_offset_m),
+                                length_m=20.0, width_m=10.0)
+
+    _, body = _post_field(client, device_id, garden, field_uuid)
+
+    assert body['rejected_fields'] == [{'uuid': field_uuid, 'reason': 'different_field'}]
+    assert _canonical().to_mongo() == before.to_mongo()
+    assert _nearby(client, stranger)[0]['outline'] == _corners()
+    # Erasure reverts the pitch to a seed: what stays public is the pitch.
+    assert client.delete(f'/devices/{device_id}',
+                         headers={'X-Device-ID': device_id}).status_code == 202
+    assert _rectangle(_canonical()) == _rectangle(before)
+    assert _nearby(client, stranger)[0]['outline'] in (None, [])
+
+
+def test_walking_a_detected_imagery_pitch_upgrades_it(client):
+    device_id = new_uuid()
+    _seed_pitch()
+    field_uuid = _upload(client, device_id, _corners(), detected=True)
+
+    _upload(client, device_id, WALKED_OUTLINE, field_uuid=field_uuid)
+
+    assert _canonical().outline == WALKED_OUTLINE
+    assert (_canonical().source, _canonical().seeded_origin) == ('trained', True)
+
+
 def test_a_known_uuid_does_not_let_another_device_replace_a_detected_field(client):
     owner, stranger = new_uuid(), new_uuid()
     field_uuid = _upload(client, owner, _corners(), detected=True)
@@ -211,10 +288,7 @@ def test_erasing_one_of_two_contributors_keeps_the_detected_confidence_base(clie
 
 def test_detecting_a_seeded_pitch_confirms_it_and_erasure_reverts_it(client):
     detector = new_uuid()
-    CommunityField(
-        uuid=new_uuid(), source='community', confidence=0.25, observation_count=0, seeded=True,
-        seeded_origin=True, rect_center_lat=VENUE_LAT, rect_center_lon=VENUE_LON,
-        rect_length_m=100.0, rect_width_m=64.0, rect_heading_deg=0.0).save()
+    _seed_pitch()
 
     _upload(client, detector, _corners(), detected=True)
 
