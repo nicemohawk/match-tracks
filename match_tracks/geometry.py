@@ -18,23 +18,11 @@ from typing import List, Optional, Sequence, Tuple
 # Mean Earth radius used by the haversine formula (meters).
 EARTH_RADIUS_M = 6371000.8
 
-
-# Sanity bounds for a plausible soccer pitch (meters).
-FIELD_LENGTH_BOUNDS_M = (60.0, 130.0)
-FIELD_WIDTH_BOUNDS_M = (30.0, 90.0)
-
 # Proximity thresholds for "same physical field" (spec-defined).
 SAME_FIELD_CENTER_DISTANCE_M = 40.0
 SAME_FIELD_LENGTH_TOLERANCE_M = 15.0
 SAME_FIELD_WIDTH_TOLERANCE_M = 15.0
 SAME_FIELD_HEADING_TOLERANCE_DEG = 10.0
-
-# Player tracks under-cover the pitch; expand fitted rectangles by this factor
-# per axis before merging/creating field observations.
-TRACK_FIT_EXPANSION = 1.05
-
-# Tracks with fewer points than this are ignored as field observations.
-MINIMUM_TRACK_POINTS_FOR_OBSERVATION = 200
 
 
 @dataclass
@@ -257,50 +245,6 @@ def fit_rect_to_coordinates(coordinates: Sequence[Sequence[float]]) -> Optional[
         length_m=long_side,
         width_m=short_side,
         heading_deg=heading_deg,
-    )
-
-
-def fit_track_as_field_observation(coordinates: Sequence[Sequence[float]],
-                                   length_bounds: Optional[Tuple[float, float]] = None,
-                                   width_bounds: Optional[Tuple[float, float]] = None,
-                                   ) -> Optional[FittedRect]:
-    """Fit a match GPS track as evidence of field geometry.
-
-    Applies ``MINIMUM_TRACK_POINTS_FOR_OBSERVATION``, expands the raw fit by
-    ``TRACK_FIT_EXPANSION`` per axis, and returns ``None`` unless the expanded
-    fit passes ``rect_within_sanity_bounds``. Bounds default to the soccer
-    constants; callers with per-sport profiles pass their own.
-    """
-    if len(coordinates) < MINIMUM_TRACK_POINTS_FOR_OBSERVATION:
-        return None
-
-    raw_fit = fit_rect_to_coordinates(coordinates)
-    if raw_fit is None:
-        return None
-
-    expanded_fit = FittedRect(
-        center_lat=raw_fit.center_lat,
-        center_lon=raw_fit.center_lon,
-        length_m=raw_fit.length_m * TRACK_FIT_EXPANSION,
-        width_m=raw_fit.width_m * TRACK_FIT_EXPANSION,
-        heading_deg=raw_fit.heading_deg,
-    )
-
-    if not rect_within_sanity_bounds(expanded_fit, length_bounds, width_bounds):
-        return None
-    return expanded_fit
-
-
-def rect_within_sanity_bounds(rect: FittedRect,
-                              length_bounds: Optional[Tuple[float, float]] = None,
-                              width_bounds: Optional[Tuple[float, float]] = None) -> bool:
-    """True if the rectangle is a plausible pitch for the given bounds
-    (defaults: soccer)."""
-    minimum_length, maximum_length = length_bounds or FIELD_LENGTH_BOUNDS_M
-    minimum_width, maximum_width = width_bounds or FIELD_WIDTH_BOUNDS_M
-    return (
-        minimum_length <= rect.length_m <= maximum_length
-        and minimum_width <= rect.width_m <= maximum_width
     )
 
 

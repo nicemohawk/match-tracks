@@ -6,23 +6,19 @@ started from.
 """
 
 import math
-import random
 
 import pytest
 
-from match_tracks import geometry
 from match_tracks.geometry import (
     EARTH_RADIUS_M,
     FittedRect,
     average_headings_deg,
     convex_hull,
     fit_rect_to_coordinates,
-    fit_track_as_field_observation,
     fold_heading_deg,
     haversine_distance_m,
     headings_equivalent,
     minimum_area_rect,
-    rect_within_sanity_bounds,
     rects_match_same_field,
 )
 
@@ -50,14 +46,9 @@ def _long_axis_unit_vectors(compass_heading_deg):
 
 
 def make_field_coordinates(reference_lat, reference_lon, length_m, width_m,
-                           heading_deg, interior=False, point_count=0,
-                           seed=0):
-    """Build a list of [lat, lon] points for a rectangular field.
-
-    When ``interior`` is False the points trace the perimeter (corners plus
-    edge samples). When True, ``point_count`` random interior points are
-    scattered inside the rectangle.
-    """
+                           heading_deg):
+    """Build a list of [lat, lon] points tracing a rectangular field's
+    perimeter (corners plus edge samples)."""
     long_axis, short_axis = _long_axis_unit_vectors(heading_deg)
     half_length = length_m / 2.0
     half_width = width_m / 2.0
@@ -68,28 +59,17 @@ def make_field_coordinates(reference_lat, reference_lon, length_m, width_m,
         return list(_local_xy_to_lat_lon(reference_lat, reference_lon, x, y))
 
     coordinates = []
-    if interior:
-        rng = random.Random(seed)
-        # Always pin the four corners so the extent is well defined.
-        for along_long in (-half_length, half_length):
-            for along_short in (-half_width, half_width):
-                coordinates.append(local_to_coordinate(along_long, along_short))
-        for _ in range(point_count):
-            along_long = rng.uniform(-half_length, half_length)
-            along_short = rng.uniform(-half_width, half_width)
-            coordinates.append(local_to_coordinate(along_long, along_short))
-    else:
-        samples = 12
-        for step in range(samples):
-            fraction = step / float(samples)
-            edge = -half_length + fraction * length_m
-            coordinates.append(local_to_coordinate(edge, -half_width))
-            coordinates.append(local_to_coordinate(edge, half_width))
-        for step in range(samples):
-            fraction = step / float(samples)
-            edge = -half_width + fraction * width_m
-            coordinates.append(local_to_coordinate(-half_length, edge))
-            coordinates.append(local_to_coordinate(half_length, edge))
+    samples = 12
+    for step in range(samples):
+        fraction = step / float(samples)
+        edge = -half_length + fraction * length_m
+        coordinates.append(local_to_coordinate(edge, -half_width))
+        coordinates.append(local_to_coordinate(edge, half_width))
+    for step in range(samples):
+        fraction = step / float(samples)
+        edge = -half_width + fraction * width_m
+        coordinates.append(local_to_coordinate(-half_length, edge))
+        coordinates.append(local_to_coordinate(half_length, edge))
     return coordinates
 
 
@@ -251,52 +231,6 @@ def test_fit_rect_too_few_distinct_points():
 def test_fit_rect_collinear_returns_none():
     collinear = [[39.0 + i * 0.0001, -82.0] for i in range(10)]
     assert fit_rect_to_coordinates(collinear) is None
-
-
-# --------------------------------------------------------------------------
-# fit_track_as_field_observation
-# --------------------------------------------------------------------------
-
-def test_track_observation_rejects_short_track():
-    coordinates = make_field_coordinates(
-        39.33, -82.10, 95.0, 60.0, 40.0, interior=True, point_count=50, seed=1)
-    assert len(coordinates) < geometry.MINIMUM_TRACK_POINTS_FOR_OBSERVATION
-    assert fit_track_as_field_observation(coordinates) is None
-
-
-def test_track_observation_accepts_plausible_field():
-    coordinates = make_field_coordinates(
-        39.33, -82.10, 95.0, 60.0, 40.0, interior=True, point_count=300, seed=2)
-    assert len(coordinates) >= geometry.MINIMUM_TRACK_POINTS_FOR_OBSERVATION
-    fit = fit_track_as_field_observation(coordinates)
-    assert fit is not None
-    assert rect_within_sanity_bounds(fit)
-    # Expanded fit should exceed the raw interior extent.
-    assert fit.length_m >= 95.0
-    assert fit.width_m >= 60.0
-
-
-def test_track_observation_rejects_warmup_box():
-    coordinates = make_field_coordinates(
-        39.33, -82.10, 20.0, 10.0, 40.0, interior=True, point_count=300, seed=3)
-    assert len(coordinates) >= geometry.MINIMUM_TRACK_POINTS_FOR_OBSERVATION
-    assert fit_track_as_field_observation(coordinates) is None
-
-
-# --------------------------------------------------------------------------
-# rect_within_sanity_bounds
-# --------------------------------------------------------------------------
-
-def test_sanity_bounds_accepts_pitch():
-    assert rect_within_sanity_bounds(
-        FittedRect(39.0, -82.0, 100.0, 64.0, 20.0))
-
-
-def test_sanity_bounds_rejects_out_of_range():
-    assert not rect_within_sanity_bounds(
-        FittedRect(39.0, -82.0, 40.0, 20.0, 20.0))
-    assert not rect_within_sanity_bounds(
-        FittedRect(39.0, -82.0, 100.0, 100.0, 20.0))
 
 
 # --------------------------------------------------------------------------

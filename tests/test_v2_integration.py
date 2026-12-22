@@ -19,32 +19,31 @@ def _venue(index):
             BASE_LONGITUDE + index * VENUE_SPACING_DEGREES)
 
 
-# (Acceptance 4) A rugby-sized field is accepted with sport_id "rugby" but
-# rejected as an implicit soccer observation, and nearby filters by sport.
-def test_sport_id_gates_track_observations_and_filters_nearby(client, admin_headers, device_key):
+# (Acceptance 4) A field uploaded with sport_id "rugby" keeps its sport, and
+# nearby filters by sport; a match track of any sport creates no field.
+def test_field_sport_id_filters_nearby_and_tracks_create_no_field(client, admin_headers, device_key):
     device_uuid = register_device(client, admin_headers)
     device_headers = device_key('v2-sport-device', device_uuid)
 
     rugby_latitude, rugby_longitude = _venue(1)
-    # 140 x 69 m: valid rugby, implausible soccer (length > 130).
     rugby_track = make_match_track(rugby_latitude, rugby_longitude,
                                    length_m=140.0, width_m=69.0, num_points=400)
-
-    soccer_attempt = make_extended_session_payload(new_uuid(), '2026-07-13T08:00:00Z',
-                                                   rugby_track)
-    assert client.post(f'/devices/{device_uuid}/sessions/',
-                       json={'sessions': [soccer_attempt]},
-                       headers=device_headers).status_code == 200
-    nearby_as_soccer = client.get(
+    for sport in ({}, {'sport_id': 'rugby'}):
+        payload = make_extended_session_payload(new_uuid(), '2026-07-13T08:00:00Z',
+                                                rugby_track, **sport)
+        assert client.post(f'/devices/{device_uuid}/sessions/',
+                           json={'sessions': [payload]},
+                           headers=device_headers).status_code == 200
+    assert client.get(
         f'/fields/nearby?lat={rugby_latitude}&lon={rugby_longitude}&radius_m=2000',
-        headers=device_headers).get_json()['fields']
-    assert nearby_as_soccer == []
+        headers=device_headers).get_json()['fields'] == []
 
-    rugby_payload = make_extended_session_payload(new_uuid(), '2026-07-13T09:00:00Z',
-                                                  rugby_track)
-    rugby_payload['sport_id'] = 'rugby'
-    assert client.post(f'/devices/{device_uuid}/sessions/',
-                       json={'sessions': [rugby_payload]},
+    rugby_field = make_field_payload(
+        new_uuid(), '2026-07-13T09:00:00Z',
+        make_field_outline(rugby_latitude, rugby_longitude, length_m=140.0, width_m=69.0),
+        sport_id='rugby')
+    assert client.post(f'/devices/{device_uuid}/fields/',
+                       json={'fields': [rugby_field]},
                        headers=device_headers).status_code == 200
 
     all_nearby = client.get(
@@ -167,17 +166,28 @@ def test_seeded_fields_gate_on_confidence_until_confirmed(client, admin_headers,
         headers=device_headers).get_json()['fields']
     assert high_bar == []
 
-    # A real observation confirms the seeded field and lifts it out of the gate.
-    confirming = make_extended_session_payload(
+    def confirmed_fields():
+        return client.get(
+            f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000&min_confidence=0.29',
+            headers=device_headers).get_json()['fields']
+
+    # A match played there is not a field observation: the seed stays unconfirmed.
+    played = make_extended_session_payload(
         new_uuid(), '2026-07-13T10:00:00Z',
         make_match_track(latitude, longitude, num_points=400))
     assert client.post(f'/devices/{device_uuid}/sessions/',
-                       json={'sessions': [confirming]},
+                       json={'sessions': [played]},
+                       headers=device_headers).status_code == 200
+    assert confirmed_fields() == []
+
+    # A field upload confirms the seeded field and lifts it out of the gate.
+    confirming = make_field_payload(new_uuid(), '2026-07-13T11:00:00Z',
+                                    make_field_outline(latitude, longitude))
+    assert client.post(f'/devices/{device_uuid}/fields/',
+                       json={'fields': [confirming]},
                        headers=device_headers).status_code == 200
 
-    confirmed = client.get(
-        f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000&min_confidence=0.29',
-        headers=device_headers).get_json()['fields']
+    confirmed = confirmed_fields()
     assert len(confirmed) == 1
     assert confirmed[0]['observation_count'] == 1
 

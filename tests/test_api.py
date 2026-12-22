@@ -446,10 +446,9 @@ def test_heading_wraparound_merges_fields_across_the_180_degree_seam(client, adm
     assert final_fields[0]['observation_count'] == 3
 
 
-# (13) A field-uuid-less session track both bumps an existing field's
-# observation count and resolves the match's field_uuid to it; the same
-# track at a fresh venue creates a brand-new inferred field instead.
-def test_session_track_without_field_uuid_infers_field_association(client, admin_headers, device_key):
+# (13) A field-uuid-less session track neither observes the field it was
+# played on nor links the match to it, and creates no field at a fresh venue.
+def test_session_track_without_field_uuid_infers_no_field(client, admin_headers, device_key):
     device_uuid = register_device(client, admin_headers)
     device_headers = device_key('device-key-inference', device_uuid)
     latitude, longitude = _venue(10)
@@ -474,10 +473,10 @@ def test_session_track_without_field_uuid_infers_field_association(client, admin
         f'/fields/nearby?lat={latitude}&lon={longitude}&radius_m=2000', headers=device_headers)
     fields = nearby_response.get_json()['fields']
     assert len(fields) == 1
-    assert fields[0]['observation_count'] == 2
+    assert fields[0]['observation_count'] == 1
 
     detail_response = client.get(f'/devices/{device_uuid}/matches/{session_uuid}', headers=device_headers)
-    assert detail_response.get_json()['match']['field_uuid'] == field_uuid
+    assert detail_response.get_json()['match']['field_uuid'] is None
 
     fresh_latitude, fresh_longitude = _venue(11)
     fresh_track = make_match_track(fresh_latitude, fresh_longitude, num_points=400)
@@ -489,10 +488,7 @@ def test_session_track_without_field_uuid_infers_field_association(client, admin
 
     fresh_nearby_response = client.get(
         f'/fields/nearby?lat={fresh_latitude}&lon={fresh_longitude}&radius_m=2000', headers=device_headers)
-    fresh_fields = fresh_nearby_response.get_json()['fields']
-    assert len(fresh_fields) == 1
-    assert fresh_fields[0]['source'] == 'inferred'
-    assert fresh_fields[0]['outline'] is None
+    assert fresh_nearby_response.get_json()['fields'] == []
 
 
 # (14) Tracks that are too short, or whose fitted rectangle is implausibly
