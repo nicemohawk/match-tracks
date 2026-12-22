@@ -47,8 +47,9 @@ def _block_json(block, viewer_device_id):
 
 def _visible_name(membership, viewer_device_id):
     """The member's display name as the viewer sees it in the team, or None when
-    the viewer isn't on that team or the name is held back for consent."""
-    if active_membership(viewer_device_id, membership.team_code) is None:
+    either isn't on that team or the name is held back for consent."""
+    if (membership.removed_at is not None
+            or active_membership(viewer_device_id, membership.team_code) is None):
         return None
     player = Player.objects(device_id=membership.device_id).first()
     team = Team.objects(code=membership.team_code).first()

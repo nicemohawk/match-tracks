@@ -385,7 +385,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   response) are `{member_id, player_name, team_code, created_at}`. `member_id` is
   the block's stable id, one row per caller and member. `player_name` is the
   display name the caller saw when blocking, so it doesn't follow later renames;
-  it is `null` when the player had no name, the caller wasn't on their team or the
+  it is `null` when the player had no name, either wasn't on the team then, or the
   name was held back for consent. `team_code` is canonical, or `null` once the
   caller is no longer an active member. `DELETE /devices/<id>/blocks/<member_id>`
   works whether or not either player is still on the team. A block disappears when
@@ -394,8 +394,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   and the `team_code`s in the data export are canonical too, whatever the current
   join code. Match them against the `team_code` that `GET /devices/<id>/teams` and
   the join response return, not against the code the player typed. In the export a
-  removed membership's `team_code` is `null`, and a report keeps the code as typed
-  when the server didn't recognise it.
+  removed membership's `team_code` is `null`, and so is a report's or a block's
+  unless the caller is an active member of that team.
 - `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
   either: they are ignored, and the response gains an additive
   `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped

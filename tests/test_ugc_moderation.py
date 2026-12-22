@@ -252,6 +252,11 @@ def test_a_block_names_nobody_the_caller_could_not_see(client, team, headers, de
     held_back = block(client, headers['a'], MEMBER_B)
     assert held_back.status_code == 201 and held_back.get_json()['player_name'] is None
 
+    Team.objects(code=TEAM).update_one(set__requires_consent=False)
+    DeviceTeamMembership.objects(member_id=MEMBER_B).update(set__removed_at=datetime.utcnow())
+    already_gone = block(client, headers['c'], MEMBER_B, device_id=DEVICE_C)
+    assert already_gone.status_code == 201 and already_gone.get_json()['player_name'] is None
+
 
 def test_self_block_is_400(client, team, headers):
     assert block(client, headers['a'], MEMBER_A).status_code == 400
