@@ -10,6 +10,7 @@ from mongoengine.queryset.visitor import Q
 
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal, device_auth_required
+from match_tracks.db import update_if_present
 from match_tracks.json_body import json_object
 from match_tracks.memberships import actor_denial, canonical_team_code, log_audit
 from match_tracks.models import ContentReport, MatchComment, MatchEvent
@@ -158,19 +159,20 @@ def _hide_reported_content(report, reviewer, now):
         content = MatchComment.objects(uuid=report.target_id).first() if report.target_id else None
         if content is None:
             return jsonify({'reason': 'content_not_found'}), 404
-        content.hidden_at, content.hidden_by = now, reviewer
+        changes = {'hidden_at': now, 'hidden_by': reviewer}
     elif report.target_type in ('match_event', 'coach_annotation'):
         content = (MatchEvent.objects(event_uuid=str(report.target_id).lower()).first()
                    if report.target_id else None)
         if content is None:
             return jsonify({'reason': 'content_not_found'}), 404
         if report.target_type == 'match_event':
-            content.hidden_at, content.hidden_by = now, reviewer
+            changes = {'hidden_at': now, 'hidden_by': reviewer}
         else:
-            content.coach_label_hidden_at, content.coach_label_hidden_by = now, reviewer
+            changes = {'coach_label_hidden_at': now, 'coach_label_hidden_by': reviewer}
     else:
         return jsonify({'reason': 'hide_not_supported'}), 400
-    content.save()
+    if not update_if_present(content, **changes):
+        return jsonify({'reason': 'content_not_found'}), 404
     return None
 
 
@@ -202,7 +204,8 @@ def review_report(report_id):
     report.status = 'actioned' if action == 'hide' else 'reviewed'
     report.reviewed_at = now
     report.reviewed_by = reviewer
-    report.save()
+    if not update_if_present(report, status=report.status, reviewed_at=now, reviewed_by=reviewer):
+        return jsonify({'reason': 'report_not_found'}), 404
     log_audit(report.team_code, 'report_reviewed',
               detail='action=%s report_id=%s reviewer=%s' % (action, report.report_id, reviewer))
     return jsonify(_report_json(report))

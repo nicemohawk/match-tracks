@@ -23,6 +23,7 @@ from mongoengine import NotUniqueError
 
 from match_tracks import blocks, entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required
+from match_tracks.db import update_if_present
 from match_tracks.json_body import json_object
 from match_tracks.models import MatchEvent, Player
 from match_tracks.privacy import player_display_name
@@ -288,7 +289,8 @@ def annotate_event(match_uuid, event_id):
     limit_denial = payload_limits.check_string(label, 'label')
     if limit_denial:
         return limit_denial
-    row.coach_label = label.strip() if isinstance(label, str) and label.strip() else None
-    row.save()
+    coach_label = label.strip() if isinstance(label, str) and label.strip() else None
+    if not update_if_present(row, coach_label=coach_label):
+        return jsonify({'reason': 'unknown_event'}), 404
 
     return '', 204

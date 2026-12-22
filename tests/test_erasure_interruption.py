@@ -6,6 +6,7 @@ runs them against a real MongoDB.
 """
 
 import os
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
@@ -18,7 +19,7 @@ from match_tracks.models import (AuditLog, CommunityField, ContentReport, Device
                                  IdempotencyRecord, JoinDecline, JoinRequest, LiveStatus, Match,
                                  MatchComment, MatchEvent, Player, SeedRequest, Team, TeamLineup,
                                  TeamNext)
-from tests.conftest import ensure_device_secret
+from tests.conftest import ADMIN_API_KEY, ensure_device_secret
 from tests.helpers import make_field_outline
 
 DEVICE, TEAMMATE, STRANGER = (f'{digit * 8}-0000-4000-8000-000000000000' for digit in 'abc')
@@ -246,6 +247,59 @@ def check_concurrent_request(app, client, monkeypatch, collection_class, name):
     assert write_number > 1
 
 
+# Requests by the teammate, here the captain and owner, or by an operator.
+OTHER_PEOPLES_REQUESTS = {
+    'leaving captain': ('DELETE', f'/devices/{TEAMMATE}/teams/ONE', None),
+    'member removal': ('DELETE', f'/teams/ONE/members/{MEMBER}', None),
+    'restore': ('POST', f'/teams/ONE/members/{MEMBER}/restore', None),
+    'handover': ('POST', '/teams/ONE/captain', {'member_id': MEMBER}),
+    'role': ('PUT', f'/teams/ONE/members/{MEMBER}/role', {'role': 'coach'}),
+    'annotation': ('POST', '/matches/m1/events/e1/annotation', {'label': 'Nice'}),
+    'operator hides': ('POST', '/reports/r3/review', {'action': 'hide'}),
+}
+
+
+def check_other_peoples_request(app, client, monkeypatch, collection_class, name):
+    """The whole erasure runs just before each write of someone else's request."""
+    method, path, body = OTHER_PEOPLES_REQUESTS[name]
+    database = mongoengine.get_db()
+    write_number, reached = 0, True
+    while reached:
+        write_number += 1
+        reached = False
+        _reset(database)
+        device_headers = _seed(app)
+        Team.objects(code='ONE').update_one(set__owner_device_id=TEAMMATE)
+        DeviceTeamMembership.objects(member_id=TEAMMATE_MEMBER).update_one(set__role='captain')
+        DeviceTeamMembership.objects(member_id=MEMBER).update_one(
+            set__role='player', set__removed_at=WHEN if name == 'restore' else None)
+        ContentReport(report_id='r3', reporter_device_id=DEVICE, target_type='match_comment',
+                      target_id='c1', reason='x').save()
+        headers = {'Authorization': f'APIKey {ADMIN_API_KEY}'} if name == 'operator hides' else {
+            'X-Device-ID': TEAMMATE, 'X-Device-Secret': ensure_device_secret(TEAMMATE)}
+
+        def erase_first(number):
+            nonlocal reached
+            if number == write_number:
+                reached = True
+                assert _erase(app.test_client(), device_headers).status_code == 202
+
+        with around_writes(monkeypatch, collection_class, before=erase_first):
+            response = client.open(path, method=method, json=body, headers=headers)
+        assert response.status_code in (200, 204, 404), write_number
+        if not reached:
+            break
+        for collection, documents in _state(app, database).items():
+            if collection != 'audit_log':
+                assert DEVICE not in str(documents), (write_number, collection)
+        assert Team.objects(code='ONE').first().owner_device_id in (TEAMMATE, None)
+        for collection, key in (('device_teams', 'device_id'), ('match_events', 'match_uuid'),
+                                ('match_comments', 'match_uuid'),
+                                ('content_reports', 'reporter_device_id')):
+            assert database[collection].count_documents({key: None}) == 0, (write_number, collection)
+    assert write_number > 1
+
+
 @pytest.fixture()
 def imagery_cache(app, tmp_path, monkeypatch):
     monkeypatch.setitem(app.config, 'IMAGERY_CACHE_DIR', str(tmp_path))
@@ -260,6 +314,74 @@ def test_an_erasure_stopped_after_any_write_can_be_sent_again(
 def test_a_request_running_during_an_erasure_leaves_nothing_behind(
         app, bare_client, monkeypatch, imagery_cache, name):
     check_concurrent_request(app, bare_client, monkeypatch, mongomock.collection.Collection, name)
+
+
+@pytest.mark.parametrize('name', OTHER_PEOPLES_REQUESTS)
+def test_someone_elses_request_during_an_erasure_brings_nothing_back(
+        app, bare_client, monkeypatch, imagery_cache, name):
+    check_other_peoples_request(app, bare_client, monkeypatch, mongomock.collection.Collection, name)
+
+
+def test_a_rotation_during_an_unfinished_erasure_keeps_the_old_secret(
+        app, bare_client, monkeypatch, imagery_cache):
+    headers = _seed(app)
+
+    def begin_an_erasure(number):
+        DeviceSecret.objects(device_id=DEVICE).update_one(set__erasing_at=datetime.utcnow())
+
+    with around_writes(monkeypatch, mongomock.collection.Collection, before=begin_an_erasure):
+        rotated = bare_client.post(f'/devices/{DEVICE}/secret/rotate', headers=headers)
+    assert (rotated.status_code, rotated.get_json()) == (409, {'reason': 'erasure_in_progress'})
+    assert _erase(bare_client, headers).status_code == 202
+
+
+def test_an_erasure_right_after_authentication_is_noticed(
+        app, bare_client, monkeypatch, imagery_cache):
+    from match_tracks import auth
+    headers = _seed(app)
+    authenticate = auth._authenticate_device
+
+    def erase_after_authentication():
+        outcome = authenticate()
+        monkeypatch.setattr(auth, '_authenticate_device', authenticate)
+        assert _erase(app.test_client(), headers).status_code == 202
+        time.sleep(0.01)
+        return outcome
+
+    monkeypatch.setattr(auth, '_authenticate_device', erase_after_authentication)
+    method, path, body = CONCURRENT_REQUESTS['sessions']
+    assert bare_client.open(path, method=method, json=body, headers=headers).status_code == 409
+    assert Match.objects.count() == 0
+
+
+def test_a_revocation_does_not_stop_an_erasure_that_has_begun(
+        app, bare_client, admin_headers, imagery_cache):
+    headers = _seed(app)
+    DeviceSecret.objects(device_id=DEVICE).update_one(set__revoked_at=WHEN)
+    assert _erase(bare_client, headers).status_code == 403  # revoked first: as before
+    DeviceSecret.objects(device_id=DEVICE).update_one(
+        unset__revoked_at=True, set__erasing_at=datetime.utcnow())
+
+    revoked = bare_client.delete(f'/devices/{DEVICE}/secret', headers=admin_headers)
+
+    assert revoked.status_code == 204
+    assert bare_client.get(f'/devices/{DEVICE}/teams', headers=headers).status_code == 409
+    assert _erase(bare_client, headers).status_code == 202
+    assert Match.objects.count() == DeviceSecret.objects(device_id=DEVICE).count() == 0
+
+
+def test_revoking_a_secret_that_was_just_erased_does_not_bring_it_back(
+        app, bare_client, admin_headers, monkeypatch, imagery_cache):
+    headers = _seed(app)
+
+    def erase_first(number):
+        if number == 1:
+            assert _erase(app.test_client(), headers).status_code == 202
+
+    with around_writes(monkeypatch, mongomock.collection.Collection, before=erase_first):
+        revoked = bare_client.delete(f'/devices/{DEVICE}/secret', headers=admin_headers)
+    assert revoked.status_code == 404
+    assert DeviceSecret.objects.count() == 0
 
 
 def test_a_failing_audit_does_not_block_the_retry(app, bare_client, monkeypatch, imagery_cache):

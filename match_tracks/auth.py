@@ -189,7 +189,8 @@ def _authenticate_device():
         if record is None or not hmac.compare_digest(
                 record.secret_hash, hash_device_secret(presented_secret)):
             return wrong_credential_denial((jsonify({'reason': 'device_secret_invalid'}), 403))
-        if record.revoked_at is not None:
+        # An erasure that has begun can be finished, also after a revocation.
+        if record.revoked_at is not None and record.erasing_at is None:
             return jsonify({'reason': 'device_secret_revoked'}), 403
         return {'device_id': device_id, 'admin': False, 'erasing': record.erasing_at is not None}
 
@@ -235,6 +236,7 @@ def device_auth_required(view_function):
     """
     @wraps(view_function)
     def wrapped(*args, **kwargs):
+        started_at = datetime.utcnow()  # before the secret is read, see _erased_meanwhile
         outcome = _authenticate_device()
         if isinstance(outcome, tuple):
             return outcome
@@ -243,7 +245,6 @@ def device_auth_required(view_function):
         g.device_principal = outcome
         if request.method in ('GET', 'HEAD', 'OPTIONS') or outcome.get('legacy'):
             return view_function(*args, **kwargs)
-        started_at = datetime.utcnow()
         try:
             response = view_function(*args, **kwargs)
         except Exception:

@@ -56,7 +56,7 @@ per IP and per device id.
 | 401 | `device_auth_required` | No secret and no API key |
 | 426 | `upgrade_required` | An `Authorization: APIKey` header and no secret, whatever the key: a pre-1.0 app, which keeps its data and tries again later. 1.0 never sends that header |
 | 403 | `device_secret_invalid` | Wrong secret |
-| 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
+| 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery), except to finish an erasure that had begun |
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
 | 409 | `erasure_in_progress` | The device's erasure has begun. Only `DELETE /devices/<id>` is accepted; send it again if it didn't answer `202`. Also the answer to a request that was running when the erasure began: what it wrote is removed |
 

@@ -4,8 +4,9 @@ import pytest
 from flask.testing import FlaskClient
 from pymongo.collection import Collection
 
-from tests.test_erasure_interruption import (CONCURRENT_REQUESTS, check_concurrent_request,
-                                             check_every_interruption)
+from tests.test_erasure_interruption import (CONCURRENT_REQUESTS, OTHER_PEOPLES_REQUESTS,
+                                             check_concurrent_request, check_every_interruption,
+                                             check_other_peoples_request)
 
 pytestmark = pytest.mark.integration
 
@@ -24,3 +25,9 @@ def test_an_erasure_stopped_after_any_write_can_be_sent_again(app, bare_client, 
 def test_a_request_running_during_an_erasure_leaves_nothing_behind(
         app, bare_client, monkeypatch, name):
     check_concurrent_request(app, bare_client, monkeypatch, Collection, name)
+
+
+@pytest.mark.parametrize('name', OTHER_PEOPLES_REQUESTS)
+def test_someone_elses_request_during_an_erasure_brings_nothing_back(
+        app, bare_client, monkeypatch, name):
+    check_other_peoples_request(app, bare_client, monkeypatch, Collection, name)

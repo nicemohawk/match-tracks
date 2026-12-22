@@ -16,6 +16,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from match_tracks import entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.db import update_if_present
 from match_tracks.json_body import json_object
 from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
                                  LiveStatus, Match, Player, Team, TeamLineup, TeamNext)
@@ -244,8 +245,8 @@ def remove_member(code, member_id):
     if row is None:
         return jsonify({'reason': 'unknown_member'}), 404
     if row.removed_at is None:
-        row.removed_at = datetime.utcnow()
-        row.save()
+        if not update_if_present(row, removed_at=datetime.utcnow()):
+            return jsonify({'reason': 'unknown_member'}), 404
         # Drop a matching legacy default team so it can't re-admit the device.
         Player.objects(device_id=row.device_id, team_code=canonical).update(team_code=None)
         LiveStatus.objects(device_id=row.device_id, team_code=canonical).delete()
@@ -270,10 +271,10 @@ def restore_member(code, member_id):
     if row is None:
         return jsonify({'reason': 'unknown_member'}), 404
     if row.removed_at is not None:
-        row.removed_at = None
-        if row.role == 'captain':  # never resurrect a second captain
-            row.role = 'player'
-        row.save()
+        # Never resurrect a second captain.
+        role = 'player' if row.role == 'captain' else row.role
+        if not update_if_present(row, removed_at=None, role=role):
+            return jsonify({'reason': 'unknown_member'}), 404
         memberships.log_audit(canonical, 'restore', subject_member_id=member_id)
         memberships.reassign_captain(canonical)  # in case the captain left meanwhile
     return '', 204
@@ -297,13 +298,15 @@ def hand_over_captain(code):
     if new_captain is None or new_captain.removed_at is not None:
         return jsonify({'reason': 'unknown_member'}), 404
 
-    for row in DeviceTeamMembership.objects(
-            team_code=canonical, role='captain', removed_at=None):
-        if row.member_id != new_captain.member_id:
-            row.role = 'player'
-            row.save()
-    new_captain.role = 'captain'
-    new_captain.save()
+    former_captains = [row for row in DeviceTeamMembership.objects(
+        team_code=canonical, role='captain', removed_at=None)
+        if row.member_id != new_captain.member_id]
+    for row in former_captains:
+        update_if_present(row, role='player')
+    if not update_if_present(new_captain, role='captain'):
+        for row in former_captains:
+            update_if_present(row, role='captain')
+        return jsonify({'reason': 'unknown_member'}), 404
     memberships.log_audit(canonical, 'handover', subject_member_id=new_captain.member_id)
     return '', 204
 
@@ -341,8 +344,8 @@ def set_member_role(code, member_id):
     if row.role == 'captain':
         return jsonify({'reason': 'use_handover'}), 400
 
-    row.role = new_role
-    row.save()
+    if not update_if_present(row, role=new_role):
+        return jsonify({'reason': 'unknown_member'}), 404
     memberships.log_audit(canonical, 'role', subject_member_id=member_id, detail=new_role)
     return '', 204
 

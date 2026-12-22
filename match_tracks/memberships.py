@@ -21,6 +21,7 @@ from match_tracks import attest, join_rate, legacy_registration
 from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
+from match_tracks.db import update_if_present
 from match_tracks.json_body import json_object
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, JoinDecline, JoinRequest,
@@ -257,22 +258,18 @@ def ensure_team_roles(team_code):
         return
     for membership in active:
         if not membership.member_id:
-            membership.member_id = str(uuid_module.uuid4())
             try:
-                membership.save()
+                update_if_present(membership, member_id=str(uuid_module.uuid4()))
             except NotUniqueError:  # astronomically unlikely uuid clash
-                membership.member_id = str(uuid_module.uuid4())
-                membership.save()
+                update_if_present(membership, member_id=str(uuid_module.uuid4()))
     captains = [membership for membership in active if membership.role == 'captain']
     if not captains:
-        active[0].role = 'captain'
-        active[0].save()
+        update_if_present(active[0], role='captain')
     elif len(captains) > 1:
         keep = min(captains, key=lambda m: (m.joined_at or datetime.min))
         for membership in captains:
             if membership.id != keep.id:
-                membership.role = 'player'
-                membership.save()
+                update_if_present(membership, role='player')
 
 
 def reassign_captain(team_code):
@@ -290,6 +287,10 @@ def hand_ownership_to_captain(team_code, departed_device_id):
         team_code=team_code, role='captain', removed_at=None).first()
     Team.objects(code=team_code, owner_device_id=departed_device_id.lower()).update_one(
         set__owner_device_id=captain.device_id if captain else None)
+    # The captain may have left or been erased since: then it passes on again.
+    if captain and active_membership(captain.device_id, team_code) is None:
+        reassign_captain(team_code)
+        hand_ownership_to_captain(team_code, captain.device_id)
 
 
 # --- authorization gates (app routes only; admin keys never reach these) ----
@@ -703,7 +704,8 @@ def rotate_device_secret(identifier):
     new_secret = secrets.token_urlsafe(32)
     record.secret_hash = hash_device_secret(new_secret)
     record.rotated_at = datetime.utcnow()
-    record.save(save_condition={'device_id': record.device_id})  # never revives an erased row
+    # An erasure that has begun must stay possible to finish with the old secret.
+    record.save(save_condition={'device_id': record.device_id, 'erasing_at': None})
     return jsonify({'secret': new_secret}), 200
 
 
@@ -716,10 +718,8 @@ def revoke_device_secret(identifier):
     if not (principal and principal.get('admin')):
         return jsonify({'reason': 'admin_required'}), 403
     record = DeviceSecret.objects(device_id=str(identifier).lower()).first()
-    if record is None:
+    if record is None or not update_if_present(record, revoked_at=datetime.utcnow()):
         return jsonify({'reason': 'no_secret_issued'}), 404
-    record.revoked_at = datetime.utcnow()
-    record.save()
     log_audit(None, 'device_secret_revoked', subject_device_id=record.device_id,
               detail='admin:%s' % (current_app.config.get('API_TOKENS') or {}).get(
                   principal.get('key'), 'admin'))
