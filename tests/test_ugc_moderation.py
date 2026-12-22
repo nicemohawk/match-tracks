@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 
 from match_tracks.models import (ContentReport, DeviceBlock, DeviceTeamMembership,
-                                 Match, MatchComment, MatchEvent)
+                                 Match, MatchComment, MatchEvent, Player, Team)
 
 TEAM = 'UGC-TEAM'
 DEVICE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'   # blocker / reporter
@@ -222,6 +222,40 @@ def test_unblock_lifts_a_block_made_via_another_team(client, team, headers, memb
     assert response.status_code == 204
     assert DeviceBlock.objects(blocker_device_id=DEVICE_A).count() == 0
     assert comment_ids(client, headers['a']) == ['from-b']
+
+
+def test_a_block_can_be_shown_and_lifted_after_leaving_the_team(client, team, headers):
+    Player(device_id=DEVICE_B, name='Billie Jones', initials_only=True).save()
+    created = block(client, headers['a'], MEMBER_B).get_json()
+    assert created['player_name'] == 'B. J.'
+    Player.objects(device_id=DEVICE_B).update(set__name='Someone Else', set__initials_only=False)
+    assert client.delete(f'/devices/{DEVICE_A}/teams/{TEAM}',
+                         headers=headers['a']).status_code in (200, 204)
+
+    listed, = client.get(f'/devices/{DEVICE_A}/blocks', headers=headers['a']).get_json()['blocks']
+    assert listed == {**created, 'team_code': None}
+    exported, = client.get(f'/devices/{DEVICE_A}/export', headers=headers['a']).get_json()['blocks']
+    assert exported['player_name'] == 'B. J.'
+
+    lifted = client.delete(f'/devices/{DEVICE_A}/blocks/{MEMBER_B}', headers=headers['a'])
+    assert lifted.status_code == 204
+    assert DeviceBlock.objects.count() == 0
+
+
+def test_a_block_names_nobody_the_caller_could_not_see(client, team, headers, device_key):
+    Player(device_id=DEVICE_B, name='Billie Jones').save()
+    stranger = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    outsider = block(client, device_key('key-d', stranger), MEMBER_B, device_id=stranger)
+    assert outsider.status_code == 201 and outsider.get_json()['player_name'] is None
+
+    Team.objects(code=TEAM).update_one(set__requires_consent=True, upsert=True)
+    held_back = block(client, headers['a'], MEMBER_B)
+    assert held_back.status_code == 201 and held_back.get_json()['player_name'] is None
+
+    Team.objects(code=TEAM).update_one(set__requires_consent=False)
+    DeviceTeamMembership.objects(member_id=MEMBER_B).update(set__removed_at=datetime.utcnow())
+    already_gone = block(client, headers['c'], MEMBER_B, device_id=DEVICE_C)
+    assert already_gone.status_code == 201 and already_gone.get_json()['player_name'] is None
 
 
 def test_self_block_is_400(client, team, headers):

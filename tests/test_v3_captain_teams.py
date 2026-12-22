@@ -488,11 +488,17 @@ def test_code_rotation_grace_and_join_refusal(client, device_key):
 
     # New joins under the old code are refused at once.
     newcomer = device_key('v3-rot-new-key', '465be4a5-c135-59ba-8da3-9b189525cac1')
-    refused = _join(client, newcomer, '465be4a5-c135-59ba-8da3-9b189525cac1', old_code)
-    assert refused.status_code == 409
-    assert refused.get_json() == {'reason': 'code_rotated'}
-    # New joins under the new code succeed.
-    assert _join(client, newcomer, '465be4a5-c135-59ba-8da3-9b189525cac1', new_code).status_code == 201
+    # A second rotation tells the canonical code (old_code) from the previous one.
+    newest_code = client.post(f'/teams/{old_code}/code', headers=cap).get_json()['code']
+    unknown = _join(client, newcomer, '465be4a5-c135-59ba-8da3-9b189525cac1', 'NOSUCHCODE')
+    assert (unknown.status_code, unknown.get_json()) == (404, {'reason': 'team_not_found'})
+    for dead_code in (old_code, old_code.lower(), new_code):
+        refused = _join(client, newcomer, '465be4a5-c135-59ba-8da3-9b189525cac1', dead_code)
+        assert (refused.status_code, refused.data) == (unknown.status_code, unknown.data)
+    assert client.get(f'/teams/{old_code}', headers=newcomer).status_code == 403
+    # New joins under the current code succeed.
+    assert _join(client, newcomer, '465be4a5-c135-59ba-8da3-9b189525cac1',
+                 newest_code).status_code == 201
 
 
 def test_role_self_and_captain_only_matrix(client, device_key):

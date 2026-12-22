@@ -11,7 +11,8 @@ from mongoengine import NotUniqueError
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
 from match_tracks.memberships import actor_denial, active_membership
-from match_tracks.models import DeviceBlock, DeviceTeamMembership
+from match_tracks.models import DeviceBlock, DeviceTeamMembership, Player, Team
+from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
 
 blocks_blueprint = Blueprint('blocks', __name__)
@@ -38,9 +39,21 @@ def _block_json(block, viewer_device_id):
     is_member = active_membership(viewer_device_id, block.team_code) is not None
     return {
         'member_id': block.blocked_member_id,
+        'player_name': block.blocked_name,
         'team_code': block.team_code if is_member else None,
         'created_at': block.created_at.strftime(TIMESTAMP_FORMAT),
     }
+
+
+def _visible_name(membership, viewer_device_id):
+    """The member's display name as the viewer sees it in the team, or None when
+    either isn't on that team or the name is held back for consent."""
+    if (membership.removed_at is not None
+            or active_membership(viewer_device_id, membership.team_code) is None):
+        return None
+    player = Player.objects(device_id=membership.device_id).first()
+    team = Team.objects(code=membership.team_code).first()
+    return None if consent_blocked(player, team) else player_display_name(player)
 
 
 # BLOCK a teammate by member id (idempotent)
@@ -71,6 +84,7 @@ def create_block(identifier):
     block = DeviceBlock(blocker_device_id=blocker_device_id,
                         blocked_member_id=member_id,
                         blocked_device_id=membership.device_id,
+                        blocked_name=_visible_name(membership, blocker_device_id),
                         team_code=membership.team_code)
     try:
         block.save()
