@@ -34,6 +34,8 @@ observation count and asymptotically approaches — but never reaches — 1.0.
 
 from typing import Optional, Sequence
 
+from mongoengine import NotUniqueError
+
 from match_tracks import geometry, sports_config
 from match_tracks.geometry import FittedRect
 from match_tracks.models import CommunityField
@@ -212,8 +214,24 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     degenerate outline — caller treats this as non-fatal). A matching canonical
     field of the same sport absorbs the observation and an alias stub is
     created for the incoming uuid; with no match a new canonical field is stored.
+
+    Rows are strict inserts, so of two simultaneous posts of one new uuid the
+    first to insert wins and the other is handled as a retry of it.
+    ``FieldUploadRefused('uuid_taken')`` when the row holding the uuid leads to
+    no field.
     """
-    normalized_uuid = field_uuid.lower()
+    upload = (device_id, field_uuid.lower(), outline_coordinates, name, sport_id, detected)
+    try:
+        return _ingest_outline(*upload)
+    except NotUniqueError:
+        if resolve_field_uuid(field_uuid) is None:
+            raise FieldUploadRefused('uuid_taken') from None
+        return _ingest_outline(*upload)
+
+
+def _ingest_outline(device_id, normalized_uuid, outline_coordinates, name, sport_id, detected):
+    """One attempt at ``ingest_trained_field``; ``NotUniqueError``, with nothing
+    changed, when another post stored the uuid since it was looked up."""
     normalized_sport = sports_config.normalized_sport_id(sport_id)
 
     existing = resolve_field_uuid(normalized_uuid)
@@ -228,25 +246,29 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     if existing is not None and not _walk_upgrades(existing, rect):
         raise FieldUploadRefused('different_field')
 
+    if existing is None:
+        # Earlier builds could alias a row to itself in the race above, losing
+        # the outline; the device's re-upload replaces it.
+        CommunityField.objects(uuid=normalized_uuid, merged_into=normalized_uuid,
+                               device_id=device_id).delete()
+
     canonical = existing or find_matching_canonical_field(rect, sport_id=normalized_sport)
     if canonical is not None:
-        merge_observation_into_field(
+        if existing is None:
+            # Alias stub so later references by the incoming uuid resolve. Stored
+            # before the merge: a lost insert must not count the outline.
+            CommunityField(
+                uuid=normalized_uuid,
+                device_id=device_id,
+                name=name,
+                merged_into=canonical.uuid,
+            ).save(force_insert=True)
+        return merge_observation_into_field(
             canonical, rect,
             outline=outline_coordinates,
             device_id=device_id,
             observed_trained=not detected,
         )
-        if existing is not None:
-            return canonical
-        # Alias stub so later references by the incoming uuid resolve.
-        alias = CommunityField(
-            uuid=normalized_uuid,
-            device_id=device_id,
-            name=name,
-            merged_into=canonical.uuid,
-        )
-        alias.save()
-        return canonical
 
     new_field = CommunityField(
         uuid=normalized_uuid,
@@ -266,7 +288,7 @@ def ingest_trained_field(device_id: str, field_uuid: str,
         contributing_device_ids=[device_id],
         sport_id=normalized_sport,
     )
-    new_field.save()
+    new_field.save(force_insert=True)
     return new_field
 
 

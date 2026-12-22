@@ -285,7 +285,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`. A field whose `uuid`
   is not a canonical UUID (any case) is not stored either and is listed as
   `{uuid, reason: "invalid_uuid"}`; a field sent without a `uuid` still gets a
-  server-minted one.
+  server-minted one. Two simultaneous posts of the same new `uuid` store one
+  field and both list it as added. `{uuid, reason: "uuid_taken"}` means the
+  `uuid` is held by a merged field that no longer exists: use a new `uuid`.
 - **Detected fields carry `"detected": true`.** Each field may say that the app
   worked its outline out rather than the player walking it. Absent, `null` or
   `false` means walked, as every older build sends. Any other value rejects that
