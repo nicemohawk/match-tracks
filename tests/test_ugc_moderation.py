@@ -7,6 +7,7 @@ import pytest
 
 from match_tracks.models import (ContentReport, DeviceBlock, DeviceTeamMembership,
                                  Match, MatchComment, MatchEvent, Player, Team)
+from tests.conftest import ensure_device_secret
 
 TEAM = 'UGC-TEAM'
 DEVICE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'   # blocker / reporter
@@ -240,6 +241,40 @@ def test_a_block_can_be_shown_and_lifted_after_leaving_the_team(client, team, he
     lifted = client.delete(f'/devices/{DEVICE_A}/blocks/{MEMBER_B}', headers=headers['a'])
     assert lifted.status_code == 204
     assert DeviceBlock.objects.count() == 0
+
+
+def _member_id_after_rejoining(client, request_headers):
+    joined = client.post(f'/devices/{DEVICE_B}/teams', json={'team_code': TEAM},
+                         headers=request_headers)
+    assert joined.status_code == 201
+    return DeviceTeamMembership.objects(device_id=DEVICE_B, team_code=TEAM).get().member_id
+
+
+def test_an_erased_member_cannot_be_blocked_again(client, team, headers):
+    Player(device_id=DEVICE_B, name='Billie Jones').save()
+    assert block(client, headers['a'], MEMBER_B).status_code == 201
+    assert client.delete(f'/devices/{DEVICE_B}', headers=headers['b']).status_code == 202
+    assert DeviceBlock.objects.count() == 0
+
+    resent = block(client, headers['a'], MEMBER_B)
+    assert (resent.status_code, resent.get_json()) == (404, {'reason': 'member_not_found'})
+    assert DeviceBlock.objects.count() == 0
+
+    ensure_device_secret(DEVICE_B)  # the same phone registers and joins again
+    assert _member_id_after_rejoining(client, headers['b']) != MEMBER_B
+    assert block(client, headers['a'], MEMBER_B).status_code == 404
+
+
+def test_a_block_holds_when_the_blocked_member_leaves_and_rejoins(client, team, headers):
+    created = block(client, headers['a'], MEMBER_B).get_json()
+    assert client.delete(f'/devices/{DEVICE_B}/teams/{TEAM}',
+                         headers=headers['b']).status_code == 204
+    resent = block(client, headers['a'], MEMBER_B)
+    assert (resent.status_code, resent.get_json()) == (200, created)
+
+    assert _member_id_after_rejoining(client, headers['b']) != MEMBER_B
+    add_comment('from-b')
+    assert comment_ids(client, headers['a']) == []
 
 
 def test_a_block_names_nobody_the_caller_could_not_see(client, team, headers, device_key):

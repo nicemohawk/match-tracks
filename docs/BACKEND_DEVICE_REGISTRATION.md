@@ -417,8 +417,20 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   it is `null` when the player had no name, either wasn't on the team then, or the
   name was held back for consent. `team_code` is canonical, or `null` once the
   caller is no longer an active member. `DELETE /devices/<id>/blocks/<member_id>`
-  works whether or not either player is still on the team. A block disappears when
-  the blocked player erases their data.
+  works whether or not either player is still on the team. A block follows the
+  person's device, so it still holds if they leave and join again.
+- **A block ends when the blocked player erases their data.** Nothing is kept to
+  match them later: the row is deleted, posting their old `member_id` again gets
+  `404 member_not_found` and stores nothing, and if they join again they get a new
+  `member_id`. What stands against erasing to dodge a block is the captain's
+  approval of joins (on teams with `join_policy: "approval"`; an open team admits
+  anyone with the code) and reporting.
+- Posting a block the server already holds gets `200` with the row, even after the
+  blocked player has left. `404 member_not_found` means the server holds neither
+  the block nor a membership with that id. That is an erased player, or, if the
+  server had lost the block, one who had simply left the team.
+- Every join creates a new `member_id`, also for someone who left and comes back.
+  Only a captain's restore of a removed member keeps the old one.
 - `team_subscriptions[].team_code` (entitlements, receipt and attach responses)
   and the `team_code`s in the data export are canonical too, whatever the current
   join code. Match them against the `team_code` that `GET /devices/<id>/teams` and

@@ -70,16 +70,17 @@ def create_block(identifier):
     if not isinstance(member_id, str) or not member_id:
         return jsonify({'reason': 'member_id_required'}), 400
 
+    # Before the membership check: a block outlives the blocked member leaving.
+    existing = DeviceBlock.objects(blocker_device_id=blocker_device_id,
+                                   blocked_member_id=member_id).first()
+    if existing is not None:
+        return jsonify(_block_json(existing, blocker_device_id)), 200
+
     membership = DeviceTeamMembership.objects(member_id=member_id).first()
     if membership is None:
         return jsonify({'reason': 'member_not_found'}), 404
     if membership.device_id == blocker_device_id:
         return jsonify({'reason': 'cannot_block_self'}), 400
-
-    existing = DeviceBlock.objects(blocker_device_id=blocker_device_id,
-                                   blocked_member_id=member_id).first()
-    if existing is not None:
-        return jsonify(_block_json(existing, blocker_device_id)), 200
 
     block = DeviceBlock(blocker_device_id=blocker_device_id,
                         blocked_member_id=member_id,
