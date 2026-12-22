@@ -4,18 +4,20 @@ Rows are inserted as raw documents in the shapes ``30c7e11`` stores.
 """
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import mongoengine
 import pytest
+from bson import ObjectId
 
 from match_tracks import geometry
 from match_tracks.migrate_track_fields import main as migrate_track_fields_main
-from match_tracks.models import CommunityField, Match
+from match_tracks.models import CommunityField, Device, Match
 from tests.helpers import make_field_outline, new_uuid
 
 VENUE_LAT, VENUE_LON = 41.2512, -83.5034
 OUTLINE = make_field_outline(VENUE_LAT, VENUE_LON)
+FIELD_CREATED_AT = datetime(2026, 9, 1)
 
 
 def _fields():
@@ -24,6 +26,10 @@ def _fields():
 
 def _matches():
     return mongoengine.get_db()['matches']
+
+
+def _devices():
+    return mongoengine.get_db()['device']
 
 
 def _snapshot():
@@ -40,7 +46,7 @@ def _insert(**overrides):
         'rect_width_m': 65.2, 'rect_heading_deg': 0.4, 'source': 'inferred',
         'observation_count': 1, 'confidence': 0.3, 'has_trained_observation': False,
         'contributing_device_ids': [device_id] if device_id else [], 'sport_id': None,
-        'seeded': False, 'created_at': datetime(2026, 9, 1), 'merged_into': None, **overrides}
+        'seeded': False, 'created_at': FIELD_CREATED_AT, 'merged_into': None, **overrides}
     _fields().insert_one(row)
     return row['_id']
 
@@ -66,9 +72,9 @@ def _insert_walked(moved_by_m=0.0, **overrides):
         'source': 'trained', 'confidence': 0.7, 'has_trained_observation': True, **overrides})
 
 
-def _insert_alias(canonical_uuid):
+def _insert_alias(canonical_uuid, device_id=None):
     """An alias stub: only its target is set, the rest are model defaults."""
-    row = {'_id': new_uuid(), 'device_id': new_uuid(), 'name': None, 'outline': None,
+    row = {'_id': new_uuid(), 'device_id': device_id or new_uuid(), 'name': None, 'outline': None,
            'observation_count': 1, 'has_trained_observation': False,
            'contributing_device_ids': [], 'sport_id': None, 'seeded': False,
            'created_at': datetime(2026, 9, 2), 'merged_into': canonical_uuid}
@@ -76,13 +82,22 @@ def _insert_alias(canonical_uuid):
     return row['_id']
 
 
-def _insert_match(field_uuid):
+def _insert_match(field_uuid, device_id=None, created_at=FIELD_CREATED_AT):
     match_uuid = new_uuid()
     _matches().insert_one({
-        '_id': match_uuid, 'device_id': new_uuid(), 'field_uuid': field_uuid,
+        '_id': match_uuid, 'device_id': device_id or new_uuid(), 'field_uuid': field_uuid,
         'recorded_at': datetime(2026, 9, 1), 'track': {'coordinates': [[VENUE_LAT, VENUE_LON]]},
-        'events': [], 'stats': {}, 'team_code': None, 'created_at': datetime(2026, 9, 1)})
+        'events': [], 'stats': {}, 'team_code': None, 'created_at': created_at})
     return match_uuid
+
+
+def _insert_device(device_id, uploads=None, created_at=FIELD_CREATED_AT - timedelta(days=1)):
+    """A device's record; ``Device.fields`` keeps a copy of each field it uploaded."""
+    _devices().insert_one({  # an ObjectId starts with the time it was made
+        '_id': ObjectId(ObjectId.from_datetime(created_at).binary[:4] + ObjectId().binary[4:]),
+        'vendor_identifier': device_id, 'sessions': [],
+        'fields': [{'uuid': field_uuid, 'track': {'coordinates': outline}}
+                   for field_uuid, outline in (uploads or {}).items()]})
 
 
 def _dry_run(capsys, *flags):
@@ -134,8 +149,7 @@ def test_fields_built_only_from_tracks_are_removed_and_their_matches_unlinked(ap
 def test_uploaded_and_seeded_fields_are_kept_byte_identical(app, capsys):
     walked = _insert_walked()
     walked_alias = _insert_alias(walked)  # untrained and outline-less, but a stub
-    walked_and_tracked = _insert_walked(source='community', observation_count=5,
-                                        contributing_device_ids=[new_uuid(), new_uuid()])
+    walked_and_tracked = _insert_walked_then_played(new_uuid(), new_uuid())
     detected = _insert(outline=OUTLINE[::12])
     seed = _insert_seed()
     _insert_match(walked)
@@ -198,19 +212,23 @@ def test_dry_run_writes_nothing_and_prints_no_place_device_or_name(app, capsys):
     device_id = new_uuid()
     _insert(device_id=device_id, name='Back garden')
     _insert_track_confirmed_seed()
-    _insert_walked(moved_by_m=6.0, name='Back garden', observation_count=2)
+    _insert_walked_then_played(device_id, new_uuid(), name='Back garden')
+    _insert_walked_then_played(device_id, name='Back garden', contributing_device_ids=[new_uuid()])
+    _insert_alias(_insert_walked_then_played(device_id, new_uuid(), name='Back garden'))
+    _insert_device(device_id)
     match_uuid = _insert_match(_insert())
     before = _snapshot()
+    collections = (_fields(), _matches(), _devices())
     indexes_before = {collection.name: collection.index_information()
-                      for collection in (_fields(), _matches())}
-    saved_collections = {model: model._collection for model in (CommunityField, Match)}
+                      for collection in collections}
+    saved_collections = {model: model._collection for model in (CommunityField, Device, Match)}
     for model in saved_collections:  # as in a fresh process, where first use builds indexes
         model._collection = None
 
     try:
         _, output = _dry_run(capsys)
         assert {collection.name: collection.index_information()
-                for collection in (_fields(), _matches())} == indexes_before
+                for collection in collections} == indexes_before
     finally:
         for model, collection in saved_collections.items():
             model._collection = collection
@@ -232,7 +250,7 @@ def test_real_run_needs_the_dry_runs_hash_and_is_idempotent(app, capsys):
 
     for arguments in ([], ['--confirm-plan', '0' * 64],
                       ['--confirm-plan', plan, '--include-field', ambiguous],
-                      ['--confirm-plan', plan, '--refit-walked'],
+                      ['--confirm-plan', plan, '--restore-walked'],
                       ['--confirm-plan', plan, '--include-field', removed]):  # not ambiguous
         with pytest.raises(SystemExit) as refusal:
             migrate_track_fields_main(arguments)
@@ -255,28 +273,162 @@ def test_real_run_needs_the_dry_runs_hash_and_is_idempotent(app, capsys):
     assert _snapshot() == after
 
 
-def test_walked_fields_moved_by_tracks_are_refitted_only_on_request(app, capsys):
-    moved = _insert_walked(moved_by_m=6.0, observation_count=3, source='community',
-                           contributing_device_ids=[new_uuid(), new_uuid()])
-    unmoved = _insert_walked()
-    # Two uploaded outlines and one track: which outlines were averaged is not stored.
-    several_outlines = _insert_walked(moved_by_m=6.0, observation_count=3)
-    _insert_alias(several_outlines)
+def _insert_walked_then_played(walker, *players, **overrides):
+    """Created by its only walk; then matches moved it and added their devices."""
+    return _insert_walked(**{
+        'device_id': walker, 'moved_by_m': 6.0, 'source': 'community', 'confidence': 0.78,
+        'observation_count': 1 + len(players), 'contributing_device_ids': [walker, *players],
+        **overrides})
+
+
+def _insert_played_then_walked(player, walker, erased=False, **device_options):
+    """Created by ``player``'s match, then walked once by ``walker`` (one alias stub)."""
+    field_uuid = _insert_walked_then_played(
+        player, contributing_device_ids=[player] if erased else [player, walker],
+        observation_count=2 - erased)
+    alias_uuid = _insert_alias(field_uuid, device_id=walker)
+    _insert_match(field_uuid, device_id=player, created_at=FIELD_CREATED_AT + timedelta(seconds=1))
+    _insert_device(player, **device_options)
+    if not erased:
+        _insert_device(walker, {alias_uuid.upper(): OUTLINE})
+    return field_uuid
+
+
+def _assert_restored(before, field_uuid, walker):
+    """The row is what the walk alone stored; every other row and match is untouched."""
+    walked = geometry.fit_rect_to_coordinates(OUTLINE)
+    expected = [{**row, 'contributing_device_ids': [walker], 'source': 'trained',
+                 'observation_count': 1, 'confidence': 0.7,
+                 'rect_center_lat': walked.center_lat, 'rect_center_lon': walked.center_lon,
+                 'rect_length_m': walked.length_m, 'rect_width_m': walked.width_m,
+                 'rect_heading_deg': walked.heading_deg} if row['_id'] == field_uuid else row
+                for row in before['community_fields']]
+    assert _snapshot() == {**before, 'community_fields': expected}
+
+
+def test_a_field_walked_once_is_restored_to_its_walker_only_on_request(app, capsys):
+    walker, player = new_uuid(), new_uuid()
+    field_uuid = _insert_walked_then_played(walker, player, new_uuid())
+    _insert_device(walker, {field_uuid.upper(): OUTLINE})
+    _insert_walked()  # already as walked
+    _insert_match(field_uuid, device_id=player)
     before = _snapshot()
 
     output = _run(capsys)
     assert _snapshot() == before
-    assert re.search(f"^field '{moved}'.*walked rectangle is 6.0 m away.*kept as is", output,
-                     re.MULTILINE)
-    assert 'walked_fields_moved_and_refittable: 1' in output
-    assert 'walked_fields_moved_and_not_refittable: 1' in output
-    assert 'walked_fields_shared_only_through_tracks: 1' in output
+    assert re.search(f"^field '{field_uuid}'.*walked once, 2 other device.* only played there, "
+                     r'walked rectangle is 6\.0 m away.*kept as is', output, re.MULTILINE)
+    assert 'walked_fields_restorable: 1' in output
+    assert 'walked_fields_restorable_and_shared_only_through_tracks: 1' in output
+    assert 'walked_fields_restored: 0' in output
 
-    assert 'walked_fields_refitted: 1' in _run(capsys, '--refit-walked')
+    assert 'walked_fields_restored: 1' in _run(capsys, '--restore-walked')
+    _assert_restored(before, field_uuid, walker)  # so its match keeps its link
+    assert 'walked_fields_restored: 0' in _run(capsys, '--restore-walked')
 
-    walked_rectangle = {key: value for key, value in _fields().find_one({'_id': unmoved}).items()
-                        if key.startswith('rect_')}
-    expected = [{**row, **walked_rectangle} if row['_id'] == moved else row
-                for row in before['community_fields']]
-    assert _snapshot()['community_fields'] == expected  # nothing but the rectangle changed
-    assert 'walked_fields_refitted: 0' in _run(capsys, '--refit-walked')
+
+def test_a_restored_field_is_hidden_from_devices_that_only_played_there(client, capsys):
+    walker, player = new_uuid(), new_uuid()
+    field_uuid = _insert_played_then_walked(player, walker)
+
+    def visible_to(device_id):
+        headers = {'X-Device-ID': device_id}
+        nearby = client.get(f'/fields/nearby?lat={VENUE_LAT}&lon={VENUE_LON}', headers=headers)
+        own = client.get(f'/devices/{device_id}/fields/', headers=headers)
+        return ([field['uuid'] for field in nearby.get_json()['fields']],
+                [field['track']['coordinates'] for field in own.get_json()['fields']])
+
+    assert visible_to(player)[0] == [field_uuid]
+    _run(capsys, '--restore-walked')
+
+    assert visible_to(player) == ([], [])
+    nearby, own_outlines = visible_to(walker)
+    assert nearby == [field_uuid] and OUTLINE in own_outlines
+
+
+def test_a_track_created_field_walked_once_is_restored_to_its_walker(app, capsys):
+    player, walker = new_uuid(), new_uuid()
+    field_uuid = _insert_played_then_walked(player, walker)
+    before = _snapshot()
+
+    _run(capsys, '--restore-walked')
+
+    _assert_restored(before, field_uuid, walker)
+
+
+@pytest.mark.parametrize('weaken_evidence', [
+    lambda player, walker: _devices().delete_one({'vendor_identifier': player}),
+    lambda player, walker: _devices().update_one(  # erased, then back: a newer record
+        {'vendor_identifier': player},
+        {'$set': {'vendor_identifier': player.upper()}}) and _insert_device(
+            player, created_at=FIELD_CREATED_AT + timedelta(days=1)),
+    lambda player, walker: _devices().update_one(
+        {'vendor_identifier': player}, {'$push': {'fields': {'track': {}}}}),
+    lambda player, walker: _matches().delete_many({}),
+    lambda player, walker: _matches().update_many(
+        {}, {'$set': {'created_at': FIELD_CREATED_AT + timedelta(minutes=5)}}),
+    lambda player, walker: _devices().delete_one({'vendor_identifier': walker}),
+    lambda player, walker: _devices().update_one(  # the stored outline isn't the walker's
+        {'vendor_identifier': walker}, {'$set': {'fields.0.track.coordinates': OUTLINE[:20]}}),
+], ids=['no upload record', 'newer upload record', 'upload without a uuid', 'no creating match',
+        'match from another moment', 'no walker record', 'another outline'])
+def test_a_field_whose_walker_is_not_proven_is_listed_and_left_alone(app, capsys, weaken_evidence):
+    player, walker = new_uuid(), new_uuid()
+    field_uuid = _insert_played_then_walked(player, walker)
+    weaken_evidence(player, walker)
+    before = _snapshot()
+
+    output = _run(capsys, '--restore-walked')
+
+    assert _snapshot() == before
+    assert re.search(f"^field '{field_uuid}'.*left as is: the data does not show who walked it$",
+                     output, re.MULTILINE)
+    assert 'walked_fields_left_as_is_for_other_reasons: 1' in output
+
+
+def test_fields_with_several_outlines_or_no_uploader_are_listed_and_left_alone(app, capsys):
+    first, second, player = new_uuid(), new_uuid(), new_uuid()
+    by_two_devices = _insert_walked_then_played(first, second)
+    _insert_alias(by_two_devices, device_id=second)
+    twice_by_one = _insert_walked_then_played(first, player)
+    _insert_alias(twice_by_one, device_id=first)
+    _insert_device(first, {by_two_devices: OUTLINE, twice_by_one: OUTLINE})
+    imagery_pitch = _insert_walked_then_played(None, contributing_device_ids=[second, player])
+    _insert_alias(imagery_pitch, device_id=second)
+    before = _snapshot()
+
+    output = _run(capsys, '--restore-walked')
+
+    assert _snapshot() == before
+    for field_uuid, reason in ((by_two_devices, 'two or more devices uploaded it'),
+                               (twice_by_one, 'several outlines were uploaded'),
+                               (imagery_pitch, 'imagery pitch')):
+        assert re.search(f"^field '{field_uuid}'.*left as is: {reason}", output, re.MULTILINE)
+    assert 'walked_fields_shared_by_several_uploaders: 1' in output
+    assert 'walked_fields_left_as_is_for_other_reasons: 2' in output
+
+
+@pytest.mark.parametrize('insert_erased', [
+    # 30c7e11 erasure took the walker off the list and kept the outline and device_id.
+    lambda: _insert_walked_then_played(new_uuid(), contributing_device_ids=[new_uuid()]),
+    lambda: _insert_walked_then_played(new_uuid(), contributing_device_ids=[]),
+    lambda: _insert_walked_then_played(None, contributing_device_ids=[]),
+    lambda: _insert_played_then_walked(new_uuid(), new_uuid(), erased=True),
+], ids=['a player is left', 'nobody is left', 'nobody is left, no device_id', 'track-created'])
+def test_a_field_whose_walker_erased_their_data_is_removed(app, capsys, tmp_path, insert_erased):
+    app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
+    field_uuid = insert_erased()
+    match_uuid = _insert_match(field_uuid)
+    (tmp_path / f'{field_uuid}.png').write_bytes(b'png')
+    kept = _insert_walked()
+    before = _snapshot()
+
+    output = _run(capsys)
+    assert _snapshot() == before
+    assert re.search(f"^field '{field_uuid}'.*erased its data; kept", output, re.MULTILINE)
+    assert 'erased_walkers_fields_removable: 1' in output
+
+    assert 'erased_walkers_fields_removed: 1' in _run(capsys, '--restore-walked')
+    assert _field_uuids() == {kept}  # its alias stub went too
+    assert _matches().find_one({'_id': match_uuid})['field_uuid'] is None
+    assert list(tmp_path.iterdir()) == []

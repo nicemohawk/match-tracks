@@ -290,9 +290,11 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_track_fields --dry-run`.
       It writes nothing (no documents and no indexes) and prints one line per
       field it would remove or is unsure of (uuid, source, rounded size,
-      observation, device, match and alias counts), one per walked field whose
-      rectangle tracks moved, then the totals and a `plan_hash`. It never
-      prints coordinates, device ids or names.
+      observation, device, match and alias counts), one per walked field that
+      `--restore-walked` would restore or remove (with or without the flag), one
+      per other walked field that more than its one uploader can or may see,
+      with the reason it is left as is, then the totals and a `plan_hash` over
+      all of it. It never prints coordinates, device ids or names.
    2. **Review.** `remove` lines are fields no device uploaded an outline for:
       only match tracks built them, from one device (`inferred`) or several
       (`community`). They go, with their cached imagery, and matches linked to
@@ -302,21 +304,34 @@ refused). PR #14 does not read the section 1 config, so that can stay.
       their rectangle with the track's, so nothing of the imagery result is
       left, but removing one lets a later seed job find the pitch again.
       With no imagery provider ever configured, expect none.
-      `--refit-walked` puts back the walked rectangle of fields listed as
-      `moved by tracks`; it changes only the rectangle, and only where a single
-      outline was uploaded. Tracks averaged into a field with several outlines
-      can't be undone; `walked_fields_moved_and_not_refittable` is the least
-      number of those. `walked_fields_shared_only_through_tracks` counts walked
-      fields (at least) that everyone can see only because another device
-      played there; the migration leaves them as they are. After adding any
-      flag, run the dry run again and review its table and `plan_hash`.
+      **Use `--restore-walked` once you have read the dry run** (it is off by
+      default). Tracks also added players' devices to walked fields, so the new
+      build would show a walked outline to everyone because somebody played
+      there (`walked_fields_restorable_and_shared_only_through_tracks`). For
+      each `walked once` line the flag stores what the walk alone would have:
+      the walker as only contributor, source `trained`, one observation,
+      confidence 0.7 and the rectangle of the walked outline. Only the walker
+      then sees the field until a second device uploads it; linked matches keep
+      their link. It removes the `walked by a device that erased its data`
+      fields, as erasure in the new build does, and unlinks their matches. It
+      acts only where the data proves who uploaded the one outline: no alias
+      stub, or one stub on a field that `Device.fields` (PR #14's copy of every
+      uploaded field) and the match stored with it show a track created. Fields
+      with several uploaded outlines, imagery pitches and fields without that
+      proof are listed as `left as is` and don't change; `shared by design`
+      means two devices really uploaded the field.
+      After adding any flag, run the dry run again and review its table and
+      `plan_hash`.
    3. **Real run** with the same flags and that hash:
       `dokku run match-tracks python -m match_tracks.migrate_track_fields --confirm-plan <plan_hash> [the same flags]`.
       It recomputes the plan, prints the same table and applies it only if the
       hash matches; otherwise it exits 2 and writes nothing (go back to 1).
-   It writes only `community_fields` and `matches.field_uuid`, needs nothing
-   from steps 1–5 and is needed by none of them. Only the backup restores what
-   it removes. Re-runnable, also after the new build serves. Cached imagery
+   It writes only `community_fields` and `matches.field_uuid`, reads `device`,
+   needs nothing from steps 1–5 and is needed by none of them. Only the backup
+   restores what it removes or restores to the walk. Re-runnable, also after the
+   new build serves, but run `--restore-walked` in the window: until then
+   everyone sees those outlines, and later uploads and erasures leave fewer
+   fields with proof of who walked them. Cached imagery
    lives in the container (`instance/imagery`) unless `IMAGERY_CACHE_DIR` is on
    mounted storage; in the first case PR #14's cache went with its container.
 

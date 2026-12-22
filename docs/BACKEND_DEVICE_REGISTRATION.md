@@ -252,7 +252,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   app knows the field; without it the match is unlinked, even when it was played
   on a known field. The deploy migration removes fields that were derived only
   from matches; a match linked to one then has `field_uuid: null`, and a cached
-  uuid of one is unknown. A clipped or empty track is fine (`"coordinates": []`).
+  uuid of one is unknown. With its `--restore-walked` flag it also gives most
+  fields that one device walked and others only played on back to the walker, so
+  the others no longer get them from `/fields/nearby`. A clipped or empty track is fine (`"coordinates": []`).
   `stats.avg_hr` is not used by the server and may be omitted.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions
   and one `POST /devices/<id>/fields/` at most 200 fields; a larger request is
