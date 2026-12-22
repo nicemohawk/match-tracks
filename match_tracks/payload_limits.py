@@ -23,6 +23,8 @@ SESSION_STRING_FIELDS = ('uuid', 'team_code', 'player_name', 'field_uuid', 'spor
 FIELD_STRING_FIELDS = ('uuid', 'sport_id')
 # The ``stats`` keys the team readers (stats, matches, formation) do arithmetic on.
 NUMERIC_STATS_KEYS = ('time_on_pitch_s', 'total_distance_m', 'sprint_count', 'mean_x', 'mean_y')
+# Heart rate and the effort score derived from it: dropped on upload, never stored.
+DISCARDED_STATS_KEYS = ('avg_hr', 'workrate_score', 'effort_source')
 
 
 def _is_number(value):

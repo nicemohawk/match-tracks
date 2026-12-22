@@ -3,9 +3,10 @@
 Each device posts a running snapshot of its live match to
 ``POST /devices/<device_id>/live``; the server keeps exactly one row per
 device (``LiveStatus``, primary key ``device_id``) and overwrites it on every
-accepted update. Teammates poll ``GET /teams/<code>/live`` for the roster's
-latest positions. Updates are sequence-guarded so an out-of-order or replayed
-snapshot never clobbers a newer one.
+accepted update. Teammates poll ``GET /teams/<code>/live`` for the roster.
+Only the fields read below are kept; anything else in the body, such as
+position, speed or heart rate, is dropped. Updates are sequence-guarded so an
+out-of-order or replayed snapshot never clobbers a newer one.
 """
 
 from datetime import datetime, timedelta
@@ -116,15 +117,10 @@ def post_live_status(device_id):
     live_status.sequence = incoming_sequence
     live_status.updated_at = updated_at
     live_status.elapsed_s = json_data.get('elapsed_s')
-    # V3 §0: heart_rate is dropped on ingest and never returned. Older builds
-    # may still send it; it is ignored.
     live_status.distance_m = json_data.get('distance_m')
-    live_status.current_speed = json_data.get('current_speed')
     live_status.on_pitch = bool(json_data.get('on_pitch', True))
     live_status.us_goals = json_data.get('us_goals')
     live_status.them_goals = json_data.get('them_goals')
-    live_status.x = json_data.get('x')
-    live_status.y = json_data.get('y')
     live_status.save()
 
     # §11: append any live-tagged events to the team event log (provisional),
@@ -165,8 +161,6 @@ def get_team_live(code):
 
     now = datetime.utcnow()
     stale_cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
-    # V3 §7: requires_consent teams never leak positions.
-    omit_coordinates = bool(team is not None and team.requires_consent)
 
     players = []
     # A removed or departed member's live data leaves the team view.
@@ -177,18 +171,15 @@ def get_team_live(code):
             continue
 
         updated_at = live_status.updated_at
-        # No device id, heart rate, route or effort ever leaves here (V3 §7).
+        # No device id, position, speed, heart rate or effort ever leaves here.
         players.append({
             'member_id': active_members[live_status.device_id].member_id,
             'player_name': player_display_name(player) or 'No name',
             'updated_at': _format_timestamp(updated_at),
-            'x': None if omit_coordinates else live_status.x,
-            'y': None if omit_coordinates else live_status.y,
             'distance_m': live_status.distance_m,
             'on_pitch': bool(live_status.on_pitch),
             'stale': updated_at is None or updated_at < stale_cutoff,
             'elapsed_s': live_status.elapsed_s,
-            'current_speed': live_status.current_speed,
             'us_goals': live_status.us_goals,
             'them_goals': live_status.them_goals,
         })

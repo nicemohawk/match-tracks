@@ -57,8 +57,20 @@ def test_uploads_are_accepted_with_or_without_a_trailing_slash(client, slash):
     assert CommunityField.objects(uuid=field['uuid']).count() == 1
 
 
-def test_only_the_player_sees_their_effort_score(client, membership):
-    """The heart-rate-derived score reaches no team view, only the player's own reads."""
+def test_heart_rate_and_effort_are_dropped_on_upload(client):
+    device_uuid, match_uuid = new_uuid(), new_uuid()
+    kept = {'total_distance_m': 9000.0, 'speed_zones': {'walking_s': 5}}
+    for _ in range(2):  # the first upload and a re-upload
+        session = make_session_payload(match_uuid, '2026-07-13T18:04:00Z', [], stats={
+            **kept, 'avg_hr': 150, 'workrate_score': 71.25, 'effort_source': 'gps+hr'})
+        response = client.post(f'/devices/{device_uuid}/sessions/', json={'sessions': [session]},
+                               headers={'X-Device-ID': device_uuid})
+        assert response.status_code == 200
+        assert Match.objects(uuid=match_uuid).get().stats == kept
+
+
+def test_only_the_player_sees_a_stored_effort_score(client, membership):
+    """A score stored before uploads dropped it reaches no team view."""
     team_code = 'EFFORT-TEAM'
     match_uuids = {new_uuid(): new_uuid() for _ in range(5)}  # enough for a formation
     for device_uuid, match_uuid in match_uuids.items():
