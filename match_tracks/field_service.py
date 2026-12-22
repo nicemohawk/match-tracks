@@ -51,6 +51,9 @@ CONFIDENCE_DECAY = 0.85
 # geometry predicate decides whether two rectangles are the same field.
 CENTER_BOUNDING_BOX_DEGREES = 0.002
 
+# How many merged uploads a field remembers, so that a retry never counts twice.
+MERGED_UPLOADS_REMEMBERED = 200
+
 
 class FieldUploadRefused(ValueError):
     """An outline that can't be stored under its uuid; ``reason`` goes on the wire."""
@@ -202,7 +205,8 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     if upload_uuid is None:
         canonical.save()
     else:
-        canonical.merged_upload_uuids.append(upload_uuid)
+        canonical.merged_upload_uuids = [
+            *canonical.merged_upload_uuids, upload_uuid][-MERGED_UPLOADS_REMEMBERED:]
         canonical.save(save_condition={'merged_upload_uuids__ne': upload_uuid})
     return canonical
 
