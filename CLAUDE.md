@@ -26,6 +26,9 @@ the separate `nicemohawk/MatchTracker` repo, not here.
 ## Test and lint
 - Tests (mongomock, no mongod): `ENV=test PYTHONPATH=. pipenv run python -m pytest tests/ -q`
 - Lint: `pipenv run ruff check .` (rules in `ruff.toml`)
+- Never quote an app key, even a retired one, in a doc, review file or PR: say
+  "the old shared key" or "the seed-script default". CI's lint job runs
+  `scripts/check_retired_keys.py`, which covers files but not PR text.
 - Real-MongoDB tests in `tests/integration/` are deselected by default; CI's
   `integration` job runs them against a `mongo:8` service. mongomock accepts
   index specs that MongoDB rejects, so index or TTL changes need that job green.
