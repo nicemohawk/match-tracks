@@ -18,7 +18,7 @@ match data just because it knows (or guesses) that team's code.
 
 import os
 
-from flask import current_app, request
+from flask import current_app, jsonify, request
 from flask_httpauth import HTTPTokenAuth
 
 auth = HTTPTokenAuth(scheme='APIKey')
@@ -76,6 +76,19 @@ def verify_token(token):
         return {'key': token, 'admin': True, 'device_id': None, 'dev': True}
 
     return None
+
+
+@auth.error_handler
+def unauthorized(status):
+    """401 without an API key; 426 for one that isn't accepted, whatever it is.
+
+    The installed apps take 401 to mean the player was removed from the team,
+    and other errors as a reason to keep their data and try again later.
+    """
+    scheme, _, key = request.headers.get('Authorization', '').partition(' ')
+    if scheme == 'APIKey' and key.strip():
+        return jsonify({'reason': 'upgrade_required'}), 426
+    return 'Unauthorized Access', status
 
 
 def current_principal():

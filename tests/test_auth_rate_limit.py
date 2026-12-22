@@ -64,7 +64,7 @@ def test_valid_admin_key_is_accepted(app, client, admin_headers):
 def test_unknown_key_is_rejected(app, client):
     path = _register_protected_route(app)
     response = client.get(path, headers={'Authorization': 'APIKey not-a-real-key'})
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_missing_header_is_rejected(app, client):
@@ -183,7 +183,7 @@ def test_unknown_key_rejected_when_dev_mode_off(app):
     assert app.config.get('DEV_ACCEPT_ANY_API_KEY') in (None, False)
     client = app.test_client()
     resp = client.get(path, headers={'Authorization': 'APIKey totally-made-up'})
-    assert resp.status_code == 401
+    assert resp.status_code == 426
 
 
 def test_dev_mode_accepts_any_key_as_admin(app):
@@ -230,6 +230,6 @@ def test_dev_mode_hard_disabled_under_prod_env(app, monkeypatch):
     path = _register_protected_route(app)
     try:
         resp = app.test_client().get(path, headers={'Authorization': 'APIKey anything-goes'})
-        assert resp.status_code == 401
+        assert resp.status_code == 426
     finally:
         app.config['DEV_ACCEPT_ANY_API_KEY'] = False
