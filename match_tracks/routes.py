@@ -555,29 +555,19 @@ def _upsert_match_from_session(device_id, session_dict):
     existing_match = Match.objects(uuid=match_uuid).first()
     if existing_match is not None and existing_match.device_id != device_id:
         return None  # the uuid belongs to another device (M-4)
-    is_new = existing_match is None
 
     team_code = session_dict.get('team_code')
     player_name = session_dict.get('player_name')
     track = session_dict.get('track')
-    provided_field_uuid = session_dict.get('field_uuid')
 
-    # Resolve any provided field uuid (alias -> canonical) for the stored value.
-    canonical_field = field_service.resolve_field_uuid(provided_field_uuid)
+    # A known field uuid (alias -> canonical) links the match to the field; the
+    # upload never creates or changes a field. Without one a re-upload keeps its link.
+    canonical_field = field_service.resolve_field_uuid(session_dict.get('field_uuid'))
     field_uuid_value = canonical_field.uuid if canonical_field else None
+    if field_uuid_value is None and existing_match is not None:
+        field_uuid_value = existing_match.field_uuid
 
     sport_id = session_dict.get('sport_id')
-
-    # Field observation ingest only on first insert (re-uploads must not
-    # double-count observations).
-    if is_new:
-        ingested_field = field_service.ingest_track_observation(
-            device_id, _track_coordinates(track), field_uuid=provided_field_uuid,
-            sport_id=sport_id)
-        if ingested_field is not None:
-            field_uuid_value = ingested_field.uuid
-    elif field_uuid_value is None:
-        field_uuid_value = existing_match.field_uuid
 
     # Last-write-wins Player upsert (concurrency-safe). ``team_code`` is already
     # limited to a team the device belongs to.

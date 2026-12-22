@@ -243,6 +243,15 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   matches and formation skip any match already stored in such a shape.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
   server-minted uuid, returned in `added_sessions` / `added_fields`.
+- **Match uploads don't create or change fields.** A session's `track` is stored
+  with the match and is never used as field evidence, so the field-sharing
+  setting only has to gate `POST /devices/<id>/fields/`. `field_uuid` only links
+  the match: a known uuid (or an alias of a merged field) is stored as the
+  canonical field's uuid, an unknown one is stored as `null`, and a re-upload
+  without a known one keeps the link the match already has. Send it whenever the
+  app knows the field; without it the match is unlinked, even when it was played
+  on a known field. A clipped or empty track is fine (`"coordinates": []`).
+  `stats.avg_hr` is not used by the server and may be omitted.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions
   and one `POST /devices/<id>/fields/` at most 200 fields; a larger request is
   refused whole with `400 {"reason": "too_many_sessions"}` / `too_many_fields`
@@ -284,10 +293,10 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   private place (a back garden) and the person who trains there. A field is now
   listed to a device only when it came from satellite imagery (it stays public
   after a device confirms it), when at
-  least two distinct devices have observed it (trained outline or match track),
-  or when the caller is one of its contributors. Previously every device saw
+  least two distinct devices have uploaded it as a field (a match played there
+  does not count), or when the caller is one of its contributors. Previously every device saw
   every field. The response shape is unchanged; such fields are simply absent
-  until a second device plays or trains there. A contributor who erases their
+  until a second device uploads the same field. A contributor who erases their
   data (`DELETE /devices/<id>`) stops counting, so a field can drop back out.
 - `POST /devices/` and `PUT /devices/<id>/` with a `vendor_identifier` other than
   the authenticated device answer `403 not_your_device`.

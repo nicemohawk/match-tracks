@@ -100,10 +100,10 @@ class DeviceSchema(Schema):
 # Community field database
 #
 # These top-level collections back the crowd-sourced field database. Devices
-# upload trained field outlines and match GPS tracks; the field service (see
-# match_tracks/field_service.py) fits oriented rectangles to those observations
-# and merges observations of the same physical pitch into a single canonical
-# CommunityField row. All uuid values are stored as lowercase strings.
+# upload field outlines; the field service (see match_tracks/field_service.py)
+# fits oriented rectangles to them and merges observations of the same physical
+# pitch into a single canonical CommunityField row. Match tracks never feed it.
+# All uuid values are stored as lowercase strings.
 class Team(db.Document):
     meta = {'collection': 'teams',
             'indexes': ['owner_device_id', 'current_code', 'previous_code']}

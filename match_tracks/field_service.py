@@ -1,11 +1,8 @@
 """Community field database: merging field observations into canonical fields.
 
-Devices contribute two kinds of evidence about where a physical pitch is:
-
-* trained field outlines — a player walks the perimeter and uploads the raw
-  ``[[lat, lon], ...]`` outline (high-quality geometry), and
-* match GPS tracks — the coarse point cloud swept out while playing on the
-  pitch (lower-quality, under-covers the field).
+Devices contribute trained field outlines: a player walks the perimeter and
+uploads the raw ``[[lat, lon], ...]`` outline. Match GPS tracks are never used
+as field evidence: a match upload only links the match to a known field.
 
 Each observation is fit to an oriented rectangle (``geometry.FittedRect``) and
 either merged into an existing canonical :class:`~match_tracks.models.CommunityField`
@@ -28,14 +25,13 @@ with every extra observation, so confidence is monotonically increasing in the
 observation count and asymptotically approaches — but never reaches — 1.0.
 """
 
-import uuid as uuid_module
 from typing import Optional, Sequence
 
 from match_tracks import geometry, sports_config
 from match_tracks.geometry import FittedRect
 from match_tracks.models import CommunityField
 
-# Confidence bases: trained outlines are trusted more than inferred tracks.
+# Confidence bases: trained outlines are trusted more than anything inferred.
 CONFIDENCE_BASE_TRAINED = 0.7
 CONFIDENCE_BASE_INFERRED = 0.3
 # Per-observation shrink factor of the remaining gap to full confidence.
@@ -228,59 +224,6 @@ def ingest_trained_field(device_id: str, field_uuid: str,
         observation_count=1,
         confidence=compute_confidence(CONFIDENCE_BASE_TRAINED, 1),
         has_trained_observation=True,
-        contributing_device_ids=[device_id],
-        sport_id=normalized_sport,
-    )
-    new_field.save()
-    return new_field
-
-
-def ingest_track_observation(device_id: str,
-                             track_coordinates: Sequence[Sequence[float]],
-                             field_uuid: Optional[str] = None,
-                             sport_id: Optional[str] = None) -> Optional[CommunityField]:
-    """Ingest a match GPS track as evidence of field geometry.
-
-    Fits the track to a rectangle using the sport's plausibility bounds
-    (None ≡ soccer). A degenerate track yields no geometry: if a known
-    ``field_uuid`` was supplied the resolved canonical is returned unmodified
-    (for match association), otherwise ``None``. With a usable rectangle the
-    observation is merged into the resolved field (if any), else into a
-    matching same-sport canonical field, else a new server-uuid inferred
-    canonical field is created.
-    """
-    normalized_sport = sports_config.normalized_sport_id(sport_id)
-    length_bounds, width_bounds = sports_config.plausibility_bounds(normalized_sport)
-
-    rect = geometry.fit_track_as_field_observation(
-        track_coordinates, length_bounds=length_bounds, width_bounds=width_bounds)
-    if rect is None:
-        return resolve_field_uuid(field_uuid)
-
-    resolved = resolve_field_uuid(field_uuid)
-    if resolved is not None:
-        return merge_observation_into_field(
-            resolved, rect, outline=None, device_id=device_id, observed_trained=False)
-
-    canonical = find_matching_canonical_field(rect, sport_id=normalized_sport)
-    if canonical is not None:
-        return merge_observation_into_field(
-            canonical, rect, outline=None, device_id=device_id, observed_trained=False)
-
-    new_field = CommunityField(
-        uuid=str(uuid_module.uuid4()).lower(),
-        device_id=device_id,
-        name=None,
-        outline=None,
-        rect_center_lat=rect.center_lat,
-        rect_center_lon=rect.center_lon,
-        rect_length_m=rect.length_m,
-        rect_width_m=rect.width_m,
-        rect_heading_deg=rect.heading_deg,
-        source='inferred',
-        observation_count=1,
-        confidence=compute_confidence(CONFIDENCE_BASE_INFERRED, 1),
-        has_trained_observation=False,
         contributing_device_ids=[device_id],
         sport_id=normalized_sport,
     )
