@@ -21,18 +21,28 @@ def store_previous_build_rows(phone, teammate):
     def insert(document_class, *rows):
         document_class._get_collection().insert_many(rows)
 
-    insert(Device, *({'vendor_identifier': device_id, 'name': 'Phone', 'sessions': [], 'fields': []}
-                     for device_id in (phone, teammate)))
-    insert(Team, {'_id': CAPTAIN_TEAM, 'name': 'Herons'}, {'_id': DEFAULT_TEAM, 'name': 'Egrets'})
-    insert(Player, {'device_id': phone, 'name': 'Pat', 'team_code': DEFAULT_TEAM},
-           {'device_id': teammate, 'name': 'Sam', 'team_code': CAPTAIN_TEAM})
+    match_uuids = [new_uuid(), new_uuid()]
+    played_at = datetime(2026, 10, 1)
+    insert(Device,
+           {'vendor_identifier': phone, 'name': 'Phone', 'fields': [], 'sessions': [
+               {'uuid': match_uuid, 'track': {'coordinates': [[39.3, -82.1]]},
+                'recorded_at': played_at} for match_uuid in match_uuids]},
+           {'vendor_identifier': teammate, 'name': 'Phone', 'fields': [], 'sessions': []})
+    insert(Team, *({'_id': code, 'name': name, 'requires_consent': False, 'created_at': played_at,
+                    'owner_device_id': None, 'archived': False, 'archived_at': None}
+                   for code, name in ((CAPTAIN_TEAM, 'Herons'), (DEFAULT_TEAM, 'Egrets'))))
+    insert(Player, *({'device_id': device_id, 'name': name, 'team_code': team_code,
+                      'initials_only': False, 'consent_acknowledged_at': None,
+                      'updated_at': played_at}
+                     for device_id, name, team_code in ((phone, 'Pat', DEFAULT_TEAM),
+                                                        (teammate, 'Sam', CAPTAIN_TEAM))))
     insert(DeviceTeamMembership,
            {'device_id': phone, 'team_code': CAPTAIN_TEAM, 'joined_at': datetime(2026, 9, 1)},
            {'device_id': teammate, 'team_code': CAPTAIN_TEAM, 'joined_at': datetime(2026, 9, 2)})
-    match_uuids = [new_uuid(), new_uuid()]
     insert(Match, *({'_id': match_uuid, 'device_id': phone, 'team_code': team_code,
-                     'recorded_at': datetime(2026, 10, 1), 'track': {'coordinates': []},
-                     'events': [], 'stats': {}, 'created_at': datetime(2026, 10, 1)}
+                     'field_uuid': None, 'recorded_at': played_at, 'duration_s': 3000.0,
+                     'track': {'coordinates': [[39.3, -82.1]]}, 'events': [], 'stats': {},
+                     'sport_id': None, 'created_at': played_at}
                     for match_uuid, team_code in zip(match_uuids, (CAPTAIN_TEAM, DEFAULT_TEAM))))
     return match_uuids
 
@@ -62,6 +72,8 @@ def check_upgrade_path(app, capsys):
     matches = client.get(f'/devices/{phone}/matches', headers=headers).get_json()['matches']
     assert {match['uuid'] for match in matches} == set(match_uuids)
     assert Device.objects(vendor_identifier=phone).count() == 1
+    sessions = client.get(f'/devices/{phone}/sessions/', headers=headers).get_json()['sessions']
+    assert sorted(session['uuid'] for session in sessions) == sorted(match_uuids)  # each once
 
     # A second phone restored from the same backup: refused, then a new device.
     refused = register(client, phone, 'c2Vjb25k')
