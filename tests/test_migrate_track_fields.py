@@ -11,6 +11,7 @@ import pytest
 from bson import ObjectId
 
 from match_tracks import geometry
+from match_tracks.field_service import merge_observation_into_field
 from match_tracks.migrate_track_fields import main as migrate_track_fields_main
 from match_tracks.models import CommunityField, Device, Match
 from tests.helpers import make_field_outline, new_uuid
@@ -406,6 +407,37 @@ def test_fields_with_several_outlines_or_no_uploader_are_listed_and_left_alone(a
         assert re.search(f"^field '{field_uuid}'.*left as is: {reason}", output, re.MULTILINE)
     assert 'walked_fields_shared_by_several_uploaders: 1' in output
     assert 'walked_fields_left_as_is_for_other_reasons: 2' in output
+
+
+@pytest.mark.parametrize('upload_is_recorded', [True, False])
+def test_a_walker_dropped_by_a_racing_merge_is_not_taken_for_erased(app, capsys, upload_is_recorded):
+    """S33-8: a merge writes the whole contributor list, so one that read the row
+    before another's save drops that device. The walker never erased anything."""
+    creator, walker, late_player = new_uuid(), new_uuid(), new_uuid()
+    rectangle = geometry.fit_rect_to_coordinates(OUTLINE)
+    field_uuid = _insert(device_id=creator)
+    _insert_match(field_uuid, device_id=creator, created_at=FIELD_CREATED_AT + timedelta(seconds=1))
+    _insert_device(creator)
+    stale_read = CommunityField.objects(uuid=field_uuid).get()
+    merge_observation_into_field(CommunityField.objects(uuid=field_uuid).get(), rectangle,
+                                 outline=OUTLINE, device_id=walker, observed_trained=True)
+    alias_uuid = _insert_alias(field_uuid, device_id=walker)
+    _insert_device(walker, {alias_uuid if upload_is_recorded else new_uuid(): OUTLINE})
+    merge_observation_into_field(stale_read, rectangle, device_id=late_player)
+    raced = _fields().find_one({'_id': field_uuid})
+    assert raced['contributing_device_ids'] == [creator, late_player]  # the walker is gone
+    assert raced['outline'] == OUTLINE and raced['has_trained_observation']
+
+    output = _run(capsys, '--restore-walked')
+
+    assert 'erased_walkers_fields_removable: 0' in output
+    assert _field_uuids() == {field_uuid, alias_uuid}
+    after = _fields().find_one({'_id': field_uuid})
+    if upload_is_recorded:
+        assert after['contributing_device_ids'] == [walker]
+    else:  # not proven whose outline it is, but the walker's record shows no erasure
+        assert after == raced
+        assert re.search(f"^field '{field_uuid}'.*left as is", output, re.MULTILINE)
 
 
 @pytest.mark.parametrize('insert_erased', [

@@ -25,9 +25,11 @@ counts and added the players' devices to ``contributing_device_ids``, so
 ``/fields/nearby`` shows the walked outline to everyone. ``--restore-walked``
 undoes that where exactly one outline was ever uploaded and the data shows by
 whom (``_sole_walker``): the row becomes what that walk alone would have stored.
-If no device that uploaded an outline is a contributor any more, they erased
-their data (nothing else removes a contributor), and the field is removed as
-erasure now does; a walked field is never left without a contributor. Every
+If no device that uploaded an outline is a contributor or still has its record
+(``never_erased``), they erased their data, and the field is removed as erasure
+now does. A missing contributor alone proves nothing: two merges at the same
+moment could each write the whole list, and the later one dropped the other's
+device. Such a walker is put back when the field is restored. Every
 other walked field is left as is; those that more than their one uploader sees,
 or may see, are listed with the reason.
 
@@ -121,6 +123,15 @@ class _UploadRecords:
             has_every_uuid and record_id.generation_time.replace(tzinfo=None) <= created_at
             for record_id, has_every_uuid in records)
 
+    def never_erased(self, upload):
+        """True when the uploader of this row (a field or an alias stub) has not
+        erased its data: erasure deletes the device's record, so the record
+        still lists the upload or is at least older than it."""
+        return upload['_id'] in self.uploaded_uuids or any(
+            upload.get('created_at')
+            and record_id.generation_time.replace(tzinfo=None) <= upload['created_at']
+            for record_id, _ in self._records.get(upload.get('device_id'), []))
+
     def outline(self, device_id, field_uuid):
         """The outline the device uploaded as ``field_uuid``, or None."""
         record_ids = [record_id for record_id, _ in self._records.get(device_id, [])]
@@ -139,8 +150,8 @@ def _sole_walker(row, stubs, matches, upload_records):
     left a stub. With one stub the row was created either by a first upload or
     by a match track. It was a track when the creating device's upload record
     lacks the uuid, that record would have it, and the device's match from the
-    same moment is there; the stub's device is then the only uploader. If it is
-    still a contributor, its upload record must also hold the stored outline.
+    same moment is there; the stub's device is then the only uploader. Unless it
+    erased its data, its upload record must also hold the stored outline.
     """
     creator, created_at = row.get('device_id'), row.get('created_at')
     if row.get('seeded_origin') or not creator:
@@ -160,7 +171,7 @@ def _sole_walker(row, stubs, matches, upload_records):
         for match in matches)
     walker = stubs[0].get('device_id')
     if not created_by_match or not walker or (
-            walker in contributors
+            (walker in contributors or upload_records.never_erased(stubs[0]))
             and upload_records.outline(walker, stubs[0]['_id']) != row['outline']):
         return None, UNPROVEN
     return walker, None
@@ -230,18 +241,19 @@ def plan_track_field_removal(included_fields=(), restore_walked=False):
             contributors = row.get('contributing_device_ids') or []
             walker, reason = _sole_walker(row, stubs, matches, upload_records)
             # Whoever uploaded an outline created the row or left a stub.
-            possible_uploaders = [walker] if walker else [
-                device_id for device_id in (row.get('device_id'),
-                                            *(stub.get('device_id') for stub in stubs))
-                if device_id and not row.get('seeded_origin')]
-            if not contributors or (
-                    possible_uploaders and not set(possible_uploaders) & set(contributors)):
+            possible_uploads = ([stubs[0] if stubs else row] if walker else
+                                [] if row.get('seeded_origin') else
+                                [upload for upload in (row, *stubs) if upload.get('device_id')])
+            erased = not any(upload['device_id'] in contributors
+                             or upload_records.never_erased(upload)
+                             for upload in possible_uploads)
+            if erased and (possible_uploads or not contributors):
                 erased_walks.append(candidate)
             elif walker:
                 values = _restored_values(row, walker)
                 if values:
                     restores.append((row, values))
-            elif len(contributors) > 1 or (stubs and reason == UNPROVEN):
+            elif len(contributors) != 1 or (stubs and reason == UNPROVEN):
                 left_as_is.append((row, reason))
 
     ambiguous_uuids = {removal['row']['_id'] for removal in removals if removal['ambiguity']}
