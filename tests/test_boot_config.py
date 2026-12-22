@@ -99,6 +99,34 @@ def test_prod_refuses_to_boot_with_a_bad_legacy_closing_date(prod_environment, v
     assert 'LEGACY_REGISTRATION_CLOSES_AT' in result.stderr
 
 
+def _date_in(days):
+    return (datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(days=days)).isoformat()
+
+
+@pytest.mark.parametrize('days, exit_code, message', (
+    (30, 0, '30 day(s) remaining'), (-365, 1, 'the date is in the past'),
+    (61, 1, 'more than 60 days ahead')))
+def test_the_check_command_judges_the_closing_date(prod_environment, days, exit_code, message):
+    prod_environment['LEGACY_REGISTRATION_CLOSES_AT'] = _date_in(days)
+    result = _boot(prod_environment,
+                   'from match_tracks.check_registration_date import main; main()')
+    assert result.returncode == exit_code, result.stderr
+    assert message in (result.stderr if exit_code else result.stdout)
+    assert 'LEGACY_REGISTRATION_CLOSES_AT is 20' in result.stdout
+
+
+@pytest.mark.parametrize('days, warning', (
+    (30, None), (-1, 'the date is in the past'), (61, 'more than 60 days ahead')))
+def test_prod_boots_and_logs_the_closing_date_even_after_it(prod_environment, days, warning):
+    prod_environment['LEGACY_REGISTRATION_CLOSES_AT'] = _date_in(days)
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
+    [line] = [line for line in result.stdout.splitlines() if 'LEGACY_REGISTRATION' in line]
+    assert f'{max(days, 0)} day(s) remaining' in line
+    assert ('WARNING' in line) is bool(warning) and (warning or '') in line
+
+
 @pytest.mark.parametrize('value, expected', (
     ('2027-01-20', '2027-01-20 00:00:00'), ('2027-01-20T12:30:00Z', '2027-01-20 12:30:00'),
     ('2027-01-20T12:30:00+02:00', '2027-01-20 10:30:00'), ('2027-01-20T12:30', '2027-01-20 12:30:00')))

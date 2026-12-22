@@ -85,6 +85,15 @@ if env == "prod":
             "ENV=prod requires TRUSTED_PROXY_COUNT >= 1 (the number of proxies in "
             "front of gunicorn); refusing to start")
 
+if env == "prod":
+    # Logged, never refused: the server must also start after the date.
+    from match_tracks.legacy_registration import closing_date_line, closing_date_problem
+    registration_closes_at = app.config['LEGACY_REGISTRATION_CLOSES_AT']
+    registration_date_problem = closing_date_problem(registration_closes_at)
+    print(closing_date_line(registration_closes_at)
+          + (f'; WARNING: {registration_date_problem}' if registration_date_problem else ''),
+          flush=True)
+
 trusted_proxy_count = app.config.get('TRUSTED_PROXY_COUNT') or 0
 if trusted_proxy_count > 0:
     # Trust exactly this many proxy hops so request.remote_addr (the rate

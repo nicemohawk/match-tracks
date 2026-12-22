@@ -90,7 +90,11 @@ The window, in order:
 
 1. **Before the window:** apply the section 1 config (section 1 gives the
    commands, with `--no-restart`). The running PR #14 build doesn't read the new
-   keys.
+   keys. Check the closing date first, in a checkout of the build to deploy:
+   `ENV=dev LEGACY_REGISTRATION_CLOSES_AT=<the date> python -m match_tracks.check_registration_date`.
+   Also check there that the operator captain route exists:
+   `grep -rn "/operator/teams/<code>/captain" match_tracks`. **If it prints
+   nothing, stop:** a wrong captain could not be corrected after the deploy.
 2. **Stop serving:** `dokku ps:scale match-tracks web=0`. This stops the PR #14
    containers, and later deploys start no web container while the scale is 0.
 3. **Back up the database** (after the scale-down, so nothing writes after the
@@ -121,7 +125,11 @@ The window, in order:
    `mongodump --archive` (the restore above fails clearly if not).
 5. **Build the new image without serving:** from a checkout of `master`,
    `git push dokku master:main` (section 4). With web at 0 it builds and
-   releases but starts nothing.
+   releases but starts nothing. Check the closing date in the app's new
+   configuration:
+   `dokku run match-tracks python -m match_tracks.check_registration_date`.
+   Fix the date before going on if it exits with `STOP`: the server starts with
+   any date, but one in the past refuses every pre-1.0 device.
 6. **Run data steps 1–7 below**, the Python ones with `dokku run`, each after
    its preview.
 7. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
@@ -164,7 +172,9 @@ authenticates only `Authorization: APIKey` (its built-in `hi-bob`), which the
 registering iOS build no longer sends. Their `device_secrets` rows are gone
 too, so if the new build is deployed again they are refused until they
 register again (check for iOS: that the app re-registers when its secret is
-refused). PR #14 does not read the section 1 config, so that can stay.
+refused). PR #14 does not read the section 1 config, so that can stay, except
+`LEGACY_REGISTRATION_CLOSES_AT`: set a new date before deploying the new build
+again, or devices with data are refused once the old one has passed.
 
 1. **Entitlements migration:** `dokku run match-tracks env PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
@@ -237,8 +247,9 @@ refused). PR #14 does not read the section 1 config, so that can stay.
       is an error and nothing is written. If you exclude anything, run the
       dry run again with those flags and review its table and `plan_hash`.
       **Check the captain of every team** against the person you know runs it.
-      Wrong ones don't block the run: correct them after the deploy with
-      `POST /operator/teams/<code>/captain`. Before the first deploy no device
+      Note the wrong ones and correct them after the deploy with
+      `POST /operator/teams/<code>/captain`; if the build being deployed
+      doesn't have that route (window item 1), stop. Before the first deploy no device
       has a secret, so the unregistered list names every captain, owner and
       payer; compare it with `GET /operator/legacy-devices` later (section 5).
       This output holds players' names: keep it on your terminal.
@@ -447,7 +458,7 @@ the host, and that `dokku config:help` lists `--encoded`.
 | `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must load at least one certificate (directories: `.pem`/`.crt`/`.cer` files only) | **Boot refused** |
 | `APPLE_APP_ID_PREFIX` | The 10-char Apple Team ID, used in the `apple-app-site-association` document | **Boot refused** (otherwise the AASA would ship the `TEAMID` placeholder and Universal Links would not work) |
 | `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
-| `LEGACY_REGISTRATION_CLOSES_AT` | When registration of pre-1.0 devices closes: **14 days after the deploy**, as an ISO 8601 date (its midnight) or datetime, UTC unless it carries an offset. If the deploy slips, move it too | **Boot refused** (also if it doesn't parse, in every environment); elsewhere unset means open |
+| `LEGACY_REGISTRATION_CLOSES_AT` | When registration of pre-1.0 devices closes: **30 days after the 1.0 TestFlight build is available to testers** (the deploy is planned for the day that build is ready), as an ISO 8601 date (its midnight) or datetime, UTC unless it carries an offset. If the build slips, move it too. Every start logs the date and the days remaining, with a warning when it is past or more than 60 days ahead | **Boot refused** (also if it doesn't parse, in every environment); elsewhere unset means open |
 | `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |
 | `DEVICE_SECRET_DUAL_ACCEPT` | `0` (leave unset) in prod | Default `0`: any install without a registered secret gets 401 on every device route |
 | `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod; ignored under `ENV=prod` | Default `0`: only production attestations (AAGUID `appattest`) register |
@@ -531,7 +542,7 @@ ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
   ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/app-store' \
   APPLE_APP_ID_PREFIX='<TEAMID>' \
   APP_STORE_URL='https://apps.apple.com/app/matchtracker/id<numeric id>' \
-  LEGACY_REGISTRATION_CLOSES_AT='<deploy date + 14 days, YYYY-MM-DD>' \
+  LEGACY_REGISTRATION_CLOSES_AT='<TestFlight build date + 30 days, YYYY-MM-DD>' \
   ENTITLEMENT_ALLOWED_ENVIRONMENTS='Production,Sandbox' \
   DEVICE_SECRET_DUAL_ACCEPT=0 \
   TRUSTED_PROXY_COUNT=1
@@ -682,8 +693,14 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
   read -rs OPERATOR_KEY
   (umask 077; printf 'Authorization: APIKey %s\n' "$OPERATOR_KEY" > ~/.match-tracks-operator-header); unset OPERATOR_KEY
   curl -s -H @"$HOME/.match-tracks-operator-header" 'https://match-tracks.service.nicemohawk.com/reports?status=open'
+  curl -s -H @"$HOME/.match-tracks-operator-header" 'https://match-tracks.service.nicemohawk.com/operator/legacy-devices'
   rm ~/.match-tracks-operator-header
   ```
+- **Right after scaling up**, before anyone updates the app: in the second
+  answer `closed` must be `false` and `closes_at` the date you intended. Run
+  `dokku run match-tracks python -m match_tracks.check_registration_date`
+  again too. If either is wrong, set the right date with `dokku config:set`
+  at once (this restarts the app).
 
 ## 5. After deploy — retire the shared key
 1. Confirm `LEGACY_SHARED_API_KEYS` is unset and `DEVICE_SECRET_DUAL_ACCEPT=0`
@@ -695,10 +712,16 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
 2. Remove the shared key from CloudKit so old builds stop fetching it.
 
 **Pre-1.0 devices.** Registration of pre-1.0 devices closes on
-`LEGACY_REGISTRATION_CLOSES_AT`; registrations are audited. In the days before
-it, call `GET /operator/legacy-devices` with the operator key (header file as in
-section 4): `registered` is the audit (rows expire after 90 days, so save the
-answer if you need it longer), `unregistered` the devices still to register that
-hold a captaincy, a team ownership or a subscription. Correct a captain with
-`POST /operator/teams/<code>/captain`. To give someone more time, set a later
-date with `dokku config:set` (this restarts the app).
+`LEGACY_REGISTRATION_CLOSES_AT`; registrations are audited.
+- **On day 14 and day 25** after the build reached testers, call
+  `GET /operator/legacy-devices` with the operator key (header file as in
+  section 4) and contact the testers behind the `unregistered` devices: those
+  still to register that hold a captaincy, a team ownership or a subscription.
+  They need to open the 1.0 build before the date.
+- `registered` is the audit. Its rows expire after 90 days, so save the answer
+  if you need it longer.
+- Correct a captain with `POST /operator/teams/<code>/captain`.
+- To give everyone more time, set a later date with `dokku config:set` (this
+  restarts the app) **before** the old one passes. Set after it, a later date
+  reopens registration for every pre-1.0 device that has not registered, and
+  does not help a device whose app has already started over with a new id.

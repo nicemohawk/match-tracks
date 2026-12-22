@@ -57,6 +57,7 @@ per IP and per device id.
 | 403 | `device_secret_invalid` | Wrong secret |
 | 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
+| 409 | `erasure_in_progress` | The device's erasure has begun. Only `DELETE /devices/<id>` is accepted; send it again if it didn't answer `202`. Also the answer to a request that was running when the erasure began: what it wrote is removed |
 
 A list, object or number where a route expects a string is refused with 400:
 `invalid_team_code` (`POST /devices/<id>/live` `team_code`; a live POST with no
@@ -92,11 +93,13 @@ means the 1500 m default.
   with a new device id (see "New device id" below for moving a subscription).
 
 ## Pre-1.0 devices (operator)
-Registration of pre-1.0 devices closes on `LEGACY_REGISTRATION_CLOSES_AT`;
-registrations are audited. `GET /operator/legacy-devices` (operator key) →
-`{closes_at, closed, registered: [{device_id, registered_at, attest_key_id, app_version|null}], registered_kept_days: 90, unregistered: [{device_id, player_name|null, holds: [{role: captain|owner|subscription, team_code|null, team_name|null}]}]}`.
+Registration of pre-1.0 devices closes on `LEGACY_REGISTRATION_CLOSES_AT`, 30
+days after the 1.0 TestFlight build is available to testers; registrations are
+audited. `GET /operator/legacy-devices` (operator key) →
+`{closes_at, closed, days_remaining, registered: [{device_id, registered_at, attest_key_id, app_version|null}], registered_kept_days: 90, unregistered: [{device_id, player_name|null, holds: [{role: captain|owner|subscription, team_code|null, team_name|null}]}]}`.
 `registered` comes from the audit log, whose rows expire after 90 days;
-`app_version` is the attested bundle version. `unregistered` lists only devices
+`app_version` is the attested bundle version. `days_remaining` counts a started
+day whole and is 0 once closed. `unregistered` lists only devices
 that hold a captaincy, a team ownership or a subscription.
 
 ## How long the server keeps things
@@ -105,7 +108,7 @@ of the time given.
 
 | Record | What it holds | How long | In the export | Removed by erasure |
 |---|---|---|---|---|
-| Audit log (`audit_log`) | Role changes, removals, operator actions, erasures, pre-1.0 registrations: action, device ids, member id, time | 90 days | No | No, it expires |
+| Audit log (`audit_log`) | Role changes, removals, operator actions, erasures, pre-1.0 registrations: action, team, device ids, member id, request id, time, and a detail that can hold an attestation key id and app version, a subscription's transaction id, a report id, a role or join policy, the operator's label and the reason they typed | 90 days | No | No, it expires |
 | Join request (`join_requests`) | Device id, team, time | 30 days (can be accepted for 14), or until decided or withdrawn | Yes | Yes |
 | Join decline (`join_declines`) | Device id, team, time | 7 days | Yes | Yes |
 | Idempotency record (`idempotency_records`) | Device id, `Idempotency-Key`, the team it created | 24 hours | No | Yes |
@@ -516,6 +519,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `deleted_team_events` counts the deleted events that carried a team (shown on a
   team timeline), so the app can state it in the delete confirmation. The field is
   additive; clients that read only `deletion_id` are unaffected.
+- **An erasure that fails can be sent again** with the same secret, until it answers
+  `202`, and ends as if it had not been interrupted. Keep the secret until then. The
+  count above covers only the events the last request still found.
 - **Erasure unlinks subscriptions instead of deleting them.** Apple keeps sending
   notifications for a subscription after the device that paid for it is erased, and
   every signed transaction still carries the device id as `appAccountToken`. Deleting

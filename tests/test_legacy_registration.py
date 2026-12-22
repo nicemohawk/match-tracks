@@ -210,6 +210,7 @@ def test_operator_route_lists_registered_and_unregistered_devices(
     body = response.get_json()
     assert (body['closes_at'], body['closed'], body['registered_kept_days']) == (
         '2099-01-20T00:00:00Z', False, 90)
+    assert body['days_remaining'] == legacy_registration.days_remaining(datetime(2099, 1, 20))
     [entry] = body['registered']
     assert entry.pop('registered_at').endswith('Z')
     assert entry == {'device_id': registered, 'attest_key_id': 'abcd', 'app_version': None}
@@ -220,6 +221,15 @@ def test_operator_route_lists_registered_and_unregistered_devices(
         owner: (None, [{'role': 'owner', **otters}]),
         payer: (None, [{'role': 'subscription', 'team_code': None, 'team_name': None}]),
     }
+
+
+@pytest.mark.parametrize('from_now, remaining', (
+    (timedelta(days=-3), 0), (timedelta(hours=1), 1), (timedelta(days=5), 5)))
+def test_operator_route_counts_the_days_remaining(
+        bare_client, admin_headers, closing, from_now, remaining):
+    closing(from_now)
+    body = bare_client.get('/operator/legacy-devices', headers=admin_headers).get_json()
+    assert (body['days_remaining'], body['closed']) == (remaining, remaining == 0)
 
 
 def test_operator_route_refuses_everyone_but_operators(bare_client, device_secret_headers):

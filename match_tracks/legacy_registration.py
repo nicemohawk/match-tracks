@@ -5,16 +5,20 @@ device id that has none was written before 1.0. The one exception is a
 subscription an operator moved to a device, which may not have registered yet.
 """
 
+import math
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import current_app
 
 from match_tracks.models import (CommunityField, Device, DeviceSecret, DeviceTeamMembership,
                                  Entitlement, LiveStatus, Match, Player, SeedRequest, Team)
 
-# Where the pre-1.0 builds stored a device id, indexed fields only. Match events
-# and field contributors come with a row in one of these; a comment may not.
+MAXIMUM_DAYS_AHEAD = 60  # a date further off than this is probably a typing error
+
+# Checked: devices, players, matches, team memberships and owners, live status,
+# seed requests, fields and (below) subscriptions. Comments and events alone
+# don't count.
 DEVICE_ID_FIELDS = (
     (Device, 'vendor_identifier'), (Player, 'device_id'), (Match, 'device_id'),
     (DeviceTeamMembership, 'device_id'), (Team, 'owner_device_id'),
@@ -26,6 +30,30 @@ def registration_closed(now=None):
     """True from ``LEGACY_REGISTRATION_CLOSES_AT`` on; never when it is unset."""
     closes_at = current_app.config.get('LEGACY_REGISTRATION_CLOSES_AT')
     return closes_at is not None and (now or datetime.utcnow()) >= closes_at
+
+
+def days_remaining(closes_at, now=None):
+    """Days until ``closes_at``, a started day counting whole; 0 once closed."""
+    return max(0, math.ceil((closes_at - (now or datetime.utcnow())) / timedelta(days=1)))
+
+
+def closing_date_problem(closes_at, now=None):
+    """What is wrong with ``closes_at`` as the date of a new deploy, or None.
+
+    Never a reason not to boot: the server restarts after the date too.
+    """
+    now = now or datetime.utcnow()
+    if closes_at <= now:
+        return 'the date is in the past: registration of pre-1.0 devices is closed'
+    if closes_at - now > timedelta(days=MAXIMUM_DAYS_AHEAD):
+        return f'the date is more than {MAXIMUM_DAYS_AHEAD} days ahead'
+    return None
+
+
+def closing_date_line(closes_at):
+    """The date and the days remaining, for the boot log and the check command."""
+    return (f'LEGACY_REGISTRATION_CLOSES_AT is {closes_at:%Y-%m-%dT%H:%M:%SZ}, '
+            f'{days_remaining(closes_at)} day(s) remaining')
 
 
 def known_to_server(device_id):

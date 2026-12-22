@@ -195,6 +195,7 @@ def operator_legacy_devices():
     return jsonify({
         'closes_at': closes_at.strftime(TIMESTAMP_FORMAT) if closes_at else None,
         'closed': legacy_registration.registration_closed(),
+        'days_remaining': legacy_registration.days_remaining(closes_at) if closes_at else None,
         'registered': registered,
         'registered_kept_days': 90,  # the AuditLog TTL
         'unregistered': unregistered,
