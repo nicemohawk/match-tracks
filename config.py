@@ -71,7 +71,7 @@ class Config(object):
     # behind dokku's nginx so the rate limiter keys on the real client IP.
     TRUSTED_PROXY_COUNT = int(os.environ.get('TRUSTED_PROXY_COUNT', 0))
     # Per-request payload caps; exceeding one is a 400 (see match_tracks/payload_limits.py).
-    MAX_TRACK_POINTS = int(os.environ.get('MAX_TRACK_POINTS', 50000))  # points per track
+    MAX_TRACK_POINTS = int(os.environ.get('MAX_TRACK_POINTS', 50000))  # points per field outline
     MAX_EVENTS_PER_REQUEST = int(os.environ.get('MAX_EVENTS_PER_REQUEST', 2000))  # events per session / live post
     MAX_STRING_LENGTH = int(os.environ.get('MAX_STRING_LENGTH', 4000))  # any free-text field
     MAX_SESSIONS_PER_UPLOAD = int(os.environ.get('MAX_SESSIONS_PER_UPLOAD', 200))  # sessions per POST

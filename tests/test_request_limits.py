@@ -53,15 +53,14 @@ def test_only_upload_routes_get_the_larger_body_cap(app, monkeypatch, client, ad
 
 # --- payload caps ------------------------------------------------------------
 
-def test_too_many_track_points_rejected(app, monkeypatch, client, admin_headers, device_secret_headers):
+def test_the_point_cap_does_not_apply_to_sessions_but_the_body_cap_does(
+        app, monkeypatch, client, admin_headers, device_secret_headers):
     monkeypatch.setitem(app.config, 'MAX_TRACK_POINTS', 3)
+    monkeypatch.setitem(app.config, 'MAX_UPLOAD_CONTENT_LENGTH', 4096)
     headers = _headers(admin_headers, device_secret_headers)
-    ok = make_session_payload(str(uuid.uuid4()), RECORDED_AT, [[1.0, 1.0]] * 3)
-    assert _post_sessions(client, headers, [ok]).status_code == 200
-    too_many = make_session_payload(str(uuid.uuid4()), RECORDED_AT, [[1.0, 1.0]] * 4)
-    response = _post_sessions(client, headers, [too_many])
-    assert response.status_code == 400
-    assert response.get_json()['reason'] == 'too_many_track_points'
+    for point_count, status in ((4, 200), (4096, 413)):
+        session = make_session_payload(str(uuid.uuid4()), RECORDED_AT, [[1.0, 1.0]] * point_count)
+        assert _post_sessions(client, headers, [session]).status_code == status
 
 
 def test_too_many_track_points_rejected_on_field_upload(app, monkeypatch, client, admin_headers,

@@ -330,7 +330,7 @@ def _legacy_page(queryset, time_field):
 
 def _legacy_session_wire_entries(device):
     """``(entries, next_cursor)``: old embedded sessions plus one page of the
-    device's ``Match`` records, in the 2019 wire shape.
+    device's ``Match`` records, in the 2019 wire shape without ``track``.
 
     New uploads are no longer appended to ``Device.sessions`` (a Mongo document
     is capped at 16 MB), so newer data is rendered from ``Match``. A match that
@@ -342,8 +342,7 @@ def _legacy_session_wire_entries(device):
         Match.objects(device_id=device.vendor_identifier.lower(), uuid__nin=embedded_uuids),
         'recorded_at')
     rendered_matches = [
-        Session(uuid=match.uuid, track=match.track or {},
-                recorded_at=match.recorded_at or match.created_at)
+        Session(uuid=match.uuid, recorded_at=match.recorded_at or match.created_at)
         for match in matches]
     embedded = [] if request.args.get('cursor') else list(device.sessions)
     return SessionSchema().dump(embedded + rendered_matches, many=True), next_cursor
@@ -564,7 +563,6 @@ def _upsert_match_from_session(device_id, session_dict):
 
     team_code = session_dict.get('team_code')
     player_name = session_dict.get('player_name')
-    track = session_dict.get('track')
 
     # A known field uuid (alias -> canonical) links the match to the field; the
     # upload never creates or changes a field. Without one a re-upload keeps its link.
@@ -581,7 +579,8 @@ def _upsert_match_from_session(device_id, session_dict):
 
     from match_tracks.sports_config import normalized_sport_id
 
-    events = session_dict.get('events') or []
+    # The session's ``track`` is ignored: the server keeps no match GPS.
+    events = [payload_limits.stored_event(event) for event in session_dict.get('events') or []]
     stats = {key: value for key, value in (session_dict.get('stats') or {}).items()
              if key in payload_limits.NUMERIC_STATS_KEYS}
     saved = _save_match_record(match_uuid, existing_match, dict(
@@ -589,7 +588,6 @@ def _upsert_match_from_session(device_id, session_dict):
         field_uuid=field_uuid_value,
         recorded_at=_parse_timestamp(session_dict.get('recorded_at')),
         duration_s=session_dict.get('duration_s'),
-        track=track,
         events=events,
         stats=stats,
         team_code=team_code,
@@ -684,7 +682,7 @@ def add_fields(identifier):
 
 
 def _match_summary(match):
-    """Compact list-view of a match (no track/events)."""
+    """Compact list-view of a match (no events)."""
     return {
         'uuid': match.uuid,
         'recorded_at': _format_timestamp(match.recorded_at),
@@ -704,7 +702,6 @@ def _match_detail(match):
         'duration_s': match.duration_s,
         'field_uuid': match.field_uuid,
         'team_code': match.team_code,
-        'track': match.track or {},
         'events': match.events or [],
         'stats': match.stats or {},
         'created_at': _format_timestamp(match.created_at),

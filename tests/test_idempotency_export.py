@@ -158,7 +158,7 @@ def test_export_returns_own_data_and_excludes_others_and_secrets(client, headers
                                     'removed_at': None}]
     assert [match['id'] for match in body['matches']] == ['match-A']
     assert body['matches'][0]['recorded_at'] == '2026-01-02T03:04:05Z'
-    assert body['matches'][0]['track'] == {'coordinates': [[1, 2]]}
+    assert 'track' not in body['matches'][0]  # stored by an older build
     assert [event['id'] for event in body['events']] == ['event-A']
     assert [comment['id'] for comment in body['comments']] == ['comment-A']
     assert [report['id'] for report in body['reports']] == ['report-A']

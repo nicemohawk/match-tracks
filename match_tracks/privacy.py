@@ -400,7 +400,7 @@ def export_device_data(identifier):
         'device': DeviceSchema().dump(legacy_device) if legacy_device else None,
         'player': _document_json(player, exclude=('device_id',)) if player else None,
         'memberships': memberships,
-        'matches': [_document_json(match)
+        'matches': [_document_json(match, exclude=('track',))
                     for match in Match.objects(device_id=device_id).order_by('recorded_at')],
         'events': [_document_json(event)
                    for event in MatchEvent.objects(device_id=device_id).order_by('date')],
