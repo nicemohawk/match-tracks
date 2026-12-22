@@ -1,7 +1,7 @@
 """A block can be placed on anyone the caller has seen on a team: a requester, a
 declined one, or someone who has left; an erased person's id answers 410."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 import pytest
 
@@ -162,7 +162,7 @@ def test_erasure_leaves_only_bare_tombstones_for_every_id(client, team):
     assert client.delete(f'/devices/{requester}', headers=_as(requester)).status_code == 202
     assert {row.member_id for row in ErasedMemberId.objects} == member_ids
     for row in ErasedMemberId._get_collection().find():
-        assert set(row) == {'_id', 'erased_at'}
+        assert set(row) == {'_id', 'erased_on'} and row['erased_on'].time() == time.min
     assert RetiredMemberId.objects.count() == 0
     for member_id in member_ids:
         assert _block(client, player, member_id) == ERASED

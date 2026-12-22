@@ -92,7 +92,7 @@ means the 1500 m default.
 | Record | What it holds | How long | In the export | Removed by erasure |
 |---|---|---|---|---|
 | Retired member id (`retired_member_ids`) | A `member_id` whose membership or join request was deleted, its device id and team, whether it was a member, time | 90 days | Yes, `retired_member_ids` | Yes |
-| Erased member id (`erased_member_ids`) | The bare random `member_id` of someone who erased their data, time | 90 days | No: it holds no device id to find it by | No: erasure writes it, and it expires |
+| Erased member id (`erased_member_ids`) | The bare random `member_id` of someone who erased their data, the day | 90 days | No: it holds no device id to find it by | No: erasure writes it, and it expires |
 
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).

@@ -3,7 +3,7 @@ consent-gated rosters, explicit team creation, and full device data deletion.
 """
 
 import uuid as uuid_module
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
@@ -257,7 +257,7 @@ def delete_device_data(device_id):
     # an erasure that stops part-way still finds the ids when it is sent again.
     for member_id in issued_member_ids:
         ErasedMemberId.objects(member_id=member_id).update_one(
-            set__erased_at=datetime.utcnow(), upsert=True)
+            set__erased_on=datetime.combine(datetime.utcnow(), time.min), upsert=True)
 
     # Reports about this device's members no longer point at anyone.
     reported_identifiers = list(issued_member_ids | {normalized_device_id})

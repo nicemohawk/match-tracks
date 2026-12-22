@@ -111,7 +111,7 @@ EXPECTED_TTL = {
     AuditLog: ('created_at', 90 * DAY),
     IdempotencyRecord: ('created_at', DAY),
     RetiredMemberId: ('retired_at', 90 * DAY),
-    ErasedMemberId: ('erased_at', 90 * DAY),
+    ErasedMemberId: ('erased_on', 90 * DAY),
 }
 
 
