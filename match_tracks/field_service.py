@@ -150,8 +150,9 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     devices, trained-evidence flag, source, confidence, and observation count
     are updated per the merge rules.
 
-    With ``upload_uuid``, the same write records that upload as merged, and
-    raises ``SaveConditionError``, changing nothing, if it already was.
+    With ``upload_uuid``, the same write records that upload as merged.
+    Raises ``SaveConditionError``, changing nothing, if it already was, or if
+    an erasure has since removed the field or the device from it.
     """
     existing_count = canonical.observation_count or 0
     trained_count = 0
@@ -182,7 +183,8 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     canonical.observation_count = existing_count + 1
     canonical.trained_observation_count = trained_count + (1 if observed_trained else 0)
 
-    if device_id is not None and device_id not in canonical.contributing_device_ids:
+    already_contributed = device_id in canonical.contributing_device_ids
+    if device_id is not None and not already_contributed:
         canonical.contributing_device_ids.append(device_id)
 
     canonical.has_trained_observation = canonical.has_trained_observation or observed_trained
@@ -202,12 +204,14 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
                        else CONFIDENCE_BASE_INFERRED)
     canonical.confidence = compute_confidence(confidence_base, canonical.observation_count)
 
-    if upload_uuid is None:
-        canonical.save()
-    else:
+    # A contributor who is gone by now was erased: never bring the field back.
+    save_condition = {'contributing_device_ids': device_id} if already_contributed else {
+        'uuid': canonical.uuid}
+    if upload_uuid is not None:
         canonical.merged_upload_uuids = [
             *canonical.merged_upload_uuids, upload_uuid][-MERGED_UPLOADS_REMEMBERED:]
-        canonical.save(save_condition={'merged_upload_uuids__ne': upload_uuid})
+        save_condition['merged_upload_uuids__ne'] = upload_uuid
+    canonical.save(save_condition=save_condition)
     return canonical
 
 

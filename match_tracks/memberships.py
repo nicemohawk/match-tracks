@@ -703,7 +703,7 @@ def rotate_device_secret(identifier):
     new_secret = secrets.token_urlsafe(32)
     record.secret_hash = hash_device_secret(new_secret)
     record.rotated_at = datetime.utcnow()
-    record.save()
+    record.save(save_condition={'device_id': record.device_id})  # never revives an erased row
     return jsonify({'secret': new_secret}), 200
 
 

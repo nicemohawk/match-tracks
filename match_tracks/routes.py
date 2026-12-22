@@ -74,7 +74,7 @@ def _upsert_player(device_id, player_name, team_code):
             player.team_code = team_code
         player.updated_at = datetime.utcnow()
         try:
-            player.save()
+            player.save(save_condition={'device_id': device_id})  # never revives an erased row
             return
         except NotUniqueError:
             if attempt == 0:
@@ -217,7 +217,7 @@ def create_device():
     if existing is not None:
         if created_device.name is not None:
             existing.name = created_device.name
-            existing.save()
+            existing.save(save_condition={'vendor_identifier': existing.vendor_identifier})
         return jsonify({'device': device_schema.dump(existing), **extra})
 
     created_device.save()
@@ -275,7 +275,7 @@ def update_device(identifier):
         if str(json_data['vendor_identifier']).lower() != device.vendor_identifier:
             return jsonify({'reason': 'not_your_device'}), 403
 
-    device.save()
+    device.save(save_condition={'vendor_identifier': device.vendor_identifier})
 
     return jsonify({'updated_device': device_schema.dump(device)})
 

@@ -409,6 +409,7 @@ class DeviceSecret(db.Document):
     sign_count = db.IntField(default=0)
     rotated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
+    erasing_at = db.DateTimeField(null=True)  # erasure begun: only DELETE is accepted
 
 
 class DeviceChallenge(db.Document):

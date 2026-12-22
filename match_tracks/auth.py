@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import os
 import uuid
+from datetime import datetime
 from functools import wraps
 
 from flask import current_app, g, jsonify, request
@@ -190,7 +191,7 @@ def _authenticate_device():
             return wrong_credential_denial((jsonify({'reason': 'device_secret_invalid'}), 403))
         if record.revoked_at is not None:
             return jsonify({'reason': 'device_secret_revoked'}), 403
-        return {'device_id': device_id, 'admin': False}
+        return {'device_id': device_id, 'admin': False, 'erasing': record.erasing_at is not None}
 
     # Migration window: a legacy shared key (or a per-device key) in place of a
     # secret. Never admin, and never valid for a device that has a secret.
@@ -223,7 +224,36 @@ def device_auth_required(view_function):
     Sets the principal to ``{'device_id', 'admin': False}`` (plus ``legacy`` when
     admitted by the dual-accept window). The ``Authorization`` header is ignored
     when a valid secret is presented, and an admin key alone is never enough.
+
+    Once the device's erasure has begun, every request gets ``409
+    erasure_in_progress``. One that was already running removes what it wrote.
     """
+    @wraps(view_function)
+    def wrapped(*args, **kwargs):
+        outcome = _authenticate_device()
+        if isinstance(outcome, tuple):
+            return outcome
+        if outcome.get('erasing'):
+            return _erasure_in_progress()
+        g.device_principal = outcome
+        if request.method in ('GET', 'HEAD', 'OPTIONS') or outcome.get('legacy'):
+            return view_function(*args, **kwargs)
+        started_at = datetime.utcnow()
+        try:
+            response = view_function(*args, **kwargs)
+        except Exception:
+            if _erased_meanwhile(outcome['device_id'], started_at):
+                return _erasure_in_progress()
+            raise
+        if _erased_meanwhile(outcome['device_id'], started_at):
+            return _erasure_in_progress()
+        return response
+
+    return wrapped
+
+
+def erasure_auth_required(view_function):
+    """``device_auth_required`` for the erasure itself, which may be sent again."""
     @wraps(view_function)
     def wrapped(*args, **kwargs):
         outcome = _authenticate_device()
@@ -233,6 +263,32 @@ def device_auth_required(view_function):
         return view_function(*args, **kwargs)
 
     return wrapped
+
+
+def _erasure_in_progress():
+    return jsonify({'reason': 'erasure_in_progress'}), 409
+
+
+def _erased_meanwhile(device_id, started_at):
+    """True when the device's erasure began after ``started_at``; repeats its deletes.
+
+    The erasure marks the secret before it deletes anything, so a request that
+    still finds the secret unmarked here wrote its rows in time to be deleted.
+    """
+    from match_tracks.models import AuditLog, DeviceSecret
+    from match_tracks.privacy import erase_device_records
+
+    secret = DeviceSecret.objects(device_id=device_id).first()
+    if secret is not None:
+        erasing_since = secret.erasing_at
+    else:  # finished, if it left its audit entry; a secret can also be deleted by hand
+        entry = AuditLog.objects(action='device_deleted', subject_device_id=device_id,
+                                 created_at__gte=started_at).first()
+        erasing_since = started_at if entry else None
+    if erasing_since is None:
+        return False
+    erase_device_records(device_id, erasing_since)
+    return True
 
 
 def bootstrap_device_denial(identifier):

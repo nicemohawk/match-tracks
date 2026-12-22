@@ -223,7 +223,7 @@ def put_device_player(identifier):
     player = Player.objects(device_id=device_id).first() or Player(device_id=device_id)
     player.name = player_name  # stored exactly as typed
     player.updated_at = datetime.utcnow()
-    player.save()
+    player.save(save_condition={'device_id': device_id})  # never revives an erased row
     return jsonify({'player_name': player.name}), 200
 
 
