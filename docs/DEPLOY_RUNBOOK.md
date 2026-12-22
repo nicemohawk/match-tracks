@@ -711,7 +711,7 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
    dokku config:get match-tracks LEGACY_SHARED_API_KEYS | wc -c    # must print 0
    dokku config:get match-tracks DEVICE_SECRET_DUAL_ACCEPT          # 0 or nothing
    ```
-2. Remove the shared key from CloudKit so old builds stop fetching it.
+2. The key that build 18 reads from CloudKit goes after the closing date (below).
 
 **Pre-1.0 devices.** Registration of pre-1.0 devices closes on
 `LEGACY_REGISTRATION_CLOSES_AT`; registrations are audited.
@@ -727,3 +727,21 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
   restarts the app) **before** the old one passes. Set after it, a later date
   reopens registration for every pre-1.0 device that has not registered, and
   does not help a device whose app has already started over with a new id.
+- **After the closing date, once build 18 is retired** (expired in TestFlight,
+  no tester still on it), retire its key, in this order:
+  1. Make sure no operator uses that key: every operator request and script must
+     work with the separate operator key from section 1. If that key is the same
+     one, first create a new operator key as in section 1.
+  2. CloudKit dashboard → public database → delete the record `default` (its
+     field `apiKey` is the key build 18 reads).
+  3. Drop the key from `API_TOKENS` by setting it to the operator key alone, in
+     a shell on the dokku host (this restarts the app):
+     ```
+     read -rs OPERATOR_KEY    # paste the operator key, not build 18's
+     dokku config:set match-tracks "API_TOKENS={\"$OPERATOR_KEY\":\"operator\"}"
+     unset OPERATOR_KEY
+     ```
+     With several operator keys, list each of them in that JSON object. If
+     section 1's command already replaced build 18's key, this changes nothing.
+  4. Check: `GET /reports?status=open` answers `200` with the operator key and
+     `401` with the old one (header file as in section 4, one key at a time).
