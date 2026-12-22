@@ -145,8 +145,12 @@ must not be in `API_TOKENS`, where it would be an operator (admin) key.
   only, `POST /operator/entitlements/<original_transaction_id>/payer`
   `{device_id, reason, dry_run?}` with an admin `Authorization: APIKey`. Audited as
   `subscription_payer_reassigned`; the team is detached if the new payer cannot
-  manage it. Device credentials get 401. Returns `{dry_run, original_transaction_id,
-  device_id, team_code, detaches_team, refused_receipts: [{reason, refused_at}]}`;
+  manage it. Device credentials get 401. As after a transfer, the previous device can
+  no longer reclaim the subscription with a receipt (`403 account_token_mismatch`);
+  only another operator move undoes it. If the new payer then erases its data, no
+  receipt can restore the subscription either; an operator sets the payer. Moving it
+  back to the device that bought it lifts both. Returns `{dry_run,
+  original_transaction_id, previous_device_id, device_id, team_code, detaches_team, refused_receipts: [{reason, refused_at}]}`;
   with `dry_run: true` nothing is written and `team_code` is what it would become.
 - **Refused receipts are recorded.** When a receipt with a valid Apple signature gets
   `403 account_token_mismatch`, `403 subscription_claimed` or

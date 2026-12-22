@@ -333,8 +333,8 @@ class Entitlement(db.Document):
     # purchasing device id, so only that device may link the row via a receipt.
     app_account_token = db.StringField(null=True)
     claimed_without_token = db.BooleanField(default=False)  # legacy purchase, first submitter won
-    # How the payer last moved: 'transfer' (proof of the old device's secret,
-    # so the token's device may not claim it back) or 'operator'.
+    # How the payer last moved away from the token's device, which then may not
+    # claim it back: 'transfer' (proof of the old device's secret) or 'operator'.
     payer_moved_by = db.StringField(null=True)
     # Set when the payer, or the device its token named, erased its data: the
     # row keeps only Apple's subscription state and never stores a token again.

@@ -775,10 +775,10 @@ def _receipt_binding_denial(existing, token, device_id):
     payer = existing.device_id if existing is not None else None
     existing_erased_at = existing.device_erased_at if existing is not None else None
     if binding_token:
-        # The token's device may claim back a row an operator moved, but not
-        # one its owner transferred away with proof (S12B-1).
-        moved_by_transfer = existing is not None and existing.payer_moved_by == 'transfer'
-        if payer == device_id or (binding_token == device_id and not moved_by_transfer):
+        # The token's device may not claim back a row that was moved away from
+        # it, by its owner with proof (S12B-1) or by an operator.
+        moved_away = existing is not None and existing.payer_moved_by is not None
+        if payer == device_id or (binding_token == device_id and not moved_away):
             return None
         return 'account_token_mismatch', 403
     if payer == device_id or (payer is None and existing_erased_at is None):
@@ -867,8 +867,8 @@ def _apply_receipt(transaction, device_id, now):
         entitlement.app_account_token = token
     if entitlement.device_id != device_id:
         # Only reached when the binding rules allowed it: the original
-        # purchaser (token == device) claiming back a row an operator moved
-        # away. The team stays attached only if the new payer manages it.
+        # purchaser (token == device) claiming a row another device had claimed
+        # without a token. The team stays attached only if the new payer manages it.
         entitlement.device_id = device_id
         _detach_if_payer_cannot_manage(entitlement, now)
     if is_active(entitlement, now):
@@ -1118,6 +1118,7 @@ def operator_reassign_payer(original_transaction_id):
     answer = {
         'dry_run': dry_run,
         'original_transaction_id': reference,
+        'previous_device_id': entitlement.device_id,
         'device_id': new_device_id,
         'team_code': None if detaches_team else entitlement.team_code,
         'detaches_team': detaches_team,
@@ -1132,11 +1133,14 @@ def operator_reassign_payer(original_transaction_id):
     operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
     now = datetime.utcnow()
     entitlement.device_id = new_device_id
-    entitlement.payer_moved_by = 'operator'
+    # Moved back to the device that bought it, the row is as if never moved.
+    entitlement.payer_moved_by = (
+        None if new_device_id == entitlement.app_account_token else 'operator')
     entitlement.updated_at = now
     entitlement.save()
     log_audit(entitlement.team_code, 'subscription_payer_reassigned',
-              detail=(f'original_transaction_id={entitlement_reference(entitlement)} '
+              detail=(f'original_transaction_id={reference} '
+                      f'from_device_id={answer["previous_device_id"]} '
                       f'operator={operator} reason={reason}'),
               subject_device_id=new_device_id)
     detached = _detach_if_payer_cannot_manage(entitlement, now)

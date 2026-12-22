@@ -61,7 +61,8 @@ def test_payer_dry_run_shows_the_refusal_and_the_detach_and_writes_nothing(
     unproven = _move_payer(bare_client, admin_headers, new_phone, dry_run=True)
     assert unproven.status_code == 200
     assert unproven.get_json() == {
-        'dry_run': True, 'original_transaction_id': 'otid-1', 'device_id': new_phone,
+        'dry_run': True, 'original_transaction_id': 'otid-1',
+        'previous_device_id': captain, 'device_id': new_phone,
         'team_code': None, 'detaches_team': True, 'refused_receipts': []}
     submit_receipt(client, new_phone, token=captain)
     submit_receipt(client, new_uuid(), token=captain)  # another device's refusal isn't shown
@@ -72,6 +73,8 @@ def test_payer_dry_run_shows_the_refusal_and_the_detach_and_writes_nothing(
 
     moved = _move_payer(bare_client, admin_headers, new_phone).get_json()
     assert moved == {**proven, 'dry_run': False}
+    audited = AuditLog.objects(action='subscription_payer_reassigned').get()
+    assert f'from_device_id={captain}' in audited.detail
     assert Entitlement.objects.get().team_code is None
 
 

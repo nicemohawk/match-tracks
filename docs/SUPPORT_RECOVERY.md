@@ -94,9 +94,11 @@ Go on only if both hold, then send it with `"dry_run": false`:
 - `detaches_team` is `false`.
 
 The move changes which phone manages the plan here; Apple still bills the same Apple
-account. If the phone that bought the plan later restores it in the app, the
-subscription returns to that phone, and leaves the team if that phone is no longer its
-captain or owner.
+account. The old phone can't take the subscription back by restoring purchases, so note
+`previous_device_id` from the answer in the ticket. If a move was wrong, only another
+payer move undoes it: the phone that lost the subscription uses Restore Purchases,
+which records a refused receipt for it, and you repeat this step with that
+`previous_device_id`.
 
 ## 6. Tell the requester
 - They are now captain and can approve players.
