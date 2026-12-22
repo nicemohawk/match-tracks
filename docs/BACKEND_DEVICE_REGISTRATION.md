@@ -53,7 +53,8 @@ per IP and per device id.
 ## Errors on app routes
 | Status | `reason` | Meaning |
 |---|---|---|
-| 401 | `device_auth_required` | No secret (and no accepted legacy key) |
+| 401 | `device_auth_required` | No secret and no API key |
+| 426 | `upgrade_required` | An `Authorization: APIKey` header and no secret, whatever the key: a pre-1.0 app, which keeps its data and tries again later. 1.0 never sends that header |
 | 403 | `device_secret_invalid` | Wrong secret |
 | 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
 | 403 | `not_your_device` | Path device id ≠ authenticated device |

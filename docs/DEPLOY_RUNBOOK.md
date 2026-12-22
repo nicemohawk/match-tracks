@@ -400,7 +400,9 @@ again, or devices with data are refused once the old one has passed.
 
 Prod today accepts only the built-in `hi-bob` admin key, so the shared key the
 current iOS build fetches from CloudKit **is `hi-bob`**. After this deploy, an
-install that has not registered a device secret gets `401` on every app route.
+install that has not registered a device secret gets `401` on every app route, or
+`426 upgrade_required` when it sends an API key, as pre-1.0 apps do: they keep
+their data and try again later.
 
 **Hard cut (the only supported prod path):** `DEVICE_SECRET_DUAL_ACCEPT=0`,
 `LEGACY_SHARED_API_KEYS` unset. Ship the registering iOS build in the same
@@ -460,7 +462,7 @@ the host, and that `dokku config:help` lists `--encoded`.
 | `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
 | `LEGACY_REGISTRATION_CLOSES_AT` | When registration of pre-1.0 devices closes: **30 days after the 1.0 TestFlight build is available to testers** (the deploy is planned for the day that build is ready), as an ISO 8601 date (its midnight) or datetime, UTC unless it carries an offset. If the build slips, move it too. Every start logs the date and the days remaining, with a warning when it is past or more than 60 days ahead | **Boot refused** (also if it doesn't parse, in every environment); elsewhere unset means open |
 | `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |
-| `DEVICE_SECRET_DUAL_ACCEPT` | `0` (leave unset) in prod | Default `0`: any install without a registered secret gets 401 on every device route |
+| `DEVICE_SECRET_DUAL_ACCEPT` | `0` (leave unset) in prod | Default `0`: any install without a registered secret gets 401 (426 if it sends an API key) on every device route |
 | `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod; ignored under `ENV=prod` | Default `0`: only production attestations (AAGUID `appattest`) register |
 
 **Attestation environments.** TestFlight and App Store builds always attest in
@@ -559,7 +561,7 @@ the image at those paths.
   returned code. Existing teams keep their codes.
 - **Device ids must be UUIDs** (path and `X-Device-ID`), else `400 invalid_device_id`.
 - **App requests carry no API key.** `X-Device-ID` + `X-Device-Secret` only;
-  admin keys get `401` on app routes. Export (`GET /devices/<id>/export`) is
+  an API key alone gets `426` on app routes, whatever the key. Export (`GET /devices/<id>/export`) is
   device-only.
 - **`POST /teams` accepts `Idempotency-Key`** so a retried create returns the
   same team.

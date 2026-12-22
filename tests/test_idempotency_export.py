@@ -85,7 +85,7 @@ def test_idempotency_scope_is_the_acting_device(client, headers):
 
 
 def test_admin_key_cannot_create_teams(bare_client, admin_headers):
-    assert create_team(bare_client, admin_headers, 'admin-key').status_code == 401
+    assert create_team(bare_client, admin_headers, 'admin-key').status_code == 426
 
 
 def test_create_race_returns_the_winning_team(client, headers, monkeypatch):
@@ -185,7 +185,7 @@ def test_export_denied_for_another_device(client, headers):
 def test_admin_key_cannot_export_a_device(bare_client, admin_headers):
     seed(DEVICE_B, 'B')
     response = bare_client.get(f'/devices/{DEVICE_B}/export', headers=admin_headers)
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_device_exports_its_own_data(client, headers):

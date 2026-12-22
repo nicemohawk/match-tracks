@@ -264,4 +264,4 @@ def test_delete_device_actor_rule_forbids_other_device(client, device_key):
 def test_delete_device_rejects_admin_key(bare_client, admin_headers):
     response = bare_client.delete('/devices/269a5797-ad1c-53a1-919c-0eb275986cd4',
                                   headers=admin_headers)
-    assert response.status_code == 401
+    assert response.status_code == 426
