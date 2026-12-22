@@ -84,7 +84,7 @@ later full deploy of `master`.
    effect, in this hotfix and on `master`. The file is not in the repo; it can
    only have been put on the server. This prints setting names, never values:
    ```
-   dokku enter match-tracks web sh -c 'f=/app/instance/config.py; if [ -f "$f" ]; then grep -oE "^[A-Za-z_][A-Za-z0-9_]*" "$f" | sort -u; else echo "no instance/config.py"; fi'
+   dokku enter match-tracks web sh -c 'f=/app/instance/config.py; if [ -f "$f" ]; then grep -oE "^[A-Z][A-Z0-9_]* *=" "$f" | sort -u; else echo "no instance/config.py"; fi'
    dokku storage:report match-tracks   # is /app/instance a mount that survives a deploy?
    ```
    - `no instance/config.py`: go on.
