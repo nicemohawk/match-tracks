@@ -46,6 +46,7 @@ names fields by uuid and never prints coordinates, device ids or names.
 """
 
 import argparse
+import hashlib
 import hmac
 import json
 from collections import defaultdict
@@ -104,11 +105,28 @@ class _UploadRecords:
     def __init__(self):
         self.uploaded_uuids = set()
         self._records = defaultdict(list)
-        for device in Device.objects.only('vendor_identifier', 'fields.uuid').as_pymongo():
-            uuids = [embedded.get('uuid') for embedded in device.get('fields') or []]
-            self.uploaded_uuids.update(uuid.lower() for uuid in uuids if uuid)
-            self._records[(device.get('vendor_identifier') or '').lower()].append(
-                (device['_id'], all(uuids)))
+        self._uploads_by_outline = defaultdict(list)
+        # Not cached: of each outline only a digest is kept.
+        for device in Device.objects.only('vendor_identifier', 'fields').no_cache().as_pymongo():
+            device_id = (device.get('vendor_identifier') or '').lower()
+            embedded_fields = device.get('fields') or []
+            self._records[device_id].append(
+                (device['_id'], all(embedded.get('uuid') for embedded in embedded_fields)))
+            for embedded in embedded_fields:
+                if embedded.get('uuid'):
+                    uuid = embedded['uuid'].lower()
+                    self.uploaded_uuids.add(uuid)
+                    outline = (embedded.get('track') or {}).get('coordinates')
+                    self._uploads_by_outline[self._digest(outline)].append(
+                        {'_id': uuid, 'device_id': device_id})
+
+    @staticmethod
+    def _digest(outline):
+        return hashlib.sha256(json.dumps(outline).encode()).digest()
+
+    def uploads_of(self, outline):
+        """The recorded uploads of exactly this outline, as ``{'_id', 'device_id'}``."""
+        return self._uploads_by_outline.get(self._digest(outline), [])
 
     def absence_is_proof(self, device_id, created_at):
         """True when a field the device uploaded at ``created_at`` would be listed.
@@ -130,25 +148,18 @@ class _UploadRecords:
             and record_id.generation_time.replace(tzinfo=None) <= upload['created_at']
             for record_id, _ in self._records.get(upload.get('device_id'), []))
 
-    def outline(self, upload):
-        """The outline this row's device uploaded under its uuid, or None."""
-        record_ids = [record_id for record_id, _ in self._records.get(upload['device_id'], [])]
-        for device in Device.objects(id__in=record_ids).only('fields').as_pymongo():
-            for embedded in device.get('fields') or []:
-                if (embedded.get('uuid') or '').lower() == upload['_id']:
-                    return (embedded.get('track') or {}).get('coordinates')
-        return None
-
 
 def _uploads(row, stubs, matches, upload_records):
     """``(uploads, proven)`` of a walked field: the rows that stand for its
     uploaded outlines, and whether it is proven that they are exactly those.
 
-    Every upload that merged left an alias stub. Without stubs the field's own
-    row is the one upload. With stubs, the row was created either by a first
-    upload or by a match track. It was a track when the creating device's upload
-    record lacks the uuid, that record would have it, and the device's match
-    from the same moment is there. Unproven, the row may be an upload too.
+    Every upload that merged left an alias stub, unless the server stopped
+    between the two writes. Without stubs the field's own row is the one upload,
+    if no other device's record holds the stored outline. With stubs, the row
+    was created either by a first upload or by a match track. It was a track when
+    the creating device's upload record lacks the uuid, that record would have
+    it, and the device's match from the same moment is there. Unproven, the row
+    may be an upload too.
     """
     creator, created_at = row.get('device_id'), row.get('created_at')
     if row.get('seeded_origin'):
@@ -158,7 +169,9 @@ def _uploads(row, stubs, matches, upload_records):
     uploaded = row['_id'] in upload_records.uploaded_uuids
     provably_not_uploaded = not uploaded and upload_records.absence_is_proof(creator, created_at)
     if not stubs:
-        return [row], not provably_not_uploaded
+        others = [] if uploaded else [upload for upload in upload_records.uploads_of(row['outline'])
+                                      if upload['device_id'] != creator]
+        return [row, *others], not provably_not_uploaded and not others
     if provably_not_uploaded and any(
             match['device_id'] == creator and match.get('created_at')
             and timedelta(0) <= match['created_at'] - created_at <= CREATING_MATCH_WINDOW
@@ -260,7 +273,8 @@ def plan_track_field_removal(included_fields=(), restore_walked=False):
             if _all_erased(contributors, uploads, upload_records):
                 erased_walks.append(candidate)
             elif proven and len(uploads) == 1 and uploads[0].get('device_id') and (
-                    not stubs or upload_records.outline(uploads[0]) == row['outline']):
+                    not stubs or {key: uploads[0][key] for key in ('_id', 'device_id')}
+                    in upload_records.uploads_of(row['outline'])):
                 values = _restored_values(row, uploads[0]['device_id'])
                 if values:
                     restores.append((row, values))
