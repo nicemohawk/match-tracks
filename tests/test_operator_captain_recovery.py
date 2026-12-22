@@ -68,6 +68,9 @@ class Recovery:
     def set_captain_last_seen(self, last_seen):
         DeviceSecret.objects(device_id=self.captain_device).update(set__last_seen=last_seen)
 
+    def captain_last_seen(self):
+        return DeviceSecret.objects(device_id=self.captain_device).get().last_seen
+
     def row(self, device_id):
         return DeviceTeamMembership.objects(device_id=device_id, team_code=self.code).first()
 
@@ -139,7 +142,23 @@ def test_first_confirmation_opens_a_recovery_and_repeats_answer_the_same(recover
     assert (second.status_code, second.get_json()) == (201, first.get_json())
     assert len(CaptainRecovery.objects.get().confirmations) == 2
     assert ContentReport.objects.count() == 0
-    assert recovery.pending_row()['earliest_action_at'] == first.get_json()['earliest_action_at']
+    row = recovery.pending_row()
+    assert row['earliest_action_at'] == first.get_json()['earliest_action_at']
+    assert row['objected'] is False
+
+
+def test_the_waiting_phone_learns_of_an_objection(recovery):
+    assert recovery.pending_row()['objected'] is False
+    recovery.confirm()
+    recovery.object()
+    row = recovery.pending_row()
+    assert row['objected'] is True and row['earliest_action_at'] is None
+    # It blocks other recoveries on the team until the captain declines the request.
+    _, other_member_id = recovery.ask_to_join()
+    assert _answer(recovery.confirm(member_id=other_member_id)) == (409, 'recovery_already_open')
+    recovery.client.post(f'/teams/{recovery.code}/requests/{recovery.member_id}',
+                         json={'accept': False}, headers=_headers(recovery.captain_device))
+    assert recovery.confirm(member_id=other_member_id).status_code == 201
 
 
 def test_confirmation_refusals(recovery):
@@ -341,6 +360,47 @@ def test_a_captain_never_seen_is_shown_as_unknown(recovery):
     assert last_seen != 'unknown'
     recovery.set_captain_last_seen(None)
     assert recovery.set_captain(dry_run=True).get_json()['old_captain']['last_seen'] == 'unknown'
+
+
+def test_a_use_within_the_hour_is_recorded_once_a_recovery_is_open(recovery):
+    seen_before = datetime.utcnow() - 10 * timedelta(minutes=1)
+    JoinRequest.objects(member_id=recovery.member_id).update(set__requested_at=datetime.utcnow())
+    recovery.set_captain_last_seen(seen_before)
+    recovery.team_view()  # within the hour, and no recovery yet: not recorded
+    assert recovery.captain_last_seen() < seen_before + HOUR / 60
+
+    recovery.confirm()
+    assert 'captain_seen_since_request' not in recovery.refusals()
+    recovery.team_view()
+    first_use = recovery.captain_last_seen()
+    assert first_use >= CaptainRecovery.objects.get().first_confirmed_at
+    recovery.team_view()  # and then hourly again
+    assert recovery.captain_last_seen() == first_use
+    CaptainRecovery.objects.update(set__first_confirmed_at=datetime.utcnow() - 73 * HOUR)
+    assert _answer(recovery.set_captain()) == (409, 'captain_seen_since_request')
+
+
+def test_a_captain_who_takes_over_during_a_recovery_is_watched_too(recovery):
+    recovery.confirm()
+    successor = recovery.teammate.device_id
+    recovery.team_view(successor)
+    seen_before = datetime.utcnow() - timedelta(minutes=10)
+    DeviceSecret.objects(device_id=successor).update(set__last_seen=seen_before)
+    recovery.client.delete(f'/devices/{recovery.captain_device}',
+                           headers=_headers(recovery.captain_device))
+    recovery.team_view(successor)
+    assert DeviceSecret.objects(device_id=successor).get().last_seen > seen_before + HOUR / 12
+
+
+@pytest.mark.parametrize('minutes_before_request,possibly_seen', [(59, True), (61, False)])
+def test_a_use_up_to_an_hour_before_the_request_is_shown_but_refuses_nothing(
+        recovery, minutes_before_request, possibly_seen):
+    recovery.confirm_and_wait()
+    requested_at = CaptainRecovery.objects.get().requested_at
+    recovery.set_captain_last_seen(requested_at - timedelta(minutes=minutes_before_request))
+    body = recovery.set_captain(dry_run=True).get_json()
+    assert body['old_captain']['possibly_seen_since_request'] is possibly_seen
+    assert body['refusals'] == []
 
 
 @pytest.mark.parametrize('body,reason', [

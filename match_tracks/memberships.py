@@ -563,10 +563,13 @@ def list_teams(identifier):
             continue
         if join_request.requested_at > expiry_cutoff:
             recovery = captain_recovery.live_recovery(team.code, join_request.member_id)
+            objected = bool(recovery and recovery.objected_at)
             request_row = {**team_code_pair(team), 'status': 'pending',
                            'member_id': join_request.member_id,
                            'earliest_action_at': captain_recovery.format_timestamp(
-                               captain_recovery.earliest_action_at(recovery)) if recovery else None}
+                               captain_recovery.earliest_action_at(recovery))
+                           if recovery and not objected else None,
+                           'objected': objected}
         else:
             request_row = {'team_code': team.code, 'status': 'expired'}
         request_row['requested_at'] = join_request.requested_at.strftime(TIMESTAMP_FORMAT)

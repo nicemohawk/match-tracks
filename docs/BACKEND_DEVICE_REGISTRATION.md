@@ -248,7 +248,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   included. Percent-encode codes in paths.
 - `GET /devices/<id>/teams` row `status`: `active` (with `team_name`, `archived`,
   `joined_at`), `pending` (live request, `requested_at`, `member_id`,
-  `earliest_action_at`; see "Captain recovery"), `declined` (cooldown
+  `earliest_action_at`, `objected`; see "Captain recovery"), `declined` (cooldown
   active; `retry_after` seconds, no `requested_at`) and `expired` (request older
   than 14 days, `requested_at`; kept visible until its row is swept at 30 days).
   `declined` and `expired` rows carry `team_code` but no `join_code`, so a
@@ -283,7 +283,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   canonical field's uuid, an unknown one is stored as `null`, and a re-upload
   without a known one keeps the link the match already has. Send it whenever the
   app knows the field; without it the match is unlinked, even when it was played
-  on a known field. A clipped or empty track is fine (`"coordinates": []`).
+  on a known field. The deploy migration removes fields that were derived only
+  from matches; a match linked to one then has `field_uuid: null`, and a cached
+  uuid of one is unknown. With its `--restore-walked` flag it also gives most
+  fields that one device walked and others only played on back to the walker, so
+  the others no longer get them from `/fields/nearby`. A clipped or empty track is
+  fine (`"coordinates": []`).
 - **Accepted `stats` keys.** A session's `stats` keeps exactly `total_distance_m`,
   `time_on_pitch_s`, `sprint_count`, `mean_x` and `mean_y`, the ones the team
   views read. Any other key is dropped: the match is stored without it and the
@@ -503,7 +508,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `first_confirmed_at`, `closed_at` and `closed_reason`. `team_code` is `null` unless
   the device is an active member.
 - Export includes `join_requests` and `join_declines`, and `last_seen`: the time of
-  the device's last authenticated request (or `null`), recorded at most once an hour.
+  the device's last authenticated request (or `null`), recorded at most once an hour
+  (for a captain, also the first request after a recovery of the team opens).
 - **Erasure reports shared-timeline deletions.** `DELETE /devices/<id>` still answers
   `202` and still deletes every event the device authored, including those on team
   timelines. The body is now `{"deletion_id": "<uuid>", "deleted_team_events": <int>}`;
@@ -577,8 +583,9 @@ a teammate has confirmed it (`SUPPORT_RECOVERY.md`). Times are UTC with a `Z`.
 
 1. **The waiting phone** shows its own `member_id`, from the `202` or from its `pending`
    row in `GET /devices/<id>/teams`. That row's `earliest_action_at` is the first
-   confirmation plus 72 hours, and `null` until someone has confirmed. Only the
-   requester's own rows carry these.
+   confirmation plus 72 hours, and `null` until someone has confirmed. Once the
+   captain has objected, `objected` is `true` (otherwise `false`) and
+   `earliest_action_at` is `null`. Only the requester's own rows carry these.
 2. **A teammate confirms** with `POST /devices/<id>/reports`
    `{"target_type": "captain_recovery", "target_id": "<waiting member_id>", "team_code": "<code>"}`.
    `reason` is optional for this type, and neither it nor `note` is stored. It isn't a
@@ -607,17 +614,20 @@ a teammate has confirmed it (`SUPPORT_RECOVERY.md`). Times are UTC with a `Z`.
 A recovery ends when the captain changes to the new phone, when the request is gone
 (declined, expired, join code rotated, or left), or after 14 days; `captain_recovery`
 and `earliest_action_at` are then `null`. Accepting the request doesn't end it. An
-objection stands until the recovery ends.
+objection stands until the recovery ends, and until then no other recovery can open on
+that team: the captain declines the request to clear it at once.
 
 **Operator:** `POST /operator/teams/<code>/captain {member_id, reason, dry_run?, force?}`
 makes that member, or pending phone, the only captain and the owner. The old captain
 stays as a player and no subscription changes. `200` returns `{dry_run, force,
 team_code, team_name, new_captain: {member_id, device_id, status: active|pending},
-old_captain: {member_id, last_seen}|null, old_owner_member_id, team_subscriptions:
+old_captain: {member_id, last_seen, possibly_seen_since_request}|null, old_owner_member_id, team_subscriptions:
 [{original_transaction_id, status, expires_at, payer_is_new_captain}], recovery:
 {requested_at, first_confirmed_at, earliest_action_at, objected_at, confirmations:
 [{member_id, role, joined_at, confirmed_at}]}|null, refusals: [{reason, message?}]}`, as
-things were before the change. `last_seen` is a time or `"unknown"`. Without `force`
+things were before the change. `last_seen` is a time or `"unknown"`;
+`possibly_seen_since_request` is `true` when that time is in the hour before the
+request, and refuses nothing. Without `force`
 it answers `409 {reason, message?, refusals}` for `no_confirmation`,
 `confirmation_too_recent`, `captain_objected` or `captain_seen_since_request`. Never
 overridden: `404 unknown_team|unknown_member`, `409
@@ -627,6 +637,6 @@ invalid_member_id|reason_required|invalid_dry_run|invalid_force`.
 ## How long the server keeps things
 | Record | What it holds | How long | In the export | Removed by erasure |
 |---|---|---|---|---|
-| `last_seen` | the time of the device's last authenticated request, written at most once an hour | as long as the device exists | yes, `last_seen` | yes |
+| `last_seen` | the time of the device's last authenticated request, written at most once an hour; for a captain also from when a recovery made the server record the next one | as long as the device exists | yes, `last_seen` | yes |
 | Captain recoveries | team, the waiting phone's device and `member_id`, when it asked to join, who confirmed and when, the captain's objection, when and why it closed | 90 days after the first confirmation | yes, `captain_recoveries` (the device's own part) | yes: its own recoveries, its confirmations, its objection |
 | Refused receipts | the subscription's `originalTransactionId`, the device that sent the receipt, the reason and the latest time | 90 days after the latest refusal | yes, `refused_receipts` | yes |

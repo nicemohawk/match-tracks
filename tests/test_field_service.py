@@ -203,3 +203,17 @@ def test_ingest_trained_field_matching_creates_alias_stub(app, monkeypatch, line
 
     # The incoming uuid now resolves to the canonical via its alias stub.
     assert field_service.resolve_field_uuid('second-uuid').uuid == 'first-uuid'
+
+
+def test_a_field_remembers_only_its_newest_merged_uploads(app, monkeypatch, linear_headings):
+    monkeypatch.setattr(field_service.geometry, 'fit_rect_to_coordinates',
+                        lambda coordinates: make_rect())
+    monkeypatch.setattr(field_service, 'MERGED_UPLOADS_REMEMBERED', 3)
+    outline = [[0, 0], [1, 1], [2, 2]]
+    for number in range(6):
+        field_service.ingest_trained_field(
+            '1c2b3496-3fd2-5cfe-adb3-fdd35166be46', f'upload-{number}', outline)
+
+    canonical = CommunityField.objects.get(uuid='upload-0')
+    assert canonical.observation_count == 6
+    assert canonical.merged_upload_uuids == ['upload-3', 'upload-4', 'upload-5']

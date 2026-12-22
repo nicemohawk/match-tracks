@@ -174,17 +174,19 @@ def _presented_api_key():
 
 
 def _record_last_seen(record):
-    """Note that the device made an authenticated request, at most once an hour.
+    """Note that the device made an authenticated request, at most once an hour,
+    but always the first one after ``last_seen_watched_from``.
 
     One conditional update: it never re-creates an erased row, and a failure is
     logged without failing the request.
     """
     now = datetime.utcnow()
-    if record.last_seen is not None and record.last_seen > now - LAST_SEEN_INTERVAL:
+    stale_before = max(now - LAST_SEEN_INTERVAL, record.last_seen_watched_from or datetime.min)
+    if record.last_seen is not None and record.last_seen >= stale_before:
         return
     try:
         type(record).objects(
-            Q(last_seen=None) | Q(last_seen__lte=now - LAST_SEEN_INTERVAL),
+            Q(last_seen=None) | Q(last_seen__lt=stale_before),
             device_id=record.device_id).update_one(set__last_seen=now)
     except Exception:
         current_app.logger.warning('could not record last_seen', exc_info=True)

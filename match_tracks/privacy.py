@@ -205,7 +205,8 @@ def delete_device_data(device_id):
     CommunityField.objects(uuid__in=reverted_seed_uuids).update(
         set__seeded=True, set__contributing_device_ids=[], set__observation_count=0,
         set__confidence=0.25, set__source='community', set__has_trained_observation=False,
-        set__trained_observation_count=0, set__outline=None, set__device_id=None)
+        set__trained_observation_count=0, set__outline=None, set__device_id=None,
+        set__merged_upload_uuids=[])
     CommunityField.objects(uuid__in=sole_contributor_field_uuids + alias_uuids).delete()
     seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
 
@@ -288,6 +289,7 @@ def delete_device_data(device_id):
                 nxt.save()
         memberships.reassign_captain(team_code)
         memberships.hand_ownership_to_captain(team_code, normalized_device_id)
+        captain_recovery.close_if_over(team_code)
     # Teams it owned without being a member (or left memberless) become unowned.
     Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
 
