@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "e834f8249b8f5f4020ae8ab611612c381d3e3a5dbff8f196b2598a0130edc5ff"
+            "sha256": "bb4c13809edc18dddb9e03108b9e4e0ae0d6bee3046ecd459ef00572ad3f623c"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -489,12 +489,12 @@
         },
         "marshmallow": {
             "hashes": [
-                "sha256:013fa8a3c4c276c24d26d84ce934dc964e2aa794345a0f8c7e5a7191482c8a73",
-                "sha256:bbe2adb5a03e6e3571b573f42527c6fe926e17467833660bebd11593ab8dfd57"
+                "sha256:03a882ff2eabb9a4e24b433c2949f359ef4d172a12fdc14cde10375fd55328b4",
+                "sha256:9e6ffa8511012ca89732324c1c253efd7b4d35632dcbdf80aa793fe01804af3e"
             ],
             "index": "pypi",
-            "markers": "python_version >= '3.9'",
-            "version": "==3.26.2"
+            "markers": "python_version >= '3.11'",
+            "version": "==4.4.0"
         },
         "mongoengine": {
             "hashes": [
