@@ -399,9 +399,9 @@ def join_team(identifier):
         return jsonify({'reason': 'team_code_required'}), 400
 
     status, team = resolve_join(presented_code)
-    if status == 'rotated':
-        return jsonify({'reason': 'code_rotated'}), 409
-    if status == 'unknown':
+    if status != 'ok':
+        # Rotating the join code cuts off every earlier code, the canonical one
+        # included, and says no more than for a code that never existed.
         # Codes are server-generated (POST /teams); joining never creates a team.
         return jsonify({'reason': 'team_not_found'}), 404
     if team.archived:

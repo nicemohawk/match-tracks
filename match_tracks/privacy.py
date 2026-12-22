@@ -371,6 +371,7 @@ def export_device_data(identifier):
         })
 
     blocks = [{'member_id': block.blocked_member_id,
+               'player_name': block.blocked_name,
                # Same rule as the blocks API: no team code once the device left or was removed.
                'team_code': (block.team_code
                              if active_membership(device_id, block.team_code) else None),

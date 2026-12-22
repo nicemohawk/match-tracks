@@ -208,6 +208,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `GET /teams/<code>`, `PUT /teams/<code>`, `PUT /teams/<code>/join-policy` and
   `POST /teams/<code>/code`. `code` stays for compatibility (the advertised code).
   Join responses used to echo the presented code in `team_code`; it is now canonical.
+- **Only the current `join_code` joins a team.** After a rotation, every earlier
+  code, including the canonical `team_code`, gets `404 team_not_found` from
+  `POST /devices/<id>/teams`, exactly like a code that never existed (it used to be
+  `409 code_rotated`). Until the first rotation the two codes are the same.
+  Invites must carry `join_code`.
 - **Codes are case-insensitive.** Every route that takes a team or join code (path
   `<code>` or a `team_code` body/query field) trims it and, if the code as typed is
   unknown, retries it upper-cased. Server-minted codes are upper-case letters and
@@ -376,8 +381,15 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   and `/sessions/` are the same route and neither redirects. A doubled slash
   inside the path (`/devices//<id>/sessions`) does get a `308` to the clean path,
   so avoid it: some clients drop the body or headers on a redirect.
-- `GET`/`POST /devices/<id>/blocks` return the canonical `team_code`, or `null`
-  once the caller is no longer an active member of that team.
+- **Blocks outlive the team.** `GET /devices/<id>/blocks` rows (and the `POST`
+  response) are `{member_id, player_name, team_code, created_at}`. `member_id` is
+  the block's stable id, one row per caller and member. `player_name` is the
+  display name the caller saw when blocking, so it doesn't follow later renames;
+  it is `null` when the player had no name, the caller wasn't on their team or the
+  name was held back for consent. `team_code` is canonical, or `null` once the
+  caller is no longer an active member. `DELETE /devices/<id>/blocks/<member_id>`
+  works whether or not either player is still on the team. A block disappears when
+  the blocked player erases their data.
 - `team_subscriptions[].team_code` (entitlements, receipt and attach responses)
   and the `team_code`s in the data export are canonical too, whatever the current
   join code. Match them against the `team_code` that `GET /devices/<id>/teams` and
