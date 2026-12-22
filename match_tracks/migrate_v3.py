@@ -406,15 +406,15 @@ def apply_v3_migration(plan):
 
 
 @contextmanager
-def _no_index_builds():
-    """Read the collections without mongoengine building the new indexes.
+def _no_index_builds(models=(DeviceSecret, Entitlement,
+                             *(model for model, _ in DEVICE_ID_FIELDS))):
+    """Read the models' collections without mongoengine building the new indexes.
 
     mongoengine runs ``ensure_indexes`` the first time a class touches its
     collection; turning ``auto_create_index`` off while planning keeps it to
     reads. A collection first opened here is forgotten afterwards, so a later
     write in the same process still builds its indexes.
     """
-    models = (DeviceSecret, Entitlement, *(model for model, _ in DEVICE_ID_FIELDS))
     saved = {model: (model._meta.get('auto_create_index', True),
                      getattr(model, '_collection', None)) for model in models}
     for model in models:

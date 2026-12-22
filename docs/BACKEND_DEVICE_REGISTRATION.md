@@ -290,7 +290,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   canonical field's uuid, an unknown one is stored as `null`, and a re-upload
   without a known one keeps the link the match already has. Send it whenever the
   app knows the field; without it the match is unlinked, even when it was played
-  on a known field. A clipped or empty track is fine (`"coordinates": []`).
+  on a known field. The deploy migration removes fields that were derived only
+  from matches; a match linked to one then has `field_uuid: null`, and a cached
+  uuid of one is unknown. With its `--restore-walked` flag it also gives most
+  fields that one device walked and others only played on back to the walker, so
+  the others no longer get them from `/fields/nearby`. A clipped or empty track is
+  fine (`"coordinates": []`).
 - **Accepted `stats` keys.** A session's `stats` keeps exactly `total_distance_m`,
   `time_on_pitch_s`, `sprint_count`, `mean_x` and `mean_y`, the ones the team
   views read. Any other key is dropped: the match is stored without it and the

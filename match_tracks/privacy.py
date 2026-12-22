@@ -205,7 +205,8 @@ def delete_device_data(device_id):
     CommunityField.objects(uuid__in=reverted_seed_uuids).update(
         set__seeded=True, set__contributing_device_ids=[], set__observation_count=0,
         set__confidence=0.25, set__source='community', set__has_trained_observation=False,
-        set__trained_observation_count=0, set__outline=None, set__device_id=None)
+        set__trained_observation_count=0, set__outline=None, set__device_id=None,
+        set__merged_upload_uuids=[])
     CommunityField.objects(uuid__in=sole_contributor_field_uuids + alias_uuids).delete()
     seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
 
