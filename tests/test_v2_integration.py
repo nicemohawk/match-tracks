@@ -258,7 +258,7 @@ def test_team_less_match_comments_are_owner_only(client, admin_headers, device_k
     assert stranger_get.status_code == 403
 
     assert client.get(f'/matches/{match_uuid}/comments',
-                      headers=admin_headers).status_code == 401  # admin keys are not devices
+                      headers=admin_headers).status_code == 426  # admin keys are not devices
 
 
 def test_comment_limit_zero_and_negative_are_clamped(client, admin_headers, device_key):
@@ -319,7 +319,7 @@ def test_match_reads_are_scoped_to_the_device(client, bare_client, admin_headers
     assert client.get(f'/devices/{owner_device}/matches/{session_uuid}',
                       headers=other_headers).status_code == 403
     assert bare_client.get(f'/devices/{owner_device}/matches',
-                           headers=admin_headers).status_code == 401
+                           headers=admin_headers).status_code == 426
 
 
 def test_formation_excludes_unconsented_minors_and_leaks_no_device_ids(client, device_headers, membership):
@@ -454,4 +454,4 @@ def test_session_and_field_uploads_are_actor_scoped(client, bare_client, admin_h
     # Admin keys no longer upload for any device: they are not device credentials.
     assert bare_client.post(f'/devices/{victim_device}/sessions/',
                             json={'sessions': [payload]},
-                            headers=admin_headers).status_code == 401
+                            headers=admin_headers).status_code == 426

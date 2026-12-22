@@ -86,16 +86,23 @@ APP_ROUTES = [
     ('patch', '/teams/ANYCODE'),
     ('post', '/teams/ANYCODE/claim'),
     ('post', '/fields/seed-request'),
+    ('get', '/teams/ANYCODE/events'),
+    ('get', '/teams/ANYCODE/formation'),
     ('get', '/matches/some-match/comments'),
+    ('delete', f'/devices/{DEVICE}/teams/ANYCODE'),
+    ('post', f'/devices/{DEVICE}/fields/'),
+    ('post', f'/devices/{DEVICE}/live'),
+    ('get', f'/devices/{DEVICE}/blocks'),
+    ('post', f'/devices/{DEVICE}/blocks'),
     ('post', f'/devices/{DEVICE}/reports'),
 ]
 
 
 @pytest.mark.parametrize('method,path', APP_ROUTES)
-def test_admin_key_alone_is_401_on_app_routes(bare_client, admin_headers, method, path):
+def test_admin_key_alone_is_426_on_app_routes(bare_client, admin_headers, method, path):
     response = getattr(bare_client, method)(path, headers=admin_headers, json={})
-    assert response.status_code == 401, path
-    assert response.get_json() == {'reason': 'device_auth_required'}
+    assert response.status_code == 426, path
+    assert response.get_json() == {'reason': 'upgrade_required'}
 
 
 def test_admin_key_with_valid_device_secret_acts_as_that_device(
@@ -120,22 +127,22 @@ def test_legacy_key_with_device_id_accepted_when_dual_accept_on(app, bare_client
 def test_legacy_key_rejected_when_dual_accept_off(app, bare_client, legacy_headers):
     app.config['DEVICE_SECRET_DUAL_ACCEPT'] = False
     response = bare_client.get(f'/devices/{DEVICE}/teams', headers=legacy_headers)
-    assert response.status_code == 401
-    assert response.get_json() == {'reason': 'device_auth_required'}
+    assert response.status_code == 426
+    assert response.get_json() == {'reason': 'upgrade_required'}
 
 
-def test_legacy_key_without_device_id_is_401(app, bare_client, legacy_headers):
+def test_legacy_key_without_device_id_is_426(app, bare_client, legacy_headers):
     app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
     response = bare_client.get(f'/devices/{DEVICE}/teams',
                                headers={'Authorization': legacy_headers['Authorization']})
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_unlisted_key_is_not_a_legacy_key(app, bare_client):
     app.config['DEVICE_SECRET_DUAL_ACCEPT'] = True
     response = bare_client.get(f'/devices/{DEVICE}/teams',
                                headers={'Authorization': 'APIKey whatever', 'X-Device-ID': DEVICE})
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_legacy_key_cannot_act_as_a_different_path_device(app, bare_client, legacy_headers):
@@ -194,7 +201,7 @@ def test_per_device_key_accepted_only_for_its_own_device(app, bare_client, devic
     assert bare_client.get(f'/devices/{DEVICE}/teams',
                            headers={**own, 'X-Device-ID': DEVICE}).status_code == 200
     assert bare_client.get(f'/devices/{OTHER_DEVICE}/teams',
-                           headers={**own, 'X-Device-ID': OTHER_DEVICE}).status_code == 401
+                           headers={**own, 'X-Device-ID': OTHER_DEVICE}).status_code == 426
 
 
 # --- operator routes ---------------------------------------------------------
@@ -347,3 +354,23 @@ def test_authenticated_requests_are_limited_per_device(app, bare_client, device_
     # A different device from the same IP has its own budget.
     other = device_secret_headers(OTHER_DEVICE)
     assert bare_client.get(f'/devices/{OTHER_DEVICE}/teams', headers=other).status_code == 200
+
+
+# --- pre-1.0 apps -------------------------------------------------------------
+
+def test_an_api_key_alone_gets_the_same_answer_whatever_the_key(app, bare_client, admin_headers,
+                                                                 legacy_headers):
+    answers = set()
+    for headers in (admin_headers, legacy_headers, {'Authorization': 'APIKey wrong'},
+                    {**admin_headers, 'X-Device-ID': OTHER_DEVICE}):
+        response = bare_client.get('/teams/ANYCODE/stats', headers=headers)
+        answers.add((response.status_code, response.data, response.headers.get('WWW-Authenticate')))
+    assert answers == {(426, b'{"reason":"upgrade_required"}\n', None)}
+
+
+def test_an_api_key_beside_a_wrong_secret_is_still_a_wrong_secret(bare_client, admin_headers,
+                                                                  issue_device_secret):
+    issue_device_secret(DEVICE)
+    headers = {**admin_headers, 'X-Device-ID': DEVICE, 'X-Device-Secret': 'wrong'}
+    response = bare_client.get(f'/devices/{DEVICE}/teams', headers=headers)
+    assert (response.status_code, response.get_json()) == (403, {'reason': 'device_secret_invalid'})

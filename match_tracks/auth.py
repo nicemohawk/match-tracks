@@ -214,6 +214,11 @@ def _authenticate_device():
                     return jsonify({'reason': 'device_secret_required'}), 401
                 return {'device_id': legacy_device_id, 'admin': False, 'legacy': True}
 
+    # Pre-1.0 apps send only an API key. They take 401 to mean the player was
+    # removed from the team, and other errors as a reason to try again later.
+    # The answer is the same for every key.
+    if _presented_api_key() is not None:
+        return jsonify({'reason': 'upgrade_required'}), 426
     return jsonify({'reason': 'device_auth_required'}), 401
 
 
