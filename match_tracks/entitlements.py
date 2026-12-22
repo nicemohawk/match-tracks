@@ -31,9 +31,9 @@ from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id, hash_device_secret,
                                is_valid_device_id)
 from match_tracks.json_body import json_object
-from match_tracks.memberships import (actor_denial, advertised_code,
-                                      canonical_team_code, device_owns_team,
-                                      log_audit, principal_owns_team, role_of)
+from match_tracks.memberships import (actor_denial, canonical_team_code,
+                                      device_owns_team, log_audit,
+                                      principal_owns_team, role_of)
 from match_tracks.models import (AppStoreNotification, DeviceSecret,
                                  DeviceTeamMembership, Entitlement, Team)
 from match_tracks import payload_limits
@@ -605,14 +605,13 @@ def entitlements_json(device_id):
 
     team_subscriptions = []
     for row in sorted(team_rows, key=lambda row: row.expires_at or datetime.min):
-        team = Team.objects(code=row.team_code).first() if row.team_code else None
         team_subscriptions.append({
             'original_transaction_id': entitlement_reference(row),
             'product_id': row.product_id,
             'status': effective_status(row, now),
             'expires_at': _format(row.expires_at),
             'environment': row.environment,
-            'team_code': advertised_code(team) if team else row.team_code,
+            'team_code': row.team_code,
         })
 
     # Pre-v4 shape, kept for older app builds: "does this device pay for Team".

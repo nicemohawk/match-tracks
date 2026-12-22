@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from marshmallow import Schema, fields, post_dump, post_load, EXCLUDE
 
@@ -14,13 +14,13 @@ from match_tracks.db import db
 # format is [lat, lon]). No code does geospatial queries against these embeds.
 class Session(db.EmbeddedDocument):
     track = db.DictField()
-    recorded_at = db.DateTimeField(required=True, default=datetime.now)
+    recorded_at = db.DateTimeField(required=True, default=datetime.utcnow)
     uuid = db.StringField(null=True)  # V2: enables idempotent re-upload of the embedded copy
 
 
 class Field(db.EmbeddedDocument):
     track = db.DictField()
-    recorded_at = db.DateTimeField(required=True, default=datetime.now)
+    recorded_at = db.DateTimeField(required=True, default=datetime.utcnow)
     uuid = db.StringField(null=True)  # V2: enables idempotent re-upload of the embedded copy
 
 
@@ -35,12 +35,12 @@ class Device(db.Document):
 #
 # Hand-rolled plain-marshmallow schemas replacing the marshmallow-mongoengine
 # ModelSchema (that git fork pinned marshmallow and blocked Python 3.12+).
-# These are byte-for-byte compatible with the old ModelSchema wire format:
+# These are compatible with the old ModelSchema wire format:
 #   - dump omits keys whose value is None (and empty-dict tracks), exactly as
 #     the old ModelSchema did (it serialized the underlying mongoengine data);
-#   - recorded_at is marshmallow's default iso DateTime (naive isoformat with
-#     microseconds when present, no trailing 'Z') on dump, and tolerates a
-#     trailing 'Z' on load (legacy clients send "2026-07-13T18:04:00Z");
+#   - recorded_at is dumped as UTC with a trailing 'Z' (microseconds when
+#     present; the old schema sent no zone), and tolerates a trailing 'Z' on
+#     load (legacy clients send "2026-07-13T18:04:00Z");
 #   - load() returns mongoengine model INSTANCES via @post_load, not dicts, and
 #     tolerates unknown wire keys (Meta.unknown = EXCLUDE).
 def _drop_empty(data):
@@ -50,6 +50,17 @@ def _drop_empty(data):
     return {key: value for key, value in data.items() if value not in (None, {}, [])}
 
 
+class UtcDateTime(fields.DateTime):
+    """Dumps as ISO 8601 UTC ending in ``Z``; a naive value (how Mongo returns them) is UTC."""
+
+    def _serialize(self, value, attr, obj, **kwargs):
+        if value is None:
+            return None
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.isoformat() + 'Z'
+
+
 class _EmbeddedSchema(Schema):
     """Shared behavior for the Session/Field embedded schemas."""
     class Meta:
@@ -57,7 +68,7 @@ class _EmbeddedSchema(Schema):
 
     uuid = fields.String(allow_none=True, load_default=None)
     track = fields.Raw(required=False, load_default=None)
-    recorded_at = fields.DateTime(required=False)
+    recorded_at = UtcDateTime(required=False)
 
     @post_dump
     def _drop_empty(self, data, **kwargs):
@@ -237,13 +248,14 @@ class LiveStatus(db.Document):
     sequence = db.IntField(default=0)
     updated_at = db.DateTimeField(default=datetime.utcnow)
     elapsed_s = db.FloatField(null=True)
-    heart_rate = db.FloatField(null=True)
     distance_m = db.FloatField(null=True)
-    current_speed = db.FloatField(null=True)
     on_pitch = db.BooleanField(default=True)
     us_goals = db.IntField(null=True)
     them_goals = db.IntField(null=True)
-    x = db.FloatField(null=True)  # normalized field coords, when known
+    # Never written or returned; declared only so rows older builds stored still load.
+    heart_rate = db.FloatField(null=True)
+    current_speed = db.FloatField(null=True)
+    x = db.FloatField(null=True)
     y = db.FloatField(null=True)
 
 

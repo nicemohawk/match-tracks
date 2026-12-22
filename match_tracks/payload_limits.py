@@ -22,6 +22,7 @@ DEFAULT_MAX_FIELDS_PER_UPLOAD = 200
 SESSION_STRING_FIELDS = ('uuid', 'team_code', 'player_name', 'field_uuid', 'sport_id')
 FIELD_STRING_FIELDS = ('uuid', 'sport_id')
 # The ``stats`` keys the team readers (stats, matches, formation) do arithmetic on.
+# An upload's other stats keys (heart rate, effort, position...) are never stored.
 NUMERIC_STATS_KEYS = ('time_on_pitch_s', 'total_distance_m', 'sprint_count', 'mean_x', 'mean_y')
 
 
@@ -49,7 +50,7 @@ def shape_problem(stats=None, events=None, track=None):
     that is not in the shape its readers expect, else None. Each may be null.
 
     ``stats`` is an object whose ``NUMERIC_STATS_KEYS`` hold numbers (or null);
-    other keys are kept as sent. ``events`` is a list of objects. ``track`` is an
+    other keys are allowed but not stored. ``events`` is a list of objects. ``track`` is an
     object whose ``coordinates`` is a list of ``[lat, lon]`` number pairs.
     """
     if stats is not None and not (_storable_object(stats) and all(
