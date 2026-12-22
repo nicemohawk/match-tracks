@@ -312,20 +312,27 @@ refused). PR #14 does not read the section 1 config, so that can stay.
       the walker as only contributor, source `trained`, one observation,
       confidence 0.7 and the rectangle of the walked outline. Only the walker
       then sees the field until a second device uploads it; linked matches keep
-      their link. It removes the `walked by a device that erased its data`
-      fields, as erasure in the new build does, and unlinks their matches. It
-      acts only where the data proves who uploaded the one outline: no alias
-      stub, or one stub on a field that `Device.fields` (PR #14's copy of every
-      uploaded field) and the match stored with it show a track created. Fields
-      with several uploaded outlines, imagery pitches and fields without that
-      proof are listed as `left as is` and don't change; `shared by design`
-      means two devices really uploaded the field.
+      their link. It restores only where the data proves who uploaded the one
+      outline: no alias stub, or one stub on a field that `Device.fields`
+      (PR #14's copy of every uploaded field) and the match stored with it show
+      a track created.
+      **The flag also deletes**, which only the backup undoes: the `walked by a
+      device that erased its data` fields, as erasure in the new build does,
+      whether one outline or several were uploaded. A field qualifies when no
+      device that uploaded an outline, or may have, is still a contributor or
+      still has its device record; its matches are unlinked. Every other field
+      with several outlines, imagery pitches and fields without proof are
+      listed as `left as is` with the reason and don't change; devices that only
+      played there can still see those. `shared by design` means two or more
+      contributors really uploaded the field.
       After adding any flag, run the dry run again and review its table and
       `plan_hash`.
    3. **Real run** with the same flags and that hash:
       `dokku run match-tracks python -m match_tracks.migrate_track_fields --confirm-plan <plan_hash> [the same flags]`.
       It recomputes the plan, prints the same table and applies it only if the
       hash matches; otherwise it exits 2 and writes nothing (go back to 1).
+      If it is interrupted, go back to 1 with the same flags; it finds what is
+      left (drop `--include-field` for a field that is already gone).
    It writes only `community_fields` and `matches.field_uuid`, reads `device`,
    needs nothing from steps 1–5 and is needed by none of them. Only the backup
    restores what it removes or restores to the walk. Re-runnable, also after the

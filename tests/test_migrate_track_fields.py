@@ -384,7 +384,7 @@ def test_a_field_whose_walker_is_not_proven_is_listed_and_left_alone(app, capsys
     output = _run(capsys, '--restore-walked')
 
     assert _snapshot() == before
-    assert re.search(f"^field '{field_uuid}'.*left as is: the data does not show who walked it$",
+    assert re.search(f"^field '{field_uuid}'.*left as is: the data does not show whose outline it is$",
                      output, re.MULTILINE)
     assert 'walked_fields_left_as_is_for_other_reasons: 1' in output
 
@@ -398,17 +398,52 @@ def test_fields_with_several_outlines_or_no_uploader_are_listed_and_left_alone(a
     _insert_device(first, {by_two_devices: OUTLINE, twice_by_one: OUTLINE})
     imagery_pitch = _insert_walked_then_played(None, contributing_device_ids=[second, player])
     _insert_alias(imagery_pitch, device_id=second)
+    # Two stubs, and nothing shows whether the only contributor uploaded an outline.
+    creator = new_uuid()
+    unproven = _insert_walked_then_played(creator)
+    for _ in range(2):
+        _insert_alias(unproven)
+    # Walked under the new build, which keeps no copy in Device.fields.
+    new_build = _insert_walked(device_id=first, trained_observation_count=1)
     before = _snapshot()
 
     output = _run(capsys, '--restore-walked')
 
     assert _snapshot() == before
-    for field_uuid, reason in ((by_two_devices, 'two or more devices uploaded it'),
+    for field_uuid, reason in ((by_two_devices, 'two or more of its contributors uploaded it'),
                                (twice_by_one, 'several outlines were uploaded'),
-                               (imagery_pitch, 'imagery pitch')):
+                               (imagery_pitch, 'no first uploader is recorded'),
+                               (unproven, 'the data does not show whose outline it is')):
         assert re.search(f"^field '{field_uuid}'.*left as is: {reason}", output, re.MULTILINE)
     assert 'walked_fields_shared_by_several_uploaders: 1' in output
-    assert 'walked_fields_left_as_is_for_other_reasons: 2' in output
+    assert 'walked_fields_left_as_is_for_other_reasons: 3' in output
+    assert new_build not in output
+
+
+def _insert_played_then_walked_twice(*other_players, erased):
+    """S33-10: created by a match, walked twice by one device."""
+    player, walker = new_uuid(), new_uuid()
+    field_uuid = _insert_played_then_walked(player, walker, erased=erased)
+    _fields().update_one({'_id': field_uuid}, {'$push': {
+        'contributing_device_ids': {'$each': list(other_players)}}})
+    _insert_alias(field_uuid, device_id=walker)
+    return field_uuid
+
+
+@pytest.mark.parametrize('other_players', [0, 1])
+def test_a_field_walked_twice_is_removed_or_listed_by_whether_the_walker_erased(
+        app, capsys, other_players):
+    players = [new_uuid() for _ in range(other_players)]
+    erased = _insert_played_then_walked_twice(*players, erased=True)
+    live = _insert_played_then_walked_twice(*players, erased=False)
+
+    output = _run(capsys, '--restore-walked')
+
+    assert re.search(f"^field '{erased}'.*erased its data; remove$", output, re.MULTILINE)
+    assert erased not in _field_uuids()
+    assert re.search(f"^field '{live}'.*left as is: several outlines were uploaded, so there is "
+                     'no single walk to restore$', output, re.MULTILINE)
+    assert live in _field_uuids()
 
 
 class _Interrupted(Exception):
