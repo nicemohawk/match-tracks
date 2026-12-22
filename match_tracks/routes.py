@@ -353,15 +353,21 @@ def _legacy_field_wire_entries(device):
     """``(entries, next_cursor)``: old embedded fields plus one page of the
     device's uploaded ``CommunityField`` rows.
 
-    A trained upload is either a canonical field carrying the outline or an
-    alias stub that points at the canonical field it merged into; stubs are
-    rendered with the canonical outline. The embedded fields lead the first page only.
+    An upload (walked or detected) is either a canonical field carrying the
+    outline or an alias stub that points at the canonical field it merged into;
+    stubs are rendered with the canonical outline. An outline marks an upload
+    whatever its ``source`` says (another device's upload makes it ``community``),
+    but only a contributor's: earlier builds could store another device's outline
+    on a field this device's match had created.
+    The embedded fields lead the first page only.
     """
+    device_id = device.vendor_identifier.lower()
     embedded_uuids = [embedded.uuid for embedded in device.fields if embedded.uuid]
     uploaded, next_cursor = _legacy_page(
         CommunityField.objects(
-            Q(merged_into__nin=[None, '']) | Q(source='trained', seeded__ne=True),
-            device_id=device.vendor_identifier.lower(), uuid__nin=embedded_uuids),
+            Q(merged_into__nin=[None, ''])
+            | Q(outline__0__exists=True, contributing_device_ids=device_id),
+            device_id=device_id, uuid__nin=embedded_uuids),
         'created_at')
     rendered_fields = []
     for field in uploaded:
@@ -657,9 +663,17 @@ def add_fields(identifier):
             rejected_fields.append({'uuid': field.uuid, 'reason': 'invalid_uuid'})
             continue
         field.uuid = str(field.uuid).lower()
-        stored_field = field_service.ingest_trained_field(
-            device_id, field.uuid, _track_coordinates(field_dict.get('track')),
-            sport_id=field_dict.get('sport_id'))
+        detected = field_dict.get('detected')  # absent or null: the player walked it
+        if detected is not None and not isinstance(detected, bool):
+            rejected_fields.append({'uuid': field.uuid, 'reason': 'invalid_detected'})
+            continue
+        try:
+            stored_field = field_service.ingest_trained_field(
+                device_id, field.uuid, _track_coordinates(field_dict.get('track')),
+                sport_id=field_dict.get('sport_id'), detected=bool(detected))
+        except field_service.FieldUploadRefused as refusal:
+            rejected_fields.append({'uuid': field.uuid, 'reason': refusal.reason})
+            continue
         if stored_field is None:
             rejected_fields.append({'uuid': field.uuid, 'reason': 'outline_not_fittable'})
         else:
