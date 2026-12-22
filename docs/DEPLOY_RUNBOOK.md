@@ -122,7 +122,7 @@ The window, in order:
 5. **Build the new image without serving:** from a checkout of `master`,
    `git push dokku master:main` (section 4). With web at 0 it builds and
    releases but starts nothing.
-6. **Run data steps 1–6 below**, the Python ones with `dokku run`, each after
+6. **Run data steps 1–7 below**, the Python ones with `dokku run`, each after
    its preview.
 7. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
 
@@ -341,6 +341,25 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    fields with proof of who walked them. Cached imagery
    lives in the container (`instance/imagery`) unless `IMAGERY_CACHE_DIR` is on
    mounted storage; in the first case PR #14's cache went with its container.
+7. **Clear match and live values the new build no longer stores.** It removes
+   from `matches.stats` every key except the five the server uses
+   (`payload_limits.NUMERIC_STATS_KEYS`), and `heart_rate`, `current_speed`,
+   `x` and `y` from `live_status`. **It can't be undone except from the backup**,
+   which still holds the values until you delete it.
+   1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_stats --dry-run`.
+      It writes nothing (no documents and no indexes) and prints how many rows
+      hold each key, the totals and a `plan_hash`, with no ids or values. Key
+      names come from clients, so only plain identifiers are printed; the rest
+      are counted as `other key name(s)`.
+   2. **Review** the key names: none may be one the server should keep.
+   3. **Real run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_stats --confirm-plan <plan_hash>`.
+      It applies the plan only if the data still gives that hash; otherwise it
+      exits 2 and writes nothing (go back to 1). If it is interrupted, go back
+      to 1 as well.
+   Run it after the build that stops storing these keys has replaced PR #14, or
+   in this window, where nothing serves: a build that still stores them would
+   write them back with the next upload. The new build never does, so running
+   it later is safe too and it is re-runnable. It needs nothing from steps 1–6.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
