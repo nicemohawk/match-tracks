@@ -301,7 +301,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
     `"trained"`, 0.7); as for walked fields, `source` becomes `"community"` once
     a second device uploads the field.
   - A detected upload that matches a walked field counts as an observation of it
-    but never moves its rectangle or replaces its outline.
+    but never moves its rectangle, replaces its outline or reduces the weight of
+    a later walk.
   - Walking a detected field upgrades it to a walked one and replaces its
     rectangle and outline. The app may reuse the detected field's `uuid` while
     no other device has contributed to that field; after that, use a new `uuid`

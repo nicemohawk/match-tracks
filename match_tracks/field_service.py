@@ -132,8 +132,10 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     """Fold a new observation into ``canonical`` and persist it.
 
     Center lat/lon, length, and width are updated as an incremental weighted
-    average with weights ``(observation_count, 1)``, so a new observation moves
-    each toward its value by ``1 / (observation_count + 1)`` of the delta.
+    average with weights ``(count, 1)``, so a new observation moves each toward
+    its value by ``1 / (count + 1)`` of the delta. ``count`` is the observations
+    of the same kind so far: on a trained field only the trained ones, so
+    detected uploads never dilute a later walk.
     Heading uses ``geometry.average_headings_deg`` (wrap-correct). A richer
     outline replaces a poorer one. Walked geometry outranks detected geometry:
     the first trained observation replaces the rectangle and outline outright,
@@ -142,10 +144,15 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     are updated per the merge rules.
     """
     existing_count = canonical.observation_count or 0
+    trained_count = 0
+    if canonical.has_trained_observation:
+        trained_count = canonical.trained_observation_count
+        if trained_count is None:  # stored before trained observations were counted
+            trained_count = existing_count
 
     if observed_trained or not canonical.has_trained_observation:
         first_trained = observed_trained and not canonical.has_trained_observation
-        geometry_weight = 0 if first_trained else existing_count
+        geometry_weight = trained_count if observed_trained else existing_count
         canonical.rect_center_lat = _weighted_average(
             canonical.rect_center_lat, geometry_weight, rect.center_lat)
         canonical.rect_center_lon = _weighted_average(
@@ -163,6 +170,7 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
             canonical.outline = list(outline)
 
     canonical.observation_count = existing_count + 1
+    canonical.trained_observation_count = trained_count + (1 if observed_trained else 0)
 
     if device_id is not None and device_id not in canonical.contributing_device_ids:
         canonical.contributing_device_ids.append(device_id)
@@ -254,6 +262,7 @@ def ingest_trained_field(device_id: str, field_uuid: str,
         observation_count=1,
         confidence=CONFIDENCE_BASE_INFERRED if detected else CONFIDENCE_BASE_TRAINED,
         has_trained_observation=not detected,
+        trained_observation_count=0 if detected else 1,
         contributing_device_ids=[device_id],
         sport_id=normalized_sport,
     )

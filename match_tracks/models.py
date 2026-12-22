@@ -167,6 +167,7 @@ class CommunityField(db.Document):
     observation_count = db.IntField(default=1)
     confidence = db.FloatField()
     has_trained_observation = db.BooleanField(default=False)
+    trained_observation_count = db.IntField()  # walks only; missing on older rows
     contributing_device_ids = db.ListField(db.StringField())
     sport_id = db.StringField(null=True)  # V2 §4: None means soccer
     seeded = db.BooleanField(default=False)  # V2 §8: from satellite imagery, unconfirmed

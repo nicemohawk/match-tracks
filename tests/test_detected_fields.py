@@ -132,6 +132,33 @@ def test_same_device_detecting_its_walked_field_leaves_it_trained(client):
     assert _canonical().outline == WALKED_OUTLINE
 
 
+@pytest.mark.parametrize('detections_first, stored_by_earlier_build', [
+    (False, False), (False, True), (True, False)])
+def test_detections_do_not_dilute_later_walks(client, detections_first, stored_by_earlier_build):
+    walker, second_walker = new_uuid(), new_uuid()
+
+    def walk(device_id, length_m):
+        _upload(client, device_id, make_field_outline(VENUE_LAT, VENUE_LON, length_m=length_m))
+
+    def detect_nine_times():
+        for _ in range(9):
+            _upload(client, new_uuid(), _corners(length_m=100.0, width_m=64.0), detected=True)
+
+    if detections_first:
+        detect_nine_times()
+    walk(walker, 100.0)
+    if stored_by_earlier_build:  # such rows have no walk count
+        CommunityField.objects.update(unset__trained_observation_count=True)
+    if not detections_first:
+        detect_nine_times()
+    walk(second_walker, 110.0)
+
+    field = _canonical()
+    assert field.rect_length_m == pytest.approx(105.0, abs=0.1)
+    assert field.observation_count == 11
+    assert field.trained_observation_count == 2
+
+
 @pytest.mark.parametrize('same_uuid', [True, False])
 def test_walking_a_detected_field_upgrades_it(client, same_uuid):
     device_id = new_uuid()
