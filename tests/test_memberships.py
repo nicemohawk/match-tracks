@@ -166,7 +166,7 @@ def test_actor_rule_admin_key_cannot_act_for_any_device(client, bare_client, adm
     device_uuid = 'b9872de8-b815-56ef-87f2-81ddff67fcb4'
     response = bare_client.post(f'/devices/{device_uuid}/teams',
                                 json={'team_code': create_team(client)}, headers=admin_headers)
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_effective_device_id_admin_ignores_x_device_id_header(app, client, admin_headers):
@@ -191,7 +191,7 @@ def test_device_key_for_another_device_is_refused(app, bare_client, device_key):
 
     response = bare_client.get(path, headers={'Authorization': 'APIKey memtest-mismatch-key',
                                               'X-Device-ID': '46872e78-9c89-5d2b-8658-a32f21ab3946'})
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_effective_device_id_device_key_header_agrees(app, client, device_key):

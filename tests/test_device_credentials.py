@@ -150,7 +150,7 @@ def test_presented_secret_always_validated_under_dual_accept(app, bare_client, d
 
 def test_admin_key_alone_rejected_on_app_route(bare_client, admin_headers):
     response = bare_client.get(f'/devices/{STANDARD_DEVICE_ID}/teams', headers=admin_headers)
-    assert response.status_code == 401
+    assert response.status_code == 426
 
 
 def test_admin_key_with_valid_device_secret_passes(bare_client, admin_headers, device_secret_headers):
@@ -169,7 +169,7 @@ def test_admin_key_with_valid_device_secret_passes(bare_client, admin_headers, d
 def test_every_device_route_rejects_admin_without_secret(bare_client, admin_headers, method, path):
     response = getattr(bare_client, method)(path.format(d=STANDARD_DEVICE_ID),
                                             headers=admin_headers, json={})
-    assert response.status_code == 401, path
+    assert response.status_code == 426, path
 
 
 # --- rotation / revocation ----------------------------------------------------

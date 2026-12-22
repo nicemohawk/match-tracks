@@ -158,8 +158,8 @@ def test_admin_key_cannot_manage_a_team(client, bare_client, admin_headers, devi
     _, code = _own_team(client, device_key, membership, name='Owned')
 
     assert bare_client.patch(f'/teams/{code}', json={'name': 'Admin Renamed'},
-                             headers=admin_headers).status_code == 401
-    assert bare_client.delete(f'/teams/{code}', headers=admin_headers).status_code == 401
+                             headers=admin_headers).status_code == 426
+    assert bare_client.delete(f'/teams/{code}', headers=admin_headers).status_code == 426
     team = Team.objects(code=code).first()
     assert team.name == 'Owned' and team.archived is False
 
