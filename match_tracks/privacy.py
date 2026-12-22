@@ -260,7 +260,6 @@ def delete_device_data(device_id):
         device_id=normalized_device_id, team_code__nin=[None, '']).delete()
     MatchEvent.objects(device_id=normalized_device_id).delete()
     SeedRequest.objects(device_id=normalized_device_id).delete()
-    DeviceSecret.objects(device_id=normalized_device_id).delete()
 
     for team_code in affected_teams:
         lineup = TeamLineup.objects(team_code=team_code).first()
@@ -306,6 +305,8 @@ def delete_device_data(device_id):
     Entitlement.objects(app_account_token=normalized_device_id).update(
         set__app_account_token=None, set__device_erased_at=erased_at)
     Device.objects(vendor_identifier=normalized_device_id).delete()
+    # Last, so an erasure that failed part-way can be sent again with the same secret.
+    DeviceSecret.objects(device_id=normalized_device_id).delete()
 
     # AuditLog rows that carry this device id (actor/subject) are kept on purpose:
     # they are the operator audit trail and expire on their own after 90 days (TTL).

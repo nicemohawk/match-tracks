@@ -7,11 +7,12 @@ owner, while still a member, may rename or archive it or raise its consent gate.
 Deletion is a reversible soft-archive that preserves all matches and stats.
 """
 
+import json
 from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify
 
-from match_tracks import payload_limits
+from match_tracks import legacy_registration, payload_limits
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id)
 from match_tracks.json_body import json_object
@@ -19,7 +20,8 @@ from match_tracks.memberships import (canonical_team_code, is_legacy_team,
                                      is_member, is_original_member, log_audit, owner_denial,
                                      principal_owns_team, require_captain,
                                      require_member)
-from match_tracks.models import DeviceTeamMembership, Player, Team
+from match_tracks.models import AuditLog, DeviceTeamMembership, Player, Team
+from match_tracks.privacy import player_display_name
 from match_tracks.rate_limit import rate_limited
 
 team_admin_blueprint = Blueprint('team_admin', __name__)
@@ -154,6 +156,49 @@ def operator_patch_team(code):
         'name_locked_by_operator': bool(team.name_locked_by_operator),
         'archive_locked_by_operator': bool(team.archive_locked_by_operator),
     }}), 200
+
+
+# OPERATOR view of pre-1.0 device registrations (admin APIKey only)
+@team_admin_blueprint.route('/operator/legacy-devices', methods=['GET'])
+@auth.login_required
+@rate_limited('read')
+def operator_legacy_devices():
+    """Audited registrations (kept 90 days) and who has still to register.
+
+    ``unregistered`` lists only devices holding a captaincy, a team ownership
+    or a subscription.
+    """
+    principal = current_principal()
+    if not (principal and principal.get('admin')):
+        return jsonify({'reason': 'admin_required'}), 403
+
+    registered = [{
+        'device_id': entry.subject_device_id,
+        'registered_at': entry.created_at.strftime(TIMESTAMP_FORMAT),
+        **json.loads(entry.detail),
+    } for entry in AuditLog.objects(action='legacy_device_registered').order_by('-created_at')]
+
+    team_roles = [('captain', row.team_code, row.device_id)
+                  for row in DeviceTeamMembership.objects(role='captain', removed_at=None)]
+    team_roles += [('owner', team.code, team.owner_device_id)
+                   for team in Team.objects(owner_device_id__ne=None)]
+    holdings = legacy_registration.unregistered_holdings(team_roles)
+    team_names = dict(Team.objects.scalar('code', 'name'))
+    unregistered = [{
+        'device_id': device_id,
+        'player_name': player_display_name(Player.objects(device_id=device_id).first()),
+        'holds': [{'role': role, 'team_code': team_code, 'team_name': team_names.get(team_code)}
+                  for role, team_code in held],
+    } for device_id, held in holdings.items()]
+
+    closes_at = current_app.config.get('LEGACY_REGISTRATION_CLOSES_AT')
+    return jsonify({
+        'closes_at': closes_at.strftime(TIMESTAMP_FORMAT) if closes_at else None,
+        'closed': legacy_registration.registration_closed(),
+        'registered': registered,
+        'registered_kept_days': 90,  # the AuditLog TTL
+        'unregistered': unregistered,
+    })
 
 
 # DELETE a team → reversible soft-archive (owner)

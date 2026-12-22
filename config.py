@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime, timezone
 
 
 def _json_env(name):
@@ -31,6 +32,24 @@ def _list_env(name):
     return {item.strip() for item in raw.split(',') if item.strip()}
 
 
+def _utc_datetime_env(name):
+    """Parse an ISO 8601 date (its midnight) or datetime env var into naive UTC.
+
+    None if unset/blank. A value without an offset is UTC. Raises on anything
+    else, so a typo fails the boot.
+    """
+    raw = (os.environ.get(name) or '').strip()
+    if not raw:
+        return None
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError:
+        raise ValueError('%s must be an ISO 8601 date or datetime, got %r' % (name, raw))
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
 class Config(object):
     DEBUG = False
     TESTING = False
@@ -56,6 +75,9 @@ class Config(object):
     # DEVICE_SECRET_DUAL_ACCEPT is on, only on app routes (with X-Device-ID),
     # and never grant operator/admin access. JSON list or comma-separated.
     LEGACY_SHARED_API_KEYS = _list_env('LEGACY_SHARED_API_KEYS')
+    # When registration of pre-1.0 devices closes (ISO 8601, UTC). Required by
+    # ENV=prod; None elsewhere means it stays open.
+    LEGACY_REGISTRATION_CLOSES_AT = _utc_datetime_env('LEGACY_REGISTRATION_CLOSES_AT')
 
 
     # --- Request-abuse limits ---

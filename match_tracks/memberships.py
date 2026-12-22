@@ -8,6 +8,7 @@ identity exposed about a teammate — never a device id), a ``role``
 and a per-device secret.
 """
 
+import json
 import secrets
 import string
 import uuid as uuid_module
@@ -16,7 +17,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, current_app, g, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import attest, join_rate
+from match_tracks import attest, join_rate, legacy_registration
 from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
@@ -646,6 +647,9 @@ def issue_device_secret(identifier):
     device_id = str(identifier).lower()
     if DeviceSecret.objects(device_id=device_id).first() is not None:
         return jsonify({'reason': 'secret_already_issued'}), 409
+    is_legacy_device = legacy_registration.known_to_server(device_id)
+    if is_legacy_device and legacy_registration.registration_closed():
+        return jsonify({'reason': 'legacy_registration_closed'}), 409
 
     body = json_object()
     key_id, verified, attestation_denial = _verified_attestation(device_id, body)
@@ -668,6 +672,10 @@ def issue_device_secret(identifier):
         if DeviceSecret.objects(device_id=device_id).first() is None:
             return jsonify({'reason': 'attest_key_already_registered'}), 409
         return jsonify({'reason': 'secret_already_issued'}), 409
+    if is_legacy_device:  # only the request whose insert won gets here
+        log_audit(None, 'legacy_device_registered', subject_device_id=device_id,
+                  detail=json.dumps({'attest_key_id': key_id,
+                                     'app_version': verified.bundle_version}))
     return jsonify({'secret': secret}), 201
 
 

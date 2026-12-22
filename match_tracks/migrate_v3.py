@@ -30,10 +30,12 @@ Run with (see docs/DEPLOY_RUNBOOK.md)::
 FLAGS: ``--exclude-device <hash>`` and ``--exclude-team-backfill <hash>``
 (repeatable; the hashes the dry run prints) and ``--skip-first-run-backfill``
 (skip (a) everywhere). ``--dry-run`` prints every change per team, the evidence
-for each backfill candidate and a plan hash, and writes nothing (no documents,
-no indexes). The real run needs ``--confirm-plan`` with that hash and the same
-FLAGS: it recomputes the plan, prints the same table and writes nothing unless
-the hash matches, which proves the data did not change since the review.
+for each backfill candidate, every team's captain after the run, the devices
+with no secret that hold a captaincy, ownership or subscription, and a plan
+hash, and writes nothing (no documents, no indexes). The real run needs
+``--confirm-plan`` with that hash and the same FLAGS: it recomputes the plan,
+prints the same table and writes nothing unless the hash matches, which proves
+that no planned write changed since the review.
 ``--find-team <hash>`` prints one team's name and code and does nothing else.
 
 The output never prints a team's code (``--find-team`` aside): ``Team.code`` is
@@ -50,6 +52,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import uuid as uuid_module
 from collections import defaultdict, namedtuple
@@ -59,7 +62,10 @@ from datetime import datetime
 from bson import ObjectId
 from mongoengine import NotUniqueError
 
-from match_tracks.models import DeviceTeamMembership, Match, Player, Team
+from match_tracks.legacy_registration import DEVICE_ID_FIELDS, unregistered_holdings
+from match_tracks.models import (DeviceSecret, DeviceTeamMembership, Entitlement, Match,
+                                 Player, Team)
+from match_tracks.privacy import player_display_name
 
 # An active membership row, existing or planned. first_match_uuid is set only
 # on planned (backfilled) rows and breaks joined_at ties in the election.
@@ -190,7 +196,7 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
     excluded_devices, excluded_teams = set(excluded_devices), set(excluded_teams)
     teams = {team.code: team for team in Team.objects.only(
         'code', 'name', 'owner_device_id', 'join_policy', 'legacy_member_device_ids',
-        'current_code')}
+        'current_code', 'previous_code')}
     unknown_teams = excluded_teams - {short_hash(team_code) for team_code in teams}
     if unknown_teams:
         raise UnknownLabelError(f'--exclude-team-backfill matches no team: {sorted(unknown_teams)}')
@@ -257,6 +263,8 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
             f'--exclude-device matches no backfill candidate: {sorted(unknown_devices)}')
 
     team_plans = {}
+    captains_after = {}  # team code -> (device or None, 'elected' | 'existing')
+    team_roles = []  # (role, team code, device) as they stand after the run
     for team_code in set(teams) | set(active) | set(new_rows) | set(stale_default_devices):
         team = teams.get(team_code)
         owner = team.owner_device_id if team is not None else None
@@ -278,6 +286,11 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
         owner_change = None
         if owner is not None and owner not in member_device_ids:
             owner_change = (owner, captains[0] if captains else elected)
+        captain_after = captains[0] if captains else elected
+        captains_after[team_code] = (captain_after, 'existing' if captains else 'elected')
+        owner_after = owner_change[1] if owner_change else owner
+        team_roles += [(role, team_code, device_id) for role, device_id in (
+            ('captain', captain_after), ('owner', owner_after)) if device_id]
         legacy_members = (sorted(member_device_ids)
                           if team is not None and team.join_policy is None else None)
         team_plan = {
@@ -304,6 +317,16 @@ def plan_v3_migration(skip_first_run_backfill=False, excluded_devices=(), exclud
         and (team.join_policy is None
              or (team.join_policy == 'approval' and team.legacy_member_device_ids == [])))
     return {
+        'captains_after': captains_after,
+        'unregistered_holdings': unregistered_holdings(team_roles),
+        'irregular_code_teams': sorted(
+            team_label(team_code, team.name) for team_code, team in teams.items()
+            if any(re.search('[^A-Z0-9]', code or '')
+                   for code in (team_code, team.current_code, team.previous_code))),
+        'team_labels': {team_code: team_label(team_code, team.name)
+                        for team_code, team in teams.items()},
+        'player_names': {player.device_id: player_display_name(player) for player in
+                         Player.objects.only('device_id', 'name', 'initials_only')},
         'flags': {'skip_first_run_backfill': bool(skip_first_run_backfill),
                   'excluded_devices': sorted(excluded_devices),
                   'excluded_teams': sorted(excluded_teams)},
@@ -320,6 +343,11 @@ def plan_hash(plan):
 
     Keyed, so it can't be precomputed and reveals no code; any change in the
     data or the flags between the dry run and the real run changes it.
+
+    An elected captain is a write, so it is covered. An existing captain, the
+    players' names, the unregistered devices and the irregular codes are left
+    out: the run doesn't write them, and a renamed player must not invalidate a
+    reviewed plan.
     """
     writes = {
         'flags': plan['flags'],
@@ -379,14 +407,14 @@ def apply_v3_migration(plan):
 
 @contextmanager
 def _no_index_builds():
-    """Read the four collections without mongoengine building the new indexes.
+    """Read the collections without mongoengine building the new indexes.
 
     mongoengine runs ``ensure_indexes`` the first time a class touches its
     collection; turning ``auto_create_index`` off while planning keeps it to
     reads. A collection first opened here is forgotten afterwards, so a later
     write in the same process still builds its indexes.
     """
-    models = (Team, DeviceTeamMembership, Player, Match)
+    models = (DeviceSecret, Entitlement, *(model for model, _ in DEVICE_ID_FIELDS))
     saved = {model: (model._meta.get('auto_create_index', True),
                      getattr(model, '_collection', None)) for model in models}
     for model in models:
@@ -464,6 +492,32 @@ def _describe(team_plan):
         yield f'clear stale default team: device {short_hash(device_id)}'
 
 
+def _describe_review(plan):
+    """What to check besides the writes: captains, unregistered devices, irregular codes."""
+    def named_device(device_id):
+        name = plan['player_names'].get(device_id)
+        return f"device {short_hash(device_id)} {repr(name) if name else '(no player name)'}"
+
+    def label(team_code):
+        return plan['team_labels'].get(team_code) or team_label(team_code, None)
+
+    yield 'captains after the run:'
+    for team_code in sorted(plan['captains_after'], key=label):
+        captain, source = plan['captains_after'][team_code]
+        yield (f'  {label(team_code)}: {named_device(captain)}, {source}' if captain
+               else f'  {label(team_code)}: none (no active member)')
+    yield 'devices with no secret that hold a captaincy, ownership or subscription after the run:'
+    for device_id, held in plan['unregistered_holdings'].items():
+        yield f'  {named_device(device_id)}: ' + ', '.join(
+            f"{role} of {label(team_code)}" if team_code else f'{role} (no team)'
+            for role, team_code in held)
+    if not plan['unregistered_holdings']:
+        yield '  none'
+    yield 'teams with a code that is not only capital letters and digits:'
+    for irregular_code_team in plan['irregular_code_teams'] or ['none']:
+        yield f'  {irregular_code_team}'
+
+
 def find_team(team_hash):
     """Print the name and code of the team(s) whose hash is `team_hash`; reads only."""
     with _no_index_builds():
@@ -517,6 +571,8 @@ def main(arguments=None):
         print(f"team {team_plan['label']}:")
         for line in _describe(team_plan):
             print(f'  {line}')
+    for line in _describe_review(plan):
+        print(line)
     summary['legacy_teams_without_members'] = (
         ', '.join(summary['legacy_teams_without_members']) or 'none')
     for key, value in summary.items():

@@ -33,6 +33,7 @@ if env == "prod":
     missing_settings = [name for name, value in (
         ('API_TOKENS', app.config.get('API_TOKENS')),
         ('MONGODB_HOST (MONGO_URL)', app.config.get('MONGODB_HOST')),
+        ('LEGACY_REGISTRATION_CLOSES_AT', app.config.get('LEGACY_REGISTRATION_CLOSES_AT')),
     ) if not value]
     if missing_settings:
         raise RuntimeError(

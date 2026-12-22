@@ -9,7 +9,7 @@ never do.
 |---|---|---|
 | iOS app (normal) | `X-Device-ID: <UUID>` + `X-Device-Secret: <secret>` | **No `Authorization` header.** |
 | iOS app, legacy build (dev/staging only) | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`, which production refuses to boot with; scoped to that device id, never admin. |
-| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`. Ignored on app routes. |
+| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`, `GET /operator/legacy-devices`. Ignored on app routes. |
 
 `X-Device-ID` must be a hyphenated UUID (any case; iOS `uuidString` is fine),
 else `400 invalid_device_id`.
@@ -30,7 +30,10 @@ Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
 `{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
 only, so there is no `detail` key any more),
 `409 challenge_invalid_or_used` (expired/replayed/other device),
-`409 secret_already_issued`, `503 attestation_unconfigured` (server missing
+`409 secret_already_issued`, `409 legacy_registration_closed` (registration of
+pre-1.0 devices closes on a configured date; the challenge is not consumed, and
+the app handles it like `secret_already_issued`: it starts over with a new
+device id), `503 attestation_unconfigured` (server missing
 `ATTEST_APP_ID`). Development-signed (Xcode) builds attest in Apple's sandbox
 and are rejected unless the server sets `ATTEST_ALLOW_DEVELOPMENT=1`;
 TestFlight/App Store builds always work. Both bootstrap routes are rate-limited
@@ -76,6 +79,14 @@ means the 1500 m default.
 - A lost secret cannot be recovered by the device: rotate needs the current
   secret, and re-issue returns `409 secret_already_issued`. The app starts over
   with a new device id (see "New device id" below for moving a subscription).
+
+## Pre-1.0 devices (operator)
+Registration of pre-1.0 devices closes on `LEGACY_REGISTRATION_CLOSES_AT`;
+registrations are audited. `GET /operator/legacy-devices` (operator key) →
+`{closes_at, closed, registered: [{device_id, registered_at, attest_key_id, app_version|null}], registered_kept_days: 90, unregistered: [{device_id, player_name|null, holds: [{role: captain|owner|subscription, team_code|null, team_name|null}]}]}`.
+`registered` comes from the audit log, whose rows expire after 90 days;
+`app_version` is the attested bundle version. `unregistered` lists only devices
+that hold a captaincy, a team ownership or a subscription.
 
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).
