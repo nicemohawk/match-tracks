@@ -442,7 +442,7 @@ def test_attach_accepts_rotated_advertised_code(client):
     entitlement_for('otid-9').update(unset__team_code=True)
     assert put_team(client, payer, 'otid-9', 'ADVERTISD').status_code == 200
     body = client.get(f'/devices/{payer}/entitlements', headers=headers_for(payer)).get_json()
-    assert body['team_subscriptions'][0]['team_code'] == 'ADVERTISD'
+    assert body['team_subscriptions'][0]['team_code'] == team_code
     assert entitlement_for('otid-9').team_code == team_code  # stored by immutable code
 
 
@@ -1113,7 +1113,7 @@ def test_export_includes_reworked_entitlements(client):
     submit_receipt(client, captain, original='plus-1', product=PLUS_MONTHLY)
     export = client.get(f'/devices/{captain}/export', headers=headers_for(captain)).get_json()
     by_id = {row['original_transaction_id']: row for row in export['entitlements']}
-    assert by_id['otid-1']['kind'] == 'team' and by_id['otid-1']['team_code'] == 'ADVERTISD'
+    assert by_id['otid-1']['kind'] == 'team' and by_id['otid-1']['team_code'] == code
     assert by_id['otid-1']['status'] == 'active' and by_id['otid-1']['device_id'] == captain
     assert by_id['plus-1']['kind'] == 'plus' and by_id['plus-1'].get('team_code') is None
 

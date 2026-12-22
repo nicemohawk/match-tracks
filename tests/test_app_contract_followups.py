@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from match_tracks.models import CommunityField, Match, Player
+from match_tracks.models import CommunityField, LiveStatus, Match, MatchEvent, Player
 from tests.helpers import make_field_outline, make_field_payload, make_match_track, \
     make_session_payload, new_uuid, register_device
 
@@ -85,12 +85,16 @@ def test_only_the_player_sees_a_stored_effort_score(client, membership):
               events=[{'id': new_uuid(), 'kind': 'goalMine', 'date': '2026-07-13T18:04:00Z'}],
               stats={'time_on_pitch_s': 60, 'mean_x': 0.5, 'mean_y': 0.5,
                      'workrate_score': 71.25, 'effort_source': 'gps+hr'}).save()
+        MatchEvent(event_uuid=new_uuid(), match_uuid=match_uuid, team_code=team_code,
+                   device_id=device_uuid, kind='goalMine', date=datetime.utcnow()).save()
+        LiveStatus(device_id=device_uuid, team_code=team_code, match_uuid=match_uuid).save()
     (player, match_uuid), (teammate, _), *_ = match_uuids.items()
 
     for path in ('stats', 'matches', 'formation', 'events', 'live'):
         response = client.get(f'/teams/{team_code}/{path}', headers={'X-Device-ID': teammate})
         assert response.status_code in (200, 204), path
         body = response.get_data(as_text=True)
+        assert 'member_id' in body, path  # the view has rows, so a leak would show
         assert '71.25' not in body and 'effort' not in body and 'workrate' not in body, path
 
     denied = client.get(f'/devices/{player}/matches/{match_uuid}',
