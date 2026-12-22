@@ -248,10 +248,11 @@ def delete_device_data(device_id):
     reported_identifiers = list(member_ids | {normalized_device_id})
     ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
-    DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
-    DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     LiveStatus.objects(device_id=normalized_device_id).delete()
     DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
+    # After the memberships: ``create_block`` re-checks those once it has stored a row.
+    DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
+    DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
     JoinRequest.objects(device_id=normalized_device_id).delete()
     JoinDecline.objects(device_id=normalized_device_id).delete()
     # Events on a team timeline are counted so the app can state how many
