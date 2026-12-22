@@ -29,7 +29,8 @@ else `400 invalid_device_id`.
 **Updating from a build that had no secret.** Register once, the same way, with
 the device id the install already uses. The answer is `201 {secret}`, and the
 device keeps the memberships the deploy migration confirmed, any captaincy, and
-its matches. The app must not mint a new id for such an install. An id registers
+its matches. The app must not mint a new id for such an install, unless it gets
+`409 legacy_registration_closed` (see the errors below). An id registers
 once: a second phone that has the same id (restored from the same backup) gets
 `409 secret_already_issued`, and the app must start over with a new id. To the server it is a
 new device with no teams. Matches the first phone already uploaded are listed in
@@ -97,6 +98,18 @@ registrations are audited. `GET /operator/legacy-devices` (operator key) →
 `registered` comes from the audit log, whose rows expire after 90 days;
 `app_version` is the attested bundle version. `unregistered` lists only devices
 that hold a captaincy, a team ownership or a subscription.
+
+## How long the server keeps things
+Records that expire by themselves. MongoDB removes a row within about a minute
+of the time given.
+
+| Record | What it holds | How long | In the export | Removed by erasure |
+|---|---|---|---|---|
+| Audit log (`audit_log`) | Role changes, removals, operator actions, erasures, pre-1.0 registrations: action, device ids, member id, time | 90 days | No | No, it expires |
+| Join request (`join_requests`) | Device id, team, time | 30 days (can be accepted for 14), or until decided or withdrawn | Yes | Yes |
+| Join decline (`join_declines`) | Device id, team, time | 7 days | Yes | Yes |
+| Idempotency record (`idempotency_records`) | Device id, `Idempotency-Key`, the team it created | 24 hours | No | Yes |
+| Registration challenge (`device_challenges`) | Challenge, device id, IP address | 15 minutes (valid for 5), or until used | No | No, it expires |
 
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).
