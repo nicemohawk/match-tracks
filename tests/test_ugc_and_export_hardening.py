@@ -78,16 +78,18 @@ def test_replaying_a_visible_comment_still_returns_it(client, team):
 
 # --- S06-5 -------------------------------------------------------------------
 
-def test_block_response_shows_the_advertised_code_only_to_active_members(client, team):
+def test_block_response_shows_the_canonical_code_only_to_active_members(client, team):
     Team.objects(code=TEAM).update_one(set__current_code='ROTATED1', set__previous_code=TEAM)
 
     created = client.post(f'/devices/{DEVICE_A}/blocks', json={'member_id': 'member-b'},
                           headers=_as(DEVICE_A))
     assert created.status_code == 201
-    assert created.get_json()['team_code'] == 'ROTATED1'  # advertised, never the internal key
+    assert created.get_json()['team_code'] == TEAM  # canonical, never the rotated join code
     again = client.post(f'/devices/{DEVICE_A}/blocks', json={'member_id': 'member-b'},
                         headers=_as(DEVICE_A))
-    assert again.get_json()['team_code'] == 'ROTATED1'
+    assert again.get_json()['team_code'] == TEAM
+    listing = client.get(f'/devices/{DEVICE_A}/blocks', headers=_as(DEVICE_A))
+    assert listing.get_json()['blocks'][0]['team_code'] == TEAM
 
     DeviceTeamMembership.objects(device_id=DEVICE_A).update(set__removed_at=datetime.utcnow())
     listing = client.get(f'/devices/{DEVICE_A}/blocks', headers=_as(DEVICE_A))
@@ -118,7 +120,8 @@ def test_export_hides_team_code_for_removed_memberships(client, team):
     assert all(block['team_code'] is None for block in removed_export['blocks'])
 
     active_export = client.get(f'/devices/{DEVICE_A}/export', headers=_as(DEVICE_A)).get_json()
-    assert active_export['memberships'][0]['team_code'] == 'ROTATED2'
+    assert active_export['memberships'][0]['team_code'] == TEAM
+    assert 'ROTATED2' not in str(active_export)
 
 
 # --- S03-6 -------------------------------------------------------------------

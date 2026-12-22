@@ -10,8 +10,8 @@ from mongoengine import NotUniqueError
 
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
-from match_tracks.memberships import actor_denial, active_membership, advertised_code
-from match_tracks.models import DeviceBlock, DeviceTeamMembership, Team
+from match_tracks.memberships import actor_denial, active_membership
+from match_tracks.models import DeviceBlock, DeviceTeamMembership
 from match_tracks.rate_limit import rate_limited
 
 blocks_blueprint = Blueprint('blocks', __name__)
@@ -33,15 +33,12 @@ def requesting_blocked_device_ids():
 
 
 def _block_json(block, viewer_device_id):
-    """Wire form of a block. The team's advertised code is shown only while the
+    """Wire form of a block. The canonical ``team_code`` is shown only while the
     blocker is an active member of that team; otherwise it is null."""
-    team_code = None
-    if active_membership(viewer_device_id, block.team_code) is not None:
-        team = Team.objects(code=block.team_code).first()
-        team_code = advertised_code(team) if team else None
+    is_member = active_membership(viewer_device_id, block.team_code) is not None
     return {
         'member_id': block.blocked_member_id,
-        'team_code': team_code,
+        'team_code': block.team_code if is_member else None,
         'created_at': block.created_at.strftime(TIMESTAMP_FORMAT),
     }
 

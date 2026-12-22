@@ -77,9 +77,9 @@ def test_null_stats_events_and_track_are_still_accepted(client, member):
     session_uuid = new_uuid()
     response = _upload(client, member, session_uuid, stats=None, events=None, track=None)
     assert response.status_code == 200
-    stats = {'time_on_pitch_s': None, 'total_distance_m': 1.5, 'mean_x': 0, 'other': 'kept'}
+    stats = {'time_on_pitch_s': None, 'total_distance_m': 1.5, 'mean_x': 0}
     assert _upload(client, member, session_uuid, stats=stats).status_code == 200
-    assert Match.objects(uuid=session_uuid).first().stats['other'] == 'kept'
+    assert Match.objects(uuid=session_uuid).first().stats == stats
 
 
 @pytest.mark.parametrize('malformed', [

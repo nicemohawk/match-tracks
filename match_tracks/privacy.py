@@ -11,7 +11,7 @@ from mongoengine import NotUniqueError
 from match_tracks import field_service, payload_limits, seeding
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
-from match_tracks.memberships import (active_membership, actor_denial, advertised_code,
+from match_tracks.memberships import (active_membership, actor_denial,
                                        effective_join_policy,
                                        generate_unique_team_code, log_audit, team_code_pair)
 from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
@@ -345,14 +345,6 @@ def _document_json(document, exclude=()):
     return _json_safe({key: value for key, value in raw.items() if key not in exclude})
 
 
-def _entitlement_export(entitlement):
-    row = _document_json(entitlement)
-    if entitlement.team_code:
-        team = Team.objects(code=entitlement.team_code).first()
-        row['team_code'] = advertised_code(team) if team else entitlement.team_code
-    return row
-
-
 # EXPORT everything the server holds about one device
 @privacy_blueprint.route('/devices/<identifier>/export', methods=['GET'])
 @device_auth_required
@@ -369,32 +361,26 @@ def export_device_data(identifier):
 
     memberships = []
     for membership in DeviceTeamMembership.objects(device_id=device_id).order_by('joined_at'):
-        team = Team.objects(code=membership.team_code).first()
         memberships.append({
-            # A removed member must not learn the team's current (rotated) join code.
-            'team_code': (None if membership.removed_at is not None
-                          else advertised_code(team) if team else membership.team_code),
+            # Null once removed: until it is rotated, a team's code is also its join code.
+            'team_code': None if membership.removed_at is not None else membership.team_code,
             'member_id': membership.member_id,
             'role': membership.role,
             'joined_at': _json_safe(membership.joined_at),
             'removed_at': _json_safe(membership.removed_at),
         })
 
-    def _team_code_for_export(team_code):
-        team = Team.objects(code=team_code).first()
-        return advertised_code(team) if team else team_code
-
     blocks = [{'member_id': block.blocked_member_id,
                # Same rule as the blocks API: no team code once the device left or was removed.
-               'team_code': (_team_code_for_export(block.team_code)
+               'team_code': (block.team_code
                              if active_membership(device_id, block.team_code) else None),
                'created_at': _json_safe(block.created_at)}
               for block in DeviceBlock.objects(blocker_device_id=device_id).order_by('created_at')]
 
-    join_requests = [{'team_code': _team_code_for_export(request_row.team_code),
+    join_requests = [{'team_code': request_row.team_code,
                       'requested_at': _json_safe(request_row.requested_at)}
                      for request_row in JoinRequest.objects(device_id=device_id)]
-    join_declines = [{'team_code': _team_code_for_export(decline.team_code),
+    join_declines = [{'team_code': decline.team_code,
                       'declined_at': _json_safe(decline.declined_at)}
                      for decline in JoinDecline.objects(device_id=device_id)]
 
@@ -415,6 +401,6 @@ def export_device_data(identifier):
         'blocks': blocks,
         'join_requests': join_requests,
         'join_declines': join_declines,
-        'entitlements': [_entitlement_export(entitlement)
+        'entitlements': [_document_json(entitlement)
                          for entitlement in Entitlement.objects(device_id=device_id)],
     })

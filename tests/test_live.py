@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from match_tracks.models import LiveStatus, Player, Team
+from match_tracks.models import LiveStatus, MatchEvent, Player, Team
 from tests.helpers import grant_team_features
 
 
@@ -40,14 +40,35 @@ def test_accepted_post_is_204_and_appears_in_team_live(app, client, device_key, 
     players = listing.get_json()['players']
     assert len(players) == 1
     entry = players[0]
-    assert entry['x'] == 0.4
-    assert entry['y'] == 0.6
-    # V3 §0: heart_rate is never returned; V3 §2 exposes an opaque member_id.
-    assert 'heart_rate' not in entry
+    assert set(entry) == {'member_id', 'player_name', 'updated_at', 'distance_m', 'on_pitch',
+                          'stale', 'elapsed_s', 'us_goals', 'them_goals'}
     assert entry['member_id'] and isinstance(entry['member_id'], str)
     assert entry['distance_m'] == 1200.0
     assert entry['on_pitch'] is True
     assert entry['stale'] is False
+
+
+def test_position_speed_and_unknown_fields_are_not_stored(app, client, device_key, membership):
+    device_id = '2d15abf3-bbc6-58d6-bee5-1849a3d43e11'
+    device_headers = device_key('key-drop', device_id)
+    membership(device_id, 'LIVE-DROP')
+    # A row from an older build still loads, and the next update clears it.
+    LiveStatus(device_id=device_id, team_code='LIVE-DROP', match_uuid='older', sequence=9,
+               heart_rate=150.0, current_speed=4.5, x=0.1, y=0.2).save()
+    assert client.get('/teams/LIVE-DROP/live', headers=device_headers).status_code == 200
+
+    event = {'id': 'live-drop-event', 'kind': 'goalMine', 'date': '2026-07-13T18:04:00Z',
+             'note': 'header', 'source': 'watch', 'latitude': 39.33, 'location': [39.33, -82.1]}
+    response = client.post(f'/devices/{device_id}/live', headers=device_headers,
+                           json=_live_body(team_code='LIVE-DROP', new_events=[event],
+                                           latest_points=[[39.33, -82.1]]))
+    assert response.status_code == 204
+
+    stored = LiveStatus.objects.as_pymongo().get(device_id=device_id)
+    assert {key for key, value in stored.items() if value is not None} == {
+        '_id', 'team_code', 'match_uuid', 'sequence', 'updated_at', 'elapsed_s', 'distance_m',
+        'on_pitch', 'us_goals', 'them_goals'}
+    assert '39.33' not in str(MatchEvent.objects.as_pymongo().get(event_uuid='live-drop-event'))
 
 
 def test_sequence_replay_and_regression_are_stale_and_do_not_write(app, client, device_key,
@@ -101,15 +122,15 @@ def test_stale_flag_reflects_snapshot_age(app, client, device_headers, membershi
     membership('dev-fresh', team_code)
     old_when = datetime.utcnow() - timedelta(seconds=31)
     LiveStatus(device_id='dev-old', team_code=team_code, match_uuid='m-old',
-               sequence=1, updated_at=old_when, x=0.1, y=0.2).save()
+               sequence=1, updated_at=old_when, distance_m=1).save()
     LiveStatus(device_id='dev-fresh', team_code=team_code, match_uuid='m-fresh',
-               sequence=1, updated_at=datetime.utcnow(), x=0.3, y=0.4).save()
+               sequence=1, updated_at=datetime.utcnow(), distance_m=3).save()
 
     listing = client.get(f'/teams/{team_code}/live', headers=device_headers)
     assert listing.status_code == 200
-    stale_by_x = {entry['x']: entry['stale'] for entry in listing.get_json()['players']}
-    assert stale_by_x[0.1] is True
-    assert stale_by_x[0.3] is False
+    stale_by_distance = {entry['distance_m']: entry['stale']
+                         for entry in listing.get_json()['players']}
+    assert stale_by_distance == {1: True, 3: False}
 
 
 def test_initials_only_player_name_is_rendered(app, client, device_headers, membership):

@@ -153,7 +153,7 @@ def test_export_returns_own_data_and_excludes_others_and_secrets(client, headers
     assert body['exported_at'].endswith('Z')
     assert body['device']['name'] == 'A watch'
     assert body['player']['name'] == 'A Player'
-    assert body['memberships'] == [{'team_code': 'ADVERT01', 'member_id': 'member-A',
+    assert body['memberships'] == [{'team_code': 'TEAM1', 'member_id': 'member-A',
                                     'role': 'player', 'joined_at': body['memberships'][0]['joined_at'],
                                     'removed_at': None}]
     assert [match['id'] for match in body['matches']] == ['match-A']
