@@ -87,6 +87,13 @@ means the 1500 m default.
   secret, and re-issue returns `409 secret_already_issued`. The app starts over
   with a new device id (see "New device id" below for moving a subscription).
 
+## How long the server keeps things
+
+| Record | What it holds | How long | In the export | Removed by erasure |
+|---|---|---|---|---|
+| Retired member id (`retired_member_ids`) | A `member_id` whose membership or join request was deleted, its device id and team, whether it was a member, time | 90 days | Yes, `retired_member_ids` | Yes |
+| Erased member id (`erased_member_ids`) | The bare random `member_id` of someone who erased their data, the day. Identifies nobody by itself; an operator could match it to an audit log entry about the same `member_id` | 90 days | No: it holds no device id to find it by | No: erasure writes it, and it expires |
+
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).
 - Apple receipt (`attStmt.receipt`) validation / fraud metric.
@@ -473,17 +480,32 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - **A comment's id is its author's.** Sending a comment again with the same `id`
   returns it to its author only; anyone else gets `409 {"reason": "id_conflict"}`,
   as for an id used on another match, and learns nothing about the comment.
-- **A block ends when the blocked player erases their data.** Nothing is kept to
-  match them later: the row is deleted, posting their old `member_id` again gets
-  `404 member_not_found` and stores nothing, and if they join again they get a new
-  `member_id`. What stands against erasing to dodge a block is the captain's
-  approval of joins (on teams with `join_policy: "approval"`; an open team admits
-  anyone with the code) and reporting.
+- **Anyone the caller has seen can be blocked**, also by a block sent late: a
+  current or removed member, someone asking to join, and, for 90 days, someone who
+  has left or whose request was declined, withdrawn or dropped by a new join code.
+  The caller must be or have been a member of that team (having left it counts for
+  90 days; having asked to join doesn't), except for a current or removed member's
+  id, which works for any caller, as before. The block applies as soon as the
+  person is on a team with the caller. For someone asking to join, only the captain gets a
+  `player_name`; for someone who has left or was declined it is `null`, so show
+  the name the app has. A captain can also lift a block by the id of the person's
+  new request to join.
+- **A block ends when the blocked player erases their data.** The row is deleted,
+  and if they join again they get a new `member_id` that nothing links to the old
+  one. For 90 days, posting an old `member_id` gets `410 {"reason":
+  "member_erased"}` and stores nothing: drop the block and don't send it again.
+  Any caller who holds the id gets this answer, on the team or not, because the
+  server no longer knows which team it was. Until the erasure is complete, the
+  person's blocks hold and their ids are answered as before.
+  What stands against erasing to dodge a block is the captain's approval of joins
+  (on teams with `join_policy: "approval"`; an open team admits anyone with the
+  code) and reporting.
 - Posting a block the server already holds gets `200` with the row, even after the
-  blocked player has left. `404 member_not_found` means the server holds neither
-  the block nor a membership with that id, and doesn't say why: the player erased
-  their data, had left before this block first reached the server (sent late, or
-  lost by the server), or is only asking to join.
+  blocked player has left. `404 member_not_found` means that the server has no
+  record of that id that the caller may use: it was never issued, the person left,
+  was declined or erased their data more than 90 days ago, their request lapsed
+  unanswered more than 30 days after it was made, or the caller was never a member
+  of that team. Sending it again won't help.
 - Every join creates a new `member_id`, also for someone who left and comes back.
   Only a captain's restore of a removed member keeps the old one.
 - `team_subscriptions[].team_code` (entitlements, receipt and attach responses)

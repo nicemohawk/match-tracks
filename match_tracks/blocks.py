@@ -5,13 +5,17 @@ the blocked device id is resolved and stored server-side only. Read paths that
 return teammates' content call ``blocked_device_ids`` to omit it for the blocker.
 """
 
+from datetime import datetime
+
 from flask import Blueprint, jsonify
 from mongoengine import NotUniqueError
 
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
-from match_tracks.memberships import actor_denial, active_membership
-from match_tracks.models import DeviceBlock, DeviceTeamMembership, Player, Team
+from match_tracks.memberships import (JOIN_REQUEST_LIFETIME, active_membership, actor_denial,
+                                     role_of, was_on_team)
+from match_tracks.models import (DeviceBlock, DeviceTeamMembership, ErasedMemberId, JoinRequest,
+                                 Player, RetiredMemberId, Team)
 from match_tracks.privacy import consent_blocked, player_display_name
 from match_tracks.rate_limit import rate_limited
 
@@ -56,18 +60,49 @@ def _block_json(block, viewer_device_id):
     }
 
 
-def _visible_name(membership, viewer_device_id):
-    """The member's display name as the viewer sees it in the team, or None when
-    either isn't on that team or the name is held back for consent."""
-    if (membership.removed_at is not None
-            or active_membership(viewer_device_id, membership.team_code) is None):
+def _find_member(member_id):
+    """The join request, membership or retired id that says whose the member_id
+    is, or None. A leave moves an id from the membership to the retired ids, an
+    accept from there to the membership: hence memberships twice, to miss neither."""
+    return (JoinRequest.objects(member_id=member_id).first()
+            or DeviceTeamMembership.objects(member_id=member_id).first()
+            or RetiredMemberId.objects(member_id=member_id).first()
+            or DeviceTeamMembership.objects(member_id=member_id).first())
+
+
+def _visible_name(member, viewer_device_id):
+    """The person's display name as the viewer sees it in the team now, or None:
+    either isn't on that team, or the name is held back for consent. Only the
+    captain sees who is asking to join."""
+    viewer_role = role_of(viewer_device_id, member.team_code)
+    if viewer_role is None:
         return None
-    player = Player.objects(device_id=membership.device_id).first()
-    team = Team.objects(code=membership.team_code).first()
+    player = Player.objects(device_id=member.device_id).first()
+    if isinstance(member, JoinRequest):
+        is_live = member.requested_at > datetime.utcnow() - JOIN_REQUEST_LIFETIME
+        return player_display_name(player) if viewer_role == 'captain' and is_live else None
+    if isinstance(member, RetiredMemberId) or member.removed_at is not None:
+        return None
+    team = Team.objects(code=member.team_code).first()
     return None if consent_blocked(player, team) else player_display_name(player)
 
 
-# BLOCK a teammate by member id (idempotent)
+def _erased_denial(blocker_device_id, member_id):
+    """(response, 410) when the member_id's device erased its data, also dropping
+    a block that a request cut short by that erasure left; else None.
+
+    While a record of the member_id exists the erasure is unfinished and the
+    person may still be on a team, so blocks hold; it deletes them after the
+    records."""
+    if (ErasedMemberId.objects(member_id=member_id).first() is None
+            or _find_member(member_id) is not None):
+        return None
+    DeviceBlock.objects(blocker_device_id=blocker_device_id,
+                        blocked_member_id=member_id).delete()
+    return jsonify({'reason': 'member_erased'}), 410
+
+
+# BLOCK anyone the caller has seen, by member id (idempotent)
 @blocks_blueprint.route('/devices/<identifier>/blocks', methods=['POST'])
 @device_auth_required
 @rate_limited('write')
@@ -81,37 +116,44 @@ def create_block(identifier):
     if not isinstance(member_id, str) or not member_id:
         return jsonify({'reason': 'member_id_required'}), 400
 
-    # Before the membership check: a block outlives the blocked member leaving.
+    erased_denial = _erased_denial(blocker_device_id, member_id)
+    if erased_denial:
+        return erased_denial
+
+    # Before the lookup: a block outlives every record of the member_id.
     existing = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                    blocked_member_id=member_id).first()
     if existing is not None:
         return jsonify(_block_json(existing, blocker_device_id)), 200
 
-    membership = DeviceTeamMembership.objects(member_id=member_id).first()
-    if membership is None:
+    member = _find_member(member_id)
+    # Asking to join, or having left, is told only to someone who was on the team.
+    if member is None or not (isinstance(member, DeviceTeamMembership)
+                              or was_on_team(blocker_device_id, member.team_code)):
         return jsonify({'reason': 'member_not_found'}), 404
-    if membership.device_id == blocker_device_id:
+    if member.device_id == blocker_device_id:
         return jsonify({'reason': 'cannot_block_self'}), 400
 
     block = DeviceBlock(blocker_device_id=blocker_device_id,
                         blocked_member_id=member_id,
-                        blocked_device_id=membership.device_id,
-                        blocked_name=_visible_name(membership, blocker_device_id),
-                        team_code=membership.team_code)
+                        blocked_device_id=member.device_id,
+                        blocked_name=_visible_name(member, blocker_device_id),
+                        team_code=member.team_code)
+    status_code = 201
     try:
         block.save()
     except NotUniqueError:  # a concurrent duplicate request won the insert
         block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                     blocked_member_id=member_id).first()
-        if block is None:  # and withdrew it again, see below
-            return jsonify({'reason': 'member_not_found'}), 404
-        return jsonify(_block_json(block, blocker_device_id)), 200
-    # An erasure deletes memberships, then blocks: one that ran since the lookup
-    # may have missed this row, which must not outlive it.
-    if DeviceTeamMembership.objects(member_id=member_id).first() is None:
-        block.delete()
+        status_code = 200
+    # An erasure writes its tombstones, then deletes the member_id's records, then
+    # blocks: one that ran since the first check may have missed this row.
+    erased_denial = _erased_denial(blocker_device_id, member_id)
+    if erased_denial:
+        return erased_denial
+    if block is None:  # the duplicate's block was lifted again meanwhile
         return jsonify({'reason': 'member_not_found'}), 404
-    return jsonify(_block_json(block, blocker_device_id)), 201
+    return jsonify(_block_json(block, blocker_device_id)), status_code
 
 
 # UNBLOCK: lifts every block of that person's device, since the content filter
@@ -128,10 +170,11 @@ def delete_block(identifier, member_id):
     block = DeviceBlock.objects(blocker_device_id=blocker_device_id,
                                 blocked_member_id=member_id).first()
     blocked_device_id = block.blocked_device_id if block else None
-    if block is None:  # perhaps the id they have now (``current_member_id``)
-        membership = DeviceTeamMembership.objects(member_id=member_id).first()
-        if membership and active_membership(blocker_device_id, membership.team_code):
-            blocked_device_id = membership.device_id
+    if block is None:  # perhaps the id they have now, or for the captain a request's
+        member = _find_member(member_id)
+        caller_role = role_of(blocker_device_id, member.team_code) if member else None
+        if caller_role == 'captain' or (caller_role and isinstance(member, DeviceTeamMembership)):
+            blocked_device_id = member.device_id
     lifted = blocked_device_id and DeviceBlock.objects(
         blocker_device_id=blocker_device_id, blocked_device_id=blocked_device_id).delete()
     if not lifted:
