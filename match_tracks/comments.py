@@ -125,10 +125,11 @@ def list_comments(match_uuid):
 def post_comment(match_uuid):
     """Create a comment on a match, idempotently by client-supplied id.
 
-    Replaying an existing id returns the stored comment unchanged (200). The
-    author name is resolved from the acting device's Player row (initials
-    respected), falling back to the client-supplied ``author`` only when the
-    device has no player row. Post time is server-stamped.
+    Its author replaying an existing id gets the stored comment unchanged (200);
+    anyone else gets ``409 id_conflict``. The author name is resolved from the
+    acting device's Player row (initials respected), falling back to the
+    client-supplied ``author`` only when the device has no player row. Post time
+    is server-stamped.
     """
     match, error = _load_match_or_404(match_uuid)
     if error:
@@ -145,12 +146,14 @@ def post_comment(match_uuid):
     if not isinstance(comment_id, str):
         return jsonify({'reason': 'invalid_id'}), 400
 
+    acting_device_id = effective_device_id()
     existing = MatchComment.objects(uuid=comment_id).first()
     if existing is not None:
-        # Idempotent replay only applies within the same match: echoing a
-        # comment that lives on a different match would leak its content to
-        # anyone who learned the id.
-        if existing.match_uuid != str(match_uuid).lower():
+        # Idempotent replay is for the author, within the same match: echoing any
+        # other comment would leak its content to anyone who learned the id, such
+        # as someone who has blocked its author.
+        if (existing.match_uuid != str(match_uuid).lower()
+                or existing.author_device != acting_device_id):
             return jsonify({'reason': 'id_conflict'}), 409
         if existing.hidden_at is not None:
             # A moderated comment's body is never served again, not even to a replay.
@@ -163,7 +166,6 @@ def post_comment(match_uuid):
     if len(body) > MAX_BODY_LENGTH:
         return jsonify({'reason': 'body_too_long'}), 400
 
-    acting_device_id = effective_device_id()
     player = (Player.objects(device_id=acting_device_id).first()
               if acting_device_id else None)
     if player is not None:

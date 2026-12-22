@@ -151,6 +151,48 @@ def test_lineup_and_next_mark_for_writers_and_hide_from_others(
     assert team.json(team.witness, route)[list_key] == everything[list_key]
 
 
+@pytest.mark.parametrize('route, list_key, position', [
+    ('/lineup', 'slots', {'x': 0.5, 'y': 0.5}), ('/next', 'in', {})])
+@pytest.mark.parametrize('promotion', ['coach', 'handover', 'captain_leaves'])
+def test_a_list_fetched_before_a_promotion_cannot_be_saved(
+        team, client, route, list_key, position, promotion):
+    team.put(team.captain, route, {list_key: [{'member_id': team.member_id, **position}]})
+    everything = team.json(team.witness, route)[list_key]
+    team.block(team.blocker)
+    fetched = team.json(team.blocker, route)
+    assert fetched[list_key] == []
+
+    captain = {'X-Device-ID': team.captain}
+    if promotion == 'coach':
+        team.make_coach(team.blocker)
+    elif promotion == 'handover':
+        assert client.post(f'/teams/{team.code}/captain', headers=captain,
+                           json={'member_id': team.member_id_of(team.blocker)}).status_code == 204
+    else:  # the longest-standing member, here the blocker, takes over
+        client.delete(f'/devices/{team.captain}/teams/{team.code}', headers=captain)
+
+    stale = client.put(f'/teams/{team.code}{route}', json=fetched, headers={
+        'X-Device-ID': team.blocker, 'If-Match': fetched['updated_at']})
+    assert (stale.status_code, stale.get_json()) == (412, {'reason': 'stale'})
+    assert team.json(team.witness, route)[list_key] == everything
+
+
+def test_posting_the_id_of_anothers_comment_reveals_nothing(team, client):
+    match_uuid = Match.objects(device_id=team.witness).get().uuid
+
+    def post(device_id):
+        response = client.post(f'/matches/{match_uuid}/comments', json={'id': 'c-1', 'body': 'Rude'},
+                               headers={'X-Device-ID': device_id})
+        return response.status_code, response.get_json()
+
+    created = post(team.blocked)
+    assert created[0] == 201
+    team.block(team.blocker)
+    for device_id in (team.blocker, team.witness):
+        assert post(device_id) == (409, {'reason': 'id_conflict'})
+    assert post(team.blocked) == (200, created[1])
+
+
 def test_lineup_does_not_name_a_blocked_author(team):
     team.make_coach(team.blocked)
     team.put(team.blocked, '/lineup', {'slots': []})
