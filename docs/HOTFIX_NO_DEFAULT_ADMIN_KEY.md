@@ -65,6 +65,40 @@ the rollback order are done as written. It fixes a security defect (a
 hard-coded admin key) without removing anything a legitimate client does. It
 is still deployed only by Ben.
 
+## Check the server first (read-only)
+
+Do both checks before the sequence, from a shell on the dokku host (the quoting
+doesn't survive `ssh dokku@…`). They are written to print verdicts and setting
+names, not keys; still, don't paste their output anywhere public. They apply
+equally to the later full deploy of `master`.
+
+1. **`ENV` is exactly `prod`**, lower case, no spaces:
+   ```
+   [ "$(dokku config:get match-tracks ENV)" = "prod" ] && echo "ENV ok" || echo "STOP: ENV is not exactly prod"
+   ```
+   The production settings and their safeguards apply only for that exact
+   value. If it says STOP, set it (`dokku config:set match-tracks ENV=prod`,
+   which restarts the app on the production settings) and check that the app
+   still answers `/health` and that installs still sync, before anything else.
+2. **Whether an `instance/config.py` exists, and which settings it names.** The
+   app loads that file after the environment, so any setting in it wins. If it
+   sets `API_TOKENS`, the `API_TOKENS` environment variable below has no
+   effect, in this hotfix and on `master`. The file is not in the repo; it can
+   only have been put on the server. This lists its plain `NAME =` settings and
+   counts the lines that mention `API_TOKENS` in any form:
+   ```
+   dokku enter match-tracks web sh -c 'f=/app/instance/config.py; if [ -f "$f" ]; then grep -oE "^[A-Z][A-Z0-9_]* *=" "$f" | sort -u; echo "API_TOKENS lines: $(grep -c API_TOKENS "$f")"; else echo "no instance/config.py"; fi'
+   dokku storage:report match-tracks   # is /app/instance a mount that survives a deploy?
+   ```
+   If `dokku enter` rejects the one-liner, run `dokku enter match-tracks web`
+   and type the part between the single quotes there.
+   - `no instance/config.py`: go on.
+   - `API_TOKENS lines` above 0: remove that setting from the file on the host
+     before the sequence, so the environment variable takes effect. If the file
+     isn't on a mount, a deploy drops it with the old container.
+   - It names `DEVICE_API_KEYS`, or anything else: stop and check what it is
+     for. This hotfix doesn't change it.
+
 ## Sequence
 
 Run these from a shell on the dokku host (`dokku …`) so the key stays off ssh
