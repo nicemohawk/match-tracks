@@ -71,19 +71,26 @@ From the answer, note `new_captain.device_id`, and `original_transaction_id` and
 
 ## 5. Move the payer, only after step 4
 Skip this if `team_subscriptions` is empty or `payer_is_new_captain` is `true`.
-**Never do it before step 4:** the plan detaches from the team when its new payer is
-neither captain nor owner.
+**When a Team plan is involved, never do it before step 4:** the plan detaches from the
+team when its new payer is neither captain nor owner.
+
+First ask the requester to use Restore Purchases on the new phone. The server refuses
+the purchase, because it belongs to the old phone, and records that. Then do a dry run:
 
 ```
 curl -s -X POST -H @"$HOME/.match-tracks-operator-header" -H 'Content-Type: application/json' \
   'https://<backend host>/operator/entitlements/<original_transaction_id>/payer' \
-  -d '{"device_id": "<new_captain.device_id>", "reason": "<ticket number>"}'
+  -d '{"device_id": "<new_captain.device_id>", "reason": "<ticket number>", "dry_run": true}'
 ```
 
-`team_code` in the answer must still be the team's. The move changes which phone
-manages the plan here; Apple still bills the same Apple account. Move it only when the
-subscription is the requester's own. If someone else pays, leave it: the team keeps
-its plan. If the phone that bought the plan later restores it in the app, the
+Go on only if both hold, then send it with `"dry_run": false`:
+- `refused_receipts` has an entry. It means the new phone sent Apple's signed receipt
+  for this same subscription within the last 90 days. Without one, don't move the
+  payer: someone else may be paying, and the team keeps its plan as it is.
+- `detaches_team` is `false`.
+
+The move changes which phone manages the plan here; Apple still bills the same Apple
+account. If the phone that bought the plan later restores it in the app, the
 subscription returns to that phone, and leaves the team if that phone is no longer its
 captain or owner.
 
@@ -104,4 +111,5 @@ captain or owner.
 | The team ends with exactly one captain, and the change is audited (90 days) | Server, always |
 | The team name matches | Operator |
 | What an old or `unknown` `last_seen` means, and whether the phone is truly gone before forcing | Operator |
-| The subscription is the requester's own, and the payer moves after the captain | Operator |
+| A receipt in `refused_receipts` was signed by Apple and came from that phone | Server |
+| There is such a receipt, `detaches_team` is `false`, and the payer moves after the captain | Operator: the payer route shows this but does not refuse |

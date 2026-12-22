@@ -26,6 +26,7 @@ import os
 from datetime import date, datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify
+from mongoengine import NotUniqueError
 
 from match_tracks.auth import (auth, current_principal, device_auth_required,
                                effective_device_id, hash_device_secret,
@@ -35,7 +36,7 @@ from match_tracks.memberships import (actor_denial, canonical_team_code,
                                       device_owns_team, log_audit,
                                       principal_owns_team, role_of)
 from match_tracks.models import (AppStoreNotification, DeviceSecret,
-                                 DeviceTeamMembership, Entitlement, Team)
+                                 DeviceTeamMembership, Entitlement, RefusedReceipt, Team)
 from match_tracks import payload_limits
 from match_tracks.rate_limit import rate_limited
 
@@ -654,12 +655,19 @@ def _caller_manages(team):
     return role_of(effective_device_id(), team.code) == 'captain' or principal_owns_team(team)
 
 
+def _payer_loses_team(entitlement, payer_device_id):
+    """True when the attached team is one `payer_device_id` may not manage."""
+    team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
+    return team is not None and not _device_manages(payer_device_id, team)
+
+
 def _detach_if_payer_cannot_manage(entitlement, now):
     """After the payer changed: the team stays attached only if the new payer
-    may manage it."""
-    team = Team.objects(code=entitlement.team_code).first() if entitlement.team_code else None
-    if team is not None and not _device_manages(entitlement.device_id, team):
+    may manage it. Returns whether it was detached."""
+    detaches_team = _payer_loses_team(entitlement, entitlement.device_id)
+    if detaches_team:
         _detach(entitlement, now)
+    return detaches_team
 
 
 def attached_team_subscriptions(team_code, device_id):
@@ -875,6 +883,20 @@ def _apply_receipt(transaction, device_id, now):
     return entitlement, None
 
 
+def _record_refused_receipt(original_transaction_id, device_id, reason, now):
+    """Keep the latest time this device's signed receipt was refused for `reason`."""
+    refused = RefusedReceipt.objects(original_transaction_id=original_transaction_id,
+                                     device_id=device_id, reason=reason)
+    try:
+        refused.update_one(upsert=True, set__refused_at=now)
+    except NotUniqueError:
+        pass  # a concurrent refusal just wrote the same row
+    # Erasure deletes the secret, then these rows: one that ran since this
+    # request authenticated may have missed this row, which must not outlive it.
+    if DeviceSecret.objects(device_id=device_id).first() is None:
+        refused.delete()
+
+
 # SUBMIT a StoreKit receipt
 @entitlements_blueprint.route('/devices/<identifier>/receipt', methods=['POST'])
 @device_auth_required
@@ -928,8 +950,9 @@ def submit_receipt(identifier):
         'signed_at': verified.get('signed_at'),
         'revoked': bool(verified.get('revoked')),
     }, device_id, now)
-    if denial:
+    if denial:  # always about whose subscription it is (_receipt_binding_denial)
         reason, status = denial
+        _record_refused_receipt(original_transaction_id, device_id, reason, now)
         return jsonify({'reason': reason}), status
 
     return jsonify(entitlements_json(device_id))
@@ -1062,8 +1085,12 @@ def transfer_subscription(identifier, original_transaction_id):
 @auth.login_required
 @rate_limited('write')
 def operator_reassign_payer(original_transaction_id):
-    """Body ``{device_id, reason}``. The only path for a token-less purchase
-    claimed by the wrong device, or a transfer whose old secret is lost."""
+    """Body ``{device_id, reason, dry_run?}``. The only path for a token-less
+    purchase claimed by the wrong device, or a transfer whose old secret is lost.
+
+    ``detaches_team`` says whether the team loses the subscription, and
+    ``refused_receipts`` when the target device's own receipt for it was refused.
+    """
     principal = current_principal()
     if not (principal and principal.get('admin')):
         return jsonify({'reason': 'admin_required'}), 403
@@ -1081,7 +1108,26 @@ def operator_reassign_payer(original_transaction_id):
         return jsonify({'reason': 'invalid_device_id'}), 400
     if not isinstance(reason, str) or not reason.strip():
         return jsonify({'reason': 'reason_required'}), 400
+    dry_run = json_data.get('dry_run', False)
+    if not isinstance(dry_run, bool):
+        return jsonify({'reason': 'invalid_dry_run'}), 400
     new_device_id = new_device_id.lower()
+
+    reference = entitlement_reference(entitlement)
+    detaches_team = _payer_loses_team(entitlement, new_device_id)
+    answer = {
+        'dry_run': dry_run,
+        'original_transaction_id': reference,
+        'device_id': new_device_id,
+        'team_code': None if detaches_team else entitlement.team_code,
+        'detaches_team': detaches_team,
+        'refused_receipts': [
+            {'reason': refused.reason, 'refused_at': _format(refused.refused_at)}
+            for refused in RefusedReceipt.objects(
+                original_transaction_id=reference, device_id=new_device_id).order_by('-refused_at')],
+    }
+    if dry_run:
+        return jsonify(answer)
 
     operator = (current_app.config.get('API_TOKENS') or {}).get(principal.get('key'), 'admin')
     now = datetime.utcnow()
@@ -1093,9 +1139,8 @@ def operator_reassign_payer(original_transaction_id):
               detail=(f'original_transaction_id={entitlement_reference(entitlement)} '
                       f'operator={operator} reason={reason}'),
               subject_device_id=new_device_id)
-    _detach_if_payer_cannot_manage(entitlement, now)
-    return jsonify({'original_transaction_id': entitlement_reference(entitlement),
-                    'device_id': new_device_id, 'team_code': entitlement.team_code})
+    detached = _detach_if_payer_cannot_manage(entitlement, now)
+    return jsonify({**answer, 'team_code': entitlement.team_code, 'detaches_team': detached})
 
 
 # --- App Store Server Notifications V2 --------------------------------------------

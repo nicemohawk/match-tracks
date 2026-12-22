@@ -349,6 +349,23 @@ class Entitlement(db.Document):
     source = db.StringField(null=True)  # None: App Store | legacy_complimentary
 
 
+class RefusedReceipt(db.Document):
+    """A correctly signed receipt refused because the subscription is another
+    device's: one row per subscription, device and reason, with the latest time.
+
+    An operator needs one from the requesting phone before moving a payer. Rows
+    expire 90 days after the latest refusal.
+    """
+    meta = {'collection': 'refused_receipts',
+            'indexes': [{'fields': ['device_id', 'original_transaction_id', 'reason'],
+                         'unique': True},
+                        {'fields': ['refused_at'], 'expireAfterSeconds': 60 * 60 * 24 * 90}]}
+    original_transaction_id = db.StringField(required=True)
+    device_id = db.StringField(required=True)
+    reason = db.StringField(required=True)
+    refused_at = db.DateTimeField(required=True)
+
+
 class AppStoreNotification(db.Document):
     """One App Store Server Notification V2 already processed (idempotency)."""
     meta = {'collection': 'appstore_notifications'}

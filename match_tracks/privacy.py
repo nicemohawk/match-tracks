@@ -19,7 +19,7 @@ from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBl
                                  Entitlement, IdempotencyRecord, JoinDecline,
                                  JoinRequest,
                                  LiveStatus, Match, MatchComment, MatchEvent,
-                                 Player, SeedRequest, Team, TeamLineup, TeamNext)
+                                 Player, RefusedReceipt, SeedRequest, Team, TeamLineup, TeamNext)
 from match_tracks.rate_limit import rate_limited
 
 privacy_blueprint = Blueprint('privacy', __name__)
@@ -264,6 +264,8 @@ def delete_device_data(device_id):
     MatchEvent.objects(device_id=normalized_device_id).delete()
     SeedRequest.objects(device_id=normalized_device_id).delete()
     DeviceSecret.objects(device_id=normalized_device_id).delete()
+    # After the secret, which ``_record_refused_receipt`` re-checks.
+    RefusedReceipt.objects(device_id=normalized_device_id).delete()
 
     for team_code in affected_teams:
         lineup = TeamLineup.objects(team_code=team_code).first()
@@ -416,4 +418,7 @@ def export_device_data(identifier):
         'captain_recoveries': captain_recovery.export_for_device(device_id),
         'entitlements': [_document_json(entitlement)
                          for entitlement in Entitlement.objects(device_id=device_id)],
+        'refused_receipts': [_document_json(refused, exclude=('id', 'device_id'))
+                             for refused in RefusedReceipt.objects(
+                                 device_id=device_id).order_by('refused_at')],
     })
