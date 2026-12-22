@@ -19,7 +19,8 @@ app (MatchTracker `feature/claude_cli_build-18-baseline`: `Backend.swift`,
 send `Authorization: APIKey <key>` on every request. They read `<key>` only at
 launch, from the CloudKit public database (record `default`, field `apiKey`),
 and cache it in the Keychain; if the fetch fails they use the cached value.
-Neither app refetches the key or handles a 401. Today CloudKit is expected to
+Neither app fetches the key again while it runs, and build 18 misreads a 401 (see
+"Tell testers" below). Today CloudKit is expected to
 serve `hi-bob` (check this in the CloudKit dashboard before starting; the code
 can't show it).
 
@@ -38,9 +39,9 @@ What does change:
   relaunched with CloudKit reachable. In build 18, a running process keeps
   the key it launched with (its upload queue holds a client built with that
   key), so "relaunched" means force-quit and reopened, not brought back from
-  the background. Build 18's queued uploads persist on disk and go through
-  after the relaunch. The 2019 app has no upload queue: anything it sends with
-  a stale key is lost.
+  the background. One restart isn't always enough (see "Tell testers" below).
+  Build 18's queued uploads persist on disk and go through after that. The 2019
+  app has no upload queue: anything it sends with a stale key is lost.
 - **The app needs `API_TOKENS` set to boot.** A deploy without it crash-loops
   (see the end of the sequence).
 
@@ -58,12 +59,41 @@ unauthenticated device reads keep working. Recovery: put `hi-bob` back in
 **Rollback** to 30c7e11 is not a plain redeploy once CloudKit has the new key:
 30c7e11 ignores `API_TOKENS` and accepts only `hi-bob`. Set the CloudKit
 `apiKey` back to `hi-bob` first, then redeploy 30c7e11; installs that already
-fetched the new key get 401 until they relaunch.
+fetched the new key get 401 until they restart, with or without the extra commit
+below. Send the testers the message below again, for the same two restarts.
 
 **Release class: bug fix**, provided the CloudKit key, the relaunch window and
 the rollback order are done as written. It fixes a security defect (a
 hard-coded admin key) without removing anything a legitimate client does. It
 is still deployed only by Ben.
+
+## Tell testers before dropping the old key
+
+A phone still using the old key gets `401`. Build 18 takes that to mean the
+player was removed from the team: the Team tab says they can't see the team and
+suggests leaving it, and its saved season is cleared. Nothing was removed on the
+server. But a player who follows the advice does leave: the phone deletes that
+team's waiting uploads and sends the leave once it has the new key. The matches
+stay on the phone and joining again works, but those uploads aren't sent again by
+themselves.
+
+So message every tester before the last step: **force-quit the app**, open it,
+leave it open for a minute, force-quit it again and open it again. And if the Team
+tab says you can't see your team, don't leave the team; do the same steps again.
+It takes two fresh starts, because uploads can keep the old key until the second
+one. Waiting uploads are kept and tried again when the app is opened, but a failed
+one can wait up to 6 hours first.
+
+**Optional extra commit:** `fix/claude_cli_hotfix-426-for-old-key` is this hotfix
+plus one commit that answers a key that isn't accepted with `426` instead of
+`401`. Build 18 then says the team service isn't answering, keeps the saved
+season and its uploads, and tries again later. To use it, push that branch
+instead of this one in the sequence, and expect `426` where it says `401` for the
+old key. The 2019 app treats both alike.
+
+**How long to accept both keys** is the owner's choice. A longer overlap gives
+testers more time to restart the app; a shorter one retires the old key sooner.
+Suggested: 48 hours with the extra commit, 7 days without it.
 
 ## Check the server first (read-only)
 
@@ -115,7 +145,7 @@ ONLY=$(printf '{"%s":"operator"}' "$KEY" | base64 | tr -d '\n')
 ssh dokku@service.nicemohawk.com config:set --encoded --no-restart match-tracks API_TOKENS="$BOTH"
 git push dokku fix/claude_cli_hotfix-admin-key-only:refs/heads/main   # deploy; both keys work
 # CloudKit dashboard → public DB → record "default" → field "apiKey" → set to $KEY.
-# Wait until every install has been force-quit and reopened (they fetch the key only at launch).
+# Message the testers (above) and wait until every install has been restarted as described there.
 ssh dokku@service.nicemohawk.com config:set --encoded match-tracks API_TOKENS="$ONLY"   # drops hi-bob, restarts
 curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Authorization: APIKey hi-bob' -H 'Content-Type: application/json' -d '{}' https://match-tracks.service.nicemohawk.com/devices/   # expect 401
 printf 'Authorization: APIKey %s\n' "$KEY" > /tmp/hotfix-auth && chmod 600 /tmp/hotfix-auth
