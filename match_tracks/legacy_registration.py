@@ -16,9 +16,7 @@ from match_tracks.models import (CommunityField, Device, DeviceSecret, DeviceTea
 
 MAXIMUM_DAYS_AHEAD = 60  # a date further off than this is probably a typing error
 
-# Checked: devices, players, matches, team memberships and owners, live status,
-# seed requests, fields and (below) subscriptions. Comments and events alone
-# don't count.
+# Checked for a device id, with subscriptions (below).
 DEVICE_ID_FIELDS = (
     (Device, 'vendor_identifier'), (Player, 'device_id'), (Match, 'device_id'),
     (DeviceTeamMembership, 'device_id'), (Team, 'owner_device_id'),
