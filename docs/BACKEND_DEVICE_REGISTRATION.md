@@ -238,7 +238,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   objects (`invalid_events`); or when `track` is not an object whose `coordinates`
   is a list of `[lat, lon]` number pairs (`invalid_track`). Keys starting with `$`
   or containing `.` are refused the same way. Each of the three may be omitted or
-  `null`; other `stats` keys are kept as sent. These used to be a 500 on first
+  `null`; other `stats` keys are not stored (see below). These used to be a 500 on first
   upload or, on a re-upload, stored and then broke the team's stats. Team stats,
   matches and formation skip any match already stored in such a shape.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
@@ -251,7 +251,18 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   without a known one keeps the link the match already has. Send it whenever the
   app knows the field; without it the match is unlinked, even when it was played
   on a known field. A clipped or empty track is fine (`"coordinates": []`).
-  `stats.avg_hr` is not used by the server and may be omitted.
+- **Accepted `stats` keys.** A session's `stats` keeps exactly `total_distance_m`,
+  `time_on_pitch_s`, `sprint_count`, `mean_x` and `mean_y`, the ones the team
+  views read. Any other key is dropped: the match is stored without it and the
+  request still succeeds. That covers `avg_hr`, `workrate_score`,
+  `effort_source`, `position_role`, `position_side`, `run_count`, `speed_zones`
+  and `reported_positions`. Don't send them.
+- **Live updates carry no position or speed.** `POST /devices/<id>/live` keeps
+  `team_code`, `match_uuid`, `sequence`, `timestamp`, `elapsed_s`, `distance_m`,
+  `on_pitch`, `us_goals`, `them_goals` and, from each of `new_events`, `id`,
+  `kind`, `date`, `note` and `source`. Any other key (`x`, `y`, `current_speed`,
+  `heart_rate`, an event's location) is dropped. `GET /teams/<code>/live` rows no
+  longer have `x`, `y` or `current_speed`.
 - **Upload caps.** One `POST /devices/<id>/sessions/` carries at most 200 sessions
   and one `POST /devices/<id>/fields/` at most 200 fields; a larger request is
   refused whole with `400 {"reason": "too_many_sessions"}` / `too_many_fields`
@@ -364,8 +375,6 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   and `/sessions/` are the same route and neither redirects. A doubled slash
   inside the path (`/devices//<id>/sessions`) does get a `308` to the clean path,
   so avoid it: some clients drop the body or headers on a redirect.
-- A match's effort score (`stats.workrate_score`, `stats.effort_source`) is
-  returned only to the device that uploaded it, never in a team view.
 - `GET`/`POST /devices/<id>/blocks` return the canonical `team_code`, or `null`
   once the caller is no longer an active member of that team.
 - `POST /devices/` (registration) no longer stores nested `sessions`/`fields`

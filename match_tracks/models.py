@@ -247,13 +247,14 @@ class LiveStatus(db.Document):
     sequence = db.IntField(default=0)
     updated_at = db.DateTimeField(default=datetime.utcnow)
     elapsed_s = db.FloatField(null=True)
-    heart_rate = db.FloatField(null=True)
     distance_m = db.FloatField(null=True)
-    current_speed = db.FloatField(null=True)
     on_pitch = db.BooleanField(default=True)
     us_goals = db.IntField(null=True)
     them_goals = db.IntField(null=True)
-    x = db.FloatField(null=True)  # normalized field coords, when known
+    # Never written or returned; declared only so rows older builds stored still load.
+    heart_rate = db.FloatField(null=True)
+    current_speed = db.FloatField(null=True)
+    x = db.FloatField(null=True)
     y = db.FloatField(null=True)
 
 

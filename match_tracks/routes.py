@@ -576,6 +576,8 @@ def _upsert_match_from_session(device_id, session_dict):
     from match_tracks.sports_config import normalized_sport_id
 
     events = session_dict.get('events') or []
+    stats = {key: value for key, value in (session_dict.get('stats') or {}).items()
+             if key in payload_limits.NUMERIC_STATS_KEYS}
     saved = _save_match_record(match_uuid, existing_match, dict(
         device_id=device_id,
         field_uuid=field_uuid_value,
@@ -583,7 +585,7 @@ def _upsert_match_from_session(device_id, session_dict):
         duration_s=session_dict.get('duration_s'),
         track=track,
         events=events,
-        stats=session_dict.get('stats') or {},
+        stats=stats,
         team_code=team_code,
         sport_id=normalized_sport_id(sport_id),
     ))
