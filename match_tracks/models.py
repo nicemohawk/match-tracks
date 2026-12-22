@@ -185,6 +185,8 @@ class CommunityField(db.Document):
     seeded_origin = db.BooleanField(default=False)  # from imagery, confirmed or not
     created_at = db.DateTimeField(default=datetime.utcnow)
     merged_into = db.StringField(null=True)  # canonical uuid when this row is an alias stub
+    merge_pending = db.BooleanField()  # on a stub: its outline is not merged yet
+    merged_upload_uuids = db.ListField(db.StringField())  # stubs whose outline is merged here
 
 
 class Match(db.Document):
