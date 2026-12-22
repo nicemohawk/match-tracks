@@ -1,6 +1,7 @@
-"""S32-1: a session upload whose ``stats``, ``events`` or ``track`` has the wrong
-shape is refused whole with a 400, on first upload and on re-upload, and a
-malformed match already stored never takes the team's reads down."""
+"""S32-1: a session upload whose ``stats`` or ``events`` has the wrong shape is
+refused whole with a 400, on first upload and on re-upload, and a malformed match
+already stored never takes the team's reads down. A ``track`` is ignored: see
+tests/test_no_match_tracks.py."""
 
 from datetime import datetime
 
@@ -24,12 +25,6 @@ BAD_SHAPES = [
     ({'events': 'x'}, 'invalid_events'),
     ({'events': {'id': 'e-1'}}, 'invalid_events'),
     ({'events': [{'$set': 1}]}, 'invalid_events'),
-    ({'track': 'str'}, 'invalid_track'),
-    ({'track': [[1, 2]]}, 'invalid_track'),
-    ({'track': {'coordinates': 'x'}}, 'invalid_track'),
-    ({'track': {'coordinates': [[1]]}}, 'invalid_track'),
-    ({'track': {'coordinates': [[1, 2, 3]]}}, 'invalid_track'),
-    ({'track': {'coordinates': [['a', 'b']]}}, 'invalid_track'),
 ]
 
 

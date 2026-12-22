@@ -5,7 +5,7 @@ an iOS companion app. The apps live in the separate
 [`nicemohawk/MatchTracker`](https://github.com/nicemohawk/MatchTracker) repo;
 this repo is the backend only.
 
-The backend stores uploaded match tracks, runs a crowd-sourced **community field
+The backend stores uploaded match summaries (no GPS tracks), runs a crowd-sourced **community field
 database**, and serves team features: rosters with captain/coach roles and
 approved joins, leaderboards, a live view, formation, the moment timeline with
 notes, content reporting and blocking, and Plus/Team subscriptions.

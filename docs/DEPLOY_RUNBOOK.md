@@ -94,8 +94,9 @@ The window, in order:
 2. **Stop serving:** `dokku ps:scale match-tracks web=0`. This stops the PR #14
    containers, and later deploys start no web container while the scale is 0.
 3. **Back up the database** (after the scale-down, so nothing writes after the
-   dump) with the backup command above; keep FILE until the new build is
-   verified. Then run COUNTS in a prod shell and save its output as
+   dump) with the backup command above; keep FILE, and note every copy made of
+   it, until item 9 deletes them. It holds earlier match routes, so keep it out
+   of synced folders and of your machine's own backups. Then run COUNTS in a prod shell and save its output as
    `prod-counts-<YYYYMMDD-HHMM>.txt`, and note `db.getName()` (`<DB>`) and
    `db.version()`.
 4. **Prove the backup restores, before any data step.** On your machine, with
@@ -107,7 +108,7 @@ The window, in order:
    mongorestore --uri="mongodb://127.0.0.1:27018" --gzip --archive=FILE
    mongosh "mongodb://127.0.0.1:27018/<DB>" --quiet --eval '<COUNTS>' > restored-counts.txt
    diff prod-counts-<YYYYMMDD-HHMM>.txt restored-counts.txt && echo backup restores
-   docker rm -f mt-restore-check
+   docker rm -fv mt-restore-check   # -v: the restored copy goes with it
    ```
    (The scratch database is local and holds no secret, so its URL may be an
    argument.) It passes only if the `grep` prints 3 (prod has teams, players
@@ -125,6 +126,21 @@ The window, in order:
 6. **Run data steps 1–7 below**, the Python ones with `dokku run`, each after
    its preview.
 7. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
+8. **Check whether the database host keeps scheduled backups, and for how long**,
+   and write the answer down in the deploy notes, "none" included. With the
+   Mongo plugin, `dokku mongo:backup-schedule-cat <service>` prints its schedule
+   (check for Ben: that the installed version has it) and the storage it sends
+   to sets how long they stay. Look too for cron jobs on the host and for the
+   hosting provider's own snapshots.
+9. **Delete the pre-deploy backup within 30 days of the deploy**, once section
+   4's checks have passed: `rm FILE`, and every copy of it. The owner may choose
+   another date. Record the date it was done in the deploy notes. After that a
+   rollback to PR #14 is no longer possible.
+
+**Earlier match routes are gone only once items 8 and 9 are both settled:** data
+step 7 clears them from the database, but the pre-deploy backup and every
+scheduled backup or snapshot taken before that step still hold them until it is
+deleted or expires.
 
 **Rollback:** once any step has run, rolling back to PR #14 (`30c7e11`) fails on
 the migrated rows (strict models, above). Roll back in this order:
@@ -165,6 +181,19 @@ registering iOS build no longer sends. Their `device_secrets` rows are gone
 too, so if the new build is deployed again they are refused until they
 register again (check for iOS: that the app re-registers when its secret is
 refused). PR #14 does not read the section 1 config, so that can stay.
+
+**The data steps, in the order to run them.** Each is described below. Steps
+1–4 have no dry-run option, so their preview is a read-only query in a prod shell.
+
+| Step | What it does | Dry run or preview (writes nothing) |
+|---|---|---|
+| 1 | Entitlements migration | `db.entitlements.getIndexes().map(i => i.name)` and `db.entitlements.countDocuments({original_transaction_id: {$exists: false}})` |
+| 2 | Team features for existing teams | `db.teams.countDocuments({})`: the most it can grant |
+| 3 | `join_requests` dedupe and TTL | the `to_delete` query in section 3a |
+| 4 | Unique `device_secrets.attest_key_id` | the `aggregate` in step 4 |
+| 5 | V3 teams migration | `dokku run match-tracks python -m match_tracks.migrate_v3 --dry-run` |
+| 6 | Remove fields inferred from match tracks | `dokku run match-tracks python -m match_tracks.migrate_track_fields --dry-run` |
+| 7 | Clear match tracks and other data no longer stored | `dokku run match-tracks python -m match_tracks.migrate_dropped_data --dry-run` |
 
 1. **Entitlements migration:** `dokku run match-tracks env PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
@@ -341,25 +370,32 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    fields with proof of who walked them. Cached imagery
    lives in the container (`instance/imagery`) unless `IMAGERY_CACHE_DIR` is on
    mounted storage; in the first case PR #14's cache went with its container.
-7. **Clear match and live values the new build no longer stores.** It removes
-   from `matches.stats` every key except the five the server uses
-   (`payload_limits.NUMERIC_STATS_KEYS`), and `heart_rate`, `current_speed`,
-   `x` and `y` from `live_status`. **It can't be undone except from the backup**,
-   which still holds the values until you delete it.
-   1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_stats --dry-run`.
-      It writes nothing (no documents and no indexes) and prints how many rows
-      hold each key, the totals and a `plan_hash`, with no ids or values. Key
-      names come from clients, so only plain identifiers are printed; the rest
-      are counted as `other key name(s)`.
+7. **Clear match and live data the new build no longer stores.** It removes
+   the GPS track of every match and of every session kept in `device.sessions`
+   (whose uuid and time stay); from `matches.stats` every key except the five
+   the server uses (`payload_limits.NUMERIC_STATS_KEYS`); from each of
+   `matches.events` every key except `payload_limits.EVENT_KEYS`; and
+   `heart_rate`, `current_speed`, `x` and `y` from `live_status`. It never
+   touches `device.fields`, the field outlines step 6 reads. **It can't be
+   undone except from the backup**, and the data is truly gone only when window
+   items 8 and 9 are settled too.
+   1. **Dry run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_data --dry-run`.
+      It writes nothing (no documents and no indexes) and prints, per place,
+      how many rows and bytes it would remove and how many rows hold each key,
+      then a `plan_hash`, with no ids or values. The hash covers the removed
+      values, so one changed track point changes it. A client can make up key
+      names, so only the ones the app is known to have sent are printed; the
+      rest are counted together as `other key name(s)`.
    2. **Review** the key names: none may be one the server should keep.
-   3. **Real run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_stats --confirm-plan <plan_hash>`.
+   3. **Real run:** `dokku run match-tracks python -m match_tracks.migrate_dropped_data --confirm-plan <plan_hash>`.
       It applies the plan only if the data still gives that hash; otherwise it
       exits 2 and writes nothing (go back to 1). If it is interrupted, go back
       to 1 as well.
-   Run it after the build that stops storing these keys has replaced PR #14, or
-   in this window, where nothing serves: a build that still stores them would
-   write them back with the next upload. The new build never does, so running
-   it later is safe too and it is re-runnable. It needs nothing from steps 1–6.
+   Run it after the build that stops storing this data has replaced PR #14, or
+   in this window, where nothing serves: a build that still stores it would
+   write it back with the next upload. The new build never does, so running
+   it later is safe too and it is re-runnable. It needs nothing from steps 1–6,
+   and step 6 needs nothing it removes, so those two may run in either order.
 
 ## 0. Auth model and what breaks current installs
 - **App routes** authenticate on `X-Device-ID` + `X-Device-Secret` (issued by
@@ -477,7 +513,7 @@ rollout window in prod.
 | `TRUSTED_PROXY_COUNT` | `0` | **`1`**: exactly the number of proxies in front of gunicorn (dokku's nginx is one). Prod refuses to boot below 1: at 0 every client shares nginx's IP and the rate limiter throttles everyone together. Never set it higher than the real hop count: the extra `X-Forwarded-For` entries are client-written, so a client could choose its own IP to dodge the limiter or drain a victim IP's failed-auth budget |
 | `MAX_CONTENT_LENGTH` | `2097152` (2 MiB) | default (every route except the two uploads) |
 | `MAX_UPLOAD_CONTENT_LENGTH` | `16777216` (16 MiB) | default (session and field uploads only: room for batched offline uploads) |
-| `MAX_TRACK_POINTS` | `50000` | default |
+| `MAX_TRACK_POINTS` | `50000` | default — points per field outline (a session's track is ignored, so it has no cap) |
 | `MAX_EVENTS_PER_REQUEST` | `2000` | default |
 | `MAX_STRING_LENGTH` | `4000` | default |
 | `MAX_SESSIONS_PER_UPLOAD` | `200` | default — sessions in one `POST /devices/<id>/sessions/`; more is `400 too_many_sessions` |

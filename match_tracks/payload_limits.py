@@ -6,9 +6,10 @@ Each ``check_*`` helper returns None when the payload is within bounds, else a
 ``(response, 400)`` tuple with a machine-readable ``reason``:
 ``too_many_track_points``, ``too_many_events``, ``too_many_sessions``,
 ``too_many_fields`` or ``string_too_long`` (the latter names the offending
-``field``). ``check_sessions`` also refuses a session whose ``stats``,
-``events`` or ``track`` is not in the shape the readers expect
-(``invalid_stats``, ``invalid_events``, ``invalid_track``; see ``shape_problem``).
+``field``). ``check_sessions`` also refuses a session whose ``stats`` or
+``events`` is not in the shape the readers expect (``invalid_stats``,
+``invalid_events``; see ``shape_problem``). A session's ``track`` is ignored,
+so only the body size cap applies to it; ``MAX_TRACK_POINTS`` is for field outlines.
 """
 
 from flask import current_app, jsonify
@@ -24,6 +25,8 @@ FIELD_STRING_FIELDS = ('uuid', 'sport_id')
 # The ``stats`` keys the team readers (stats, matches, formation) do arithmetic on.
 # An upload's other stats keys (heart rate, effort, position...) are never stored.
 NUMERIC_STATS_KEYS = ('time_on_pitch_s', 'total_distance_m', 'sprint_count', 'mean_x', 'mean_y')
+# The keys of an uploaded match event that are stored: its id and what MatchEvent keeps.
+EVENT_KEYS = ('id', 'kind', 'date', 'note', 'source')
 
 
 def _is_number(value):
@@ -36,22 +39,19 @@ def _storable_object(value):
         isinstance(key, str) and not key.startswith('$') and '.' not in key for key in value)
 
 
-def _well_formed_track(track):
-    if not _storable_object(track):
-        return False
-    coordinates = track.get('coordinates')
-    return coordinates is None or (isinstance(coordinates, list) and all(
-        isinstance(point, list) and len(point) == 2 and all(map(_is_number, point))
-        for point in coordinates))
+def stored_event(event):
+    """What is kept of an uploaded match event: ``EVENT_KEYS`` with plain values,
+    so a location can't be stored under another key or nested in one of these."""
+    return {key: value for key, value in event.items()
+            if key in EVENT_KEYS and not isinstance(value, (dict, list))}
 
 
-def shape_problem(stats=None, events=None, track=None):
-    """The ``reason`` for the first of a match's ``stats``, ``events`` and ``track``
-    that is not in the shape its readers expect, else None. Each may be null.
+def shape_problem(stats=None, events=None):
+    """The ``reason`` for the first of a match's ``stats`` and ``events`` that is
+    not in the shape its readers expect, else None. Each may be null.
 
     ``stats`` is an object whose ``NUMERIC_STATS_KEYS`` hold numbers (or null);
-    other keys are allowed but not stored. ``events`` is a list of objects. ``track`` is an
-    object whose ``coordinates`` is a list of ``[lat, lon]`` number pairs.
+    other keys are allowed but not stored. ``events`` is a list of objects.
     """
     if stats is not None and not (_storable_object(stats) and all(
             stats.get(key) is None or _is_number(stats.get(key)) for key in NUMERIC_STATS_KEYS)):
@@ -59,8 +59,6 @@ def shape_problem(stats=None, events=None, track=None):
     if events is not None and not (isinstance(events, list) and all(
             map(_storable_object, events))):
         return 'invalid_events'
-    if track is not None and not _well_formed_track(track):
-        return 'invalid_track'
     return None
 
 
@@ -96,7 +94,7 @@ def check_string(value, field_name):
 
 
 def check_track(container):
-    """Deny when ``container['track']['coordinates']`` has too many points."""
+    """Deny when a field outline, ``container['track']['coordinates']``, has too many points."""
     track = container.get('track') if isinstance(container, dict) else None
     coordinates = track.get('coordinates') if isinstance(track, dict) else None
     if isinstance(coordinates, list) \
@@ -121,19 +119,18 @@ def check_events(events):
 
 
 def check_sessions(session_dicts):
-    """Caps for ``POST /devices/<id>/sessions``: sessions per request, points per
-    track, events across the whole request, and the session's string fields."""
+    """Caps for ``POST /devices/<id>/sessions``: sessions per request, events
+    across the whole request, and the session's string fields."""
     if isinstance(session_dicts, list) and len(session_dicts) > _limit(
             'MAX_SESSIONS_PER_UPLOAD', DEFAULT_MAX_SESSIONS_PER_UPLOAD):
         return jsonify({'reason': 'too_many_sessions'}), 400
     total_events = 0
     for session_dict in session_dicts if isinstance(session_dicts, list) else []:
-        problem = shape_problem(session_dict.get('stats'), session_dict.get('events'),
-                                session_dict.get('track')) if isinstance(session_dict, dict) else None
+        problem = (shape_problem(session_dict.get('stats'), session_dict.get('events'))
+                   if isinstance(session_dict, dict) else None)
         if problem:
             return jsonify({'reason': problem}), 400
-        denial = check_track(session_dict) \
-            or check_strings(session_dict, SESSION_STRING_FIELDS)
+        denial = check_strings(session_dict, SESSION_STRING_FIELDS)
         if denial:
             return denial
         events = session_dict.get('events') if isinstance(session_dict, dict) else None

@@ -446,6 +446,29 @@ def test_a_field_walked_twice_is_removed_or_listed_by_whether_the_walker_erased(
     assert live in _field_uuids()
 
 
+@pytest.mark.parametrize('creator_returned', [False, True])
+def test_a_walk_whose_stub_was_never_written_is_not_credited_to_the_creator(
+        app, capsys, creator_returned):
+    """S33-14: the earlier build stopped between the merge and the stub, and the
+    creating device's record is gone or newer, so only the walker's record tells."""
+    creator, walker = new_uuid(), new_uuid()
+    field_uuid = _insert_walked_then_played(
+        creator, contributing_device_ids=[walker, *([creator] if creator_returned else [])])
+    _insert_device(walker, {new_uuid(): OUTLINE})
+    if creator_returned:
+        _insert_device(creator, created_at=FIELD_CREATED_AT + timedelta(days=1))
+    before = _snapshot()
+
+    output = _run(capsys, '--restore-walked')
+
+    assert _snapshot() == before
+    assert 'erased_walkers_fields_removable: 0' in output
+    # Listed when the creator sees an outline that may not be its own.
+    listed = re.search(f"^field '{field_uuid}'.*left as is: the data does not show whose outline "
+                       'it is$', output, re.MULTILINE)
+    assert bool(listed) == creator_returned
+
+
 class _Interrupted(Exception):
     pass
 
@@ -473,14 +496,17 @@ def test_a_run_interrupted_after_any_write_can_be_finished(app, capsys, monkeypa
     """S33-9: a new dry run and run always reach the end state of an uninterrupted one."""
     app.config['IMAGERY_CACHE_DIR'] = str(tmp_path)
     player = new_uuid()
+    own_outline = {'outline': OUTLINE[::2]}  # not one that another device's record holds
     removable = [_insert(), _insert(source='community', observation_count=2),
-                 _insert_walked_then_played(new_uuid(), contributing_device_ids=[player]),
+                 _insert_walked_then_played(new_uuid(), contributing_device_ids=[player],
+                                            **own_outline),
                  # Only its match and its stub show that a track created it.
                  _insert_played_then_walked(new_uuid(), new_uuid(), erased=True)]
+    _fields().update_one({'_id': removable[-1]}, {'$set': own_outline})
     included = _insert()
     _insert_alias(included)
     removable.append(included)
-    restorable = [_insert_walked_then_played(new_uuid(), player),
+    restorable = [_insert_walked_then_played(new_uuid(), player, **own_outline),
                   _insert_played_then_walked(new_uuid(), new_uuid())]
     _insert_track_confirmed_seed()
     for field_uuid in removable + restorable:

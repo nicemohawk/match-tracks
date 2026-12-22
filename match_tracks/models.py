@@ -7,13 +7,11 @@ from match_tracks.db import db
 
 # Models
 # track is a permissive DictField ({"coordinates": [[lat, lon], ...]}), not a
-# GeoJSON LineStringField: an offline-first client legitimately produces empty
-# or single-point tracks (GPS denied, indoor, very short match), and the strict
-# LineString validator would 500 the whole batch on one trackless session. This
-# matches the V2 Match.track store and avoids the GeoJSON lon/lat swap (the wire
-# format is [lat, lon]). No code does geospatial queries against these embeds.
+# GeoJSON LineStringField, whose lon/lat order differs from the wire format's
+# [lat, lon]. No code does geospatial queries against these embeds.
 class Session(db.EmbeddedDocument):
-    track = db.DictField()
+    # Never written or returned; declared only so rows older builds stored still load.
+    track = db.DictField(default=None)
     recorded_at = db.DateTimeField(required=True, default=datetime.utcnow)
     uuid = db.StringField(null=True)  # V2: enables idempotent re-upload of the embedded copy
 
@@ -67,7 +65,6 @@ class _EmbeddedSchema(Schema):
         unknown = EXCLUDE
 
     uuid = fields.String(allow_none=True, load_default=None)
-    track = fields.Raw(required=False, load_default=None)
     recorded_at = UtcDateTime(required=False)
 
     @post_dump
@@ -76,12 +73,16 @@ class _EmbeddedSchema(Schema):
 
 
 class SessionSchema(_EmbeddedSchema):
+    """No ``track``: one sent is ignored, whatever its shape, and one stored is not returned."""
+
     @post_load
     def _make(self, data, **kwargs):
         return Session(**data)
 
 
 class FieldSchema(_EmbeddedSchema):
+    track = fields.Raw(required=False, load_default=None)
+
     @post_load
     def _make(self, data, **kwargs):
         return Field(**data)
@@ -200,8 +201,9 @@ class Match(db.Document):
     field_uuid = db.StringField(null=True)
     recorded_at = db.DateTimeField()
     duration_s = db.FloatField(null=True)
-    track = db.DictField()  # {'coordinates': [...]}
-    events = db.ListField(db.DictField())
+    # Never written or returned; declared only so rows older builds stored still load.
+    track = db.DictField(default=None)
+    events = db.ListField(db.DictField())  # each holds only payload_limits.EVENT_KEYS
     stats = db.DictField()
     team_code = db.StringField(null=True)
     sport_id = db.StringField(null=True)  # V2 §4: None means soccer

@@ -9,7 +9,7 @@ server, so nothing here may become a breaking change.
 Acceptance criteria covered (see task spec):
     (1) legacy-only fields POST succeeds with 'added_fields'
     (2) legacy-only sessions POST succeeds with 'added_sessions'; GET
-        sessions echoes the stored track; unknown extra keys are tolerated;
+        sessions lists it without its track; unknown extra keys are tolerated;
         unauthenticated POST is rejected with 401.
 """
 
@@ -59,8 +59,8 @@ def test_legacy_sessions_upload_returns_added_sessions(client, admin_headers):
     assert len(response_body['added_sessions']) == 1
 
 
-def test_legacy_sessions_get_echoes_stored_track(client, admin_headers):
-    """(2) GET /devices/{uuid}/sessions/ echoes back the exact coordinates that were uploaded."""
+def test_legacy_sessions_get_lists_the_session_without_its_track(client, admin_headers):
+    """(2) GET /devices/{uuid}/sessions/ lists what was uploaded; the server keeps no track."""
     device_uuid = register_device(client, admin_headers)
     coordinates = make_match_track(BASE_LATITUDE, BASE_LONGITUDE + 2.0, num_points=10)
     session_uuid = "33333333-3333-3333-3333-333333333333"
@@ -77,8 +77,7 @@ def test_legacy_sessions_get_echoes_stored_track(client, admin_headers):
 
     assert get_response.status_code == 200
     stored_sessions = get_response.get_json()['sessions']
-    assert len(stored_sessions) == 1
-    assert stored_sessions[0]['track']['coordinates'] == coordinates
+    assert stored_sessions == [{'uuid': session_uuid, 'recorded_at': '2026-07-13T18:04:00Z'}]
 
 
 def test_legacy_sessions_upload_tolerates_unknown_extra_keys(client, admin_headers):
@@ -130,8 +129,8 @@ def test_batch_with_empty_track_session_does_not_500(client, admin_headers):
                        headers=admin_headers)
     assert resp.status_code == 200
     stored = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
-    assert len(stored) == 3
-    assert stored[1]['track']['coordinates'] == []  # empty track round-trips
+    assert [entry['uuid'] for entry in stored] == [
+        session['uuid'] for session in (good, trackless, single_point)]
 
 
 def test_session_upload_auto_provisions_unregistered_device(client, admin_headers):
@@ -205,7 +204,7 @@ def test_uploads_no_longer_grow_the_device_document(client, admin_headers):
 
     stored = client.get(f'/devices/{device_uuid}/sessions/', headers=admin_headers).get_json()['sessions']
     assert [entry['uuid'] for entry in stored] == session_uuids
-    assert set(stored[0]) == {'uuid', 'track', 'recorded_at'}
+    assert set(stored[0]) == {'uuid', 'recorded_at'}
     stored_fields = client.get(f'/devices/{device_uuid}/fields/', headers=admin_headers).get_json()['fields']
     assert [entry['uuid'] for entry in stored_fields] == [field_uuid]
     assert stored_fields[0]['track']['coordinates']
@@ -247,7 +246,6 @@ def test_session_without_uuid_is_stored_under_a_minted_uuid(client, admin_header
     stored_sessions = client.get(f'/devices/{device_uuid}/sessions/',
                                  headers=admin_headers).get_json()['sessions']
     assert [stored['uuid'] for stored in stored_sessions] == [minted_uuid]
-    assert stored_sessions[0]['track']['coordinates'] == coordinates
 
 
 def test_field_without_uuid_is_stored_under_a_minted_uuid(client, admin_headers):

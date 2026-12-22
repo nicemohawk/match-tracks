@@ -131,10 +131,10 @@ def test_event_source_metadata_round_trips_and_counts(client, device_headers, de
 
     detail = client.get(f'/devices/{device_uuid}/matches/{session_uuid}',
                         headers=device_headers).get_json()['match']
-    sources = {event['uuid']: event.get('source') for event in detail['events']}
-    assert sources[automatic_goal['uuid']] == 'automatic'
-    assert sources[flagged['uuid']] == 'manual'
-    assert sources[manual_goal['uuid']] is None  # absent means manual
+    sources = {event['id']: event.get('source') for event in detail['events']}
+    assert sources[automatic_goal['id']] == 'automatic'
+    assert sources[flagged['id']] == 'manual'
+    assert sources[manual_goal['id']] is None  # absent means manual
 
     stats = client.get('/teams/v2-events-team/stats', headers=device_headers).get_json()
     assert stats['players'][0]['goals'] == 2  # manual + automatic both count

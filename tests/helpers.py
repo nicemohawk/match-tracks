@@ -197,9 +197,9 @@ def make_field_payload(field_uuid, recorded_at, coordinates, **additional_fields
 
 
 def make_event(kind, date, event_uuid=None, note=''):
-    """Build a single match event object: ``{'uuid', 'kind', 'date', 'note'}``."""
+    """Build a single match event object: ``{'id', 'kind', 'date', 'note'}``."""
     return {
-        'uuid': event_uuid or new_uuid(),
+        'id': event_uuid or new_uuid(),
         'kind': kind,
         'date': date,
         'note': note,

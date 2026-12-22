@@ -83,8 +83,8 @@ def test_extended_session_round_trips_through_matches_endpoints(client, admin_he
     detail_response = client.get(f'/devices/{device_uuid}/matches/{session_uuid}', headers=device_headers)
     assert detail_response.status_code == 200
     match_detail = detail_response.get_json()['match']
-    assert match_detail['track']['coordinates'] == match_track
-    assert len(match_detail['events']) == 2
+    assert 'track' not in match_detail
+    assert match_detail['events'] == match_events
 
 
 # (4) Re-POST of the same session uuid upserts rather than duplicating.
