@@ -296,7 +296,36 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `rejected_fields` as `{uuid, reason: "outline_not_fittable"}`. A field whose `uuid`
   is not a canonical UUID (any case) is not stored either and is listed as
   `{uuid, reason: "invalid_uuid"}`; a field sent without a `uuid` still gets a
-  server-minted one.
+  server-minted one. Two simultaneous posts of the same new `uuid` store one
+  field and both list it as added. `{uuid, reason: "uuid_taken"}` means the
+  `uuid` is held by a merged field that no longer exists: use a new `uuid`.
+- **Detected fields carry `"detected": true`.** Each field may say that the app
+  worked its outline out rather than the player walking it. Absent, `null` or
+  `false` means walked, as every older build sends. Any other value rejects that
+  field alone: `{uuid, reason: "invalid_detected"}` in `rejected_fields`. Upload
+  a detected field only when the user shares fields, with the fitted rectangle's
+  four corners, in order around it, as `track.coordinates`:
+  ```
+  {"uuid": "<uuid>", "recorded_at": "2026-07-13T09:00:00Z", "detected": true,
+   "track": {"coordinates": [[lat, lon], [lat, lon], [lat, lon], [lat, lon]]}}
+  ```
+  - The corners are stored and returned as the field's `outline`.
+  - Alone, a detected field has `source: "inferred"` and confidence 0.3 (walked:
+    `"trained"`, 0.7); as for walked fields, `source` becomes `"community"` once
+    a second device uploads the field.
+  - A detected upload that matches a walked field counts as an observation of it
+    but never moves its rectangle, replaces its outline or reduces the weight of
+    a later walk.
+  - Walking a detected field upgrades it to a walked one and replaces its
+    rectangle and outline. The app may reuse the detected field's `uuid` while
+    no other device has contributed to that field; after that, use a new `uuid`
+    (a known one is treated as a retry and changes nothing). The walk must be at
+    the same place: with the same `uuid`, its centre must be within 40 m of the
+    detected one (size and heading may differ, since correcting them is the
+    point), and for a pitch found in satellite imagery its size and heading must
+    match too (within 15 m and 10°). Otherwise nothing changes and the field is
+    listed as `{uuid, reason: "different_field"}`: upload it with a new `uuid`.
+  - Who sees it, `GET /devices/<id>/fields/` and erasure work as for walked fields.
 - **`GET /fields/nearby` hides single-contributor fields from other devices.**
   A field's `outline` is the raw `[[lat, lon], ...]` perimeter one device walked
   (or traced), at GPS precision, and `rectangle`/`created_at` say where and when
