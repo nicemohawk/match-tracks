@@ -367,8 +367,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   are stored only as matches/community fields (no longer in the embedded
   `Device.sessions`/`fields`, which hit Mongo's 16 MB cap); the GETs return old
   embedded entries plus the device's matches/fields in the same
-  `{uuid, track, recorded_at}` shape. `recorded_at` there, and in `added_sessions`
-  / `added_fields`, is UTC and ends in `Z`, with fractional seconds when the
+  `{uuid, track, recorded_at}` shape. `recorded_at` there, in `added_sessions`
+  / `added_fields`, and in the old embedded entries of the device responses and
+  the export, is UTC and ends in `Z`, with fractional seconds when the
   stored time has them (`2026-07-14T12:09:58.558000Z`). It used to carry no zone.
   An uploaded time with no zone is read as UTC.
 - **A trailing slash is optional on every route.** `POST /devices/<id>/sessions`
@@ -378,9 +379,11 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
 - `GET`/`POST /devices/<id>/blocks` return the canonical `team_code`, or `null`
   once the caller is no longer an active member of that team.
 - `team_subscriptions[].team_code` (entitlements, receipt and attach responses)
-  and every `team_code` in the data export are canonical too, so they match the
-  app's team key after the join code is rotated. The export has no join codes; a
-  removed membership's `team_code` there is `null`.
+  and the `team_code`s in the data export are canonical too, whatever the current
+  join code. Match them against the `team_code` that `GET /devices/<id>/teams` and
+  the join response return, not against the code the player typed. In the export a
+  removed membership's `team_code` is `null`, and a report keeps the code as typed
+  when the server didn't recognise it.
 - `POST /devices/` (registration) no longer stores nested `sessions`/`fields`
   either: they are ignored, and the response gains an additive
   `"ignored_keys": ["sessions", "fields"]` naming the non-empty lists it dropped
