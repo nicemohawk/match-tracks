@@ -39,11 +39,9 @@ What does change:
   relaunched with CloudKit reachable. In build 18, a running process keeps
   the key it launched with (its upload queue holds a client built with that
   key), so "relaunched" means force-quit and reopened, not brought back from
-  the background. One restart isn't always enough: open the app, leave it a minute,
-  force-quit it and open it again. Build 18's queued uploads persist on disk and go
-  through after that, within up to 6 hours. The 2019 app has no upload queue:
-  anything it sends with
-  a stale key is lost.
+  the background. One restart isn't always enough (see "Tell testers" below).
+  Build 18's queued uploads persist on disk and go through after that. The 2019
+  app has no upload queue: anything it sends with a stale key is lost.
 - **The app needs `API_TOKENS` set to boot.** A deploy without it crash-loops
   (see the end of the sequence).
 
@@ -61,7 +59,8 @@ unauthenticated device reads keep working. Recovery: put `hi-bob` back in
 **Rollback** to 30c7e11 is not a plain redeploy once CloudKit has the new key:
 30c7e11 ignores `API_TOKENS` and accepts only `hi-bob`. Set the CloudKit
 `apiKey` back to `hi-bob` first, then redeploy 30c7e11; installs that already
-fetched the new key get 401 until they relaunch.
+fetched the new key get 401 until they restart, with or without the extra commit
+below. Send the testers the message below again, for the same two restarts.
 
 **Release class: bug fix**, provided the CloudKit key, the relaunch window and
 the rollback order are done as written. It fixes a security defect (a
@@ -74,13 +73,16 @@ A phone still using the old key gets `401`. Build 18 takes that to mean the
 player was removed from the team: the Team tab says they can't see the team and
 suggests leaving it, and its saved season is cleared. Nothing was removed on the
 server. But a player who follows the advice does leave: the phone deletes that
-team's waiting uploads and sends the leave once it has the new key.
+team's waiting uploads and sends the leave once it has the new key. The matches
+stay on the phone and joining again works, but those uploads aren't sent again by
+themselves.
 
-So message every tester before the last step: open the app, leave it open for a
-minute, force-quit it and open it again; and if the Team tab says you can't see
-your team, don't leave the team, just open the app again. Two starts, because
-uploads can keep the old key until the second one. Waiting uploads are kept and
-retried, which can take up to 6 hours after that.
+So message every tester before the last step: **force-quit the app**, open it,
+leave it open for a minute, force-quit it again and open it again. And if the Team
+tab says you can't see your team, don't leave the team; do the same steps again.
+It takes two fresh starts, because uploads can keep the old key until the second
+one. Waiting uploads are kept and tried again when the app is opened, but a failed
+one can wait up to 6 hours first.
 
 **Optional extra commit:** `fix/claude_cli_hotfix-426-for-old-key` is this hotfix
 plus one commit that answers a key that isn't accepted with `426` instead of
