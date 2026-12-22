@@ -57,12 +57,16 @@ def test_uploads_are_accepted_with_or_without_a_trailing_slash(client, slash):
     assert CommunityField.objects(uuid=field['uuid']).count() == 1
 
 
-def test_heart_rate_and_effort_are_dropped_on_upload(client):
+def test_only_the_accepted_stats_are_stored(client):
     device_uuid, match_uuid = new_uuid(), new_uuid()
-    kept = {'total_distance_m': 9000.0, 'speed_zones': {'walking_s': 5}}
+    kept = {'total_distance_m': 9000.0, 'time_on_pitch_s': 3000, 'sprint_count': 4,
+            'mean_x': 0.5, 'mean_y': 0.25}
+    dropped = {'avg_hr': 150, 'workrate_score': 71.25, 'effort_source': 'gps+hr',
+               'position_role': 'midfielder', 'position_side': 'left', 'run_count': 9,
+               'speed_zones': {'walking_s': 5}, 'reported_positions': [], 'unknown': 1}
     for _ in range(2):  # the first upload and a re-upload
-        session = make_session_payload(match_uuid, '2026-07-13T18:04:00Z', [], stats={
-            **kept, 'avg_hr': 150, 'workrate_score': 71.25, 'effort_source': 'gps+hr'})
+        session = make_session_payload(match_uuid, '2026-07-13T18:04:00Z', [],
+                                       stats={**kept, **dropped})
         response = client.post(f'/devices/{device_uuid}/sessions/', json={'sessions': [session]},
                                headers={'X-Device-ID': device_uuid})
         assert response.status_code == 200

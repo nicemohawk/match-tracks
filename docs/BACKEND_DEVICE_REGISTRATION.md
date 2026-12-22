@@ -238,7 +238,7 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   objects (`invalid_events`); or when `track` is not an object whose `coordinates`
   is a list of `[lat, lon]` number pairs (`invalid_track`). Keys starting with `$`
   or containing `.` are refused the same way. Each of the three may be omitted or
-  `null`; other `stats` keys are kept as sent. These used to be a 500 on first
+  `null`; other `stats` keys are not stored (see below). These used to be a 500 on first
   upload or, on a re-upload, stored and then broke the team's stats. Team stats,
   matches and formation skip any match already stored in such a shape.
   A session or field sent without a `uuid` (pre-V2 clients) is stored under a
@@ -251,9 +251,12 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   without a known one keeps the link the match already has. Send it whenever the
   app knows the field; without it the match is unlinked, even when it was played
   on a known field. A clipped or empty track is fine (`"coordinates": []`).
-- **Heart rate and effort are not accepted.** `avg_hr`, `workrate_score` and
-  `effort_source` in a session's `stats` are dropped on upload: the match is
-  stored without them and the request still succeeds. Don't send them.
+- **Accepted `stats` keys.** A session's `stats` keeps exactly `total_distance_m`,
+  `time_on_pitch_s`, `sprint_count`, `mean_x` and `mean_y`, the ones the team
+  views read. Any other key is dropped: the match is stored without it and the
+  request still succeeds. That covers `avg_hr`, `workrate_score`,
+  `effort_source`, `position_role`, `position_side`, `run_count`, `speed_zones`
+  and `reported_positions`. Don't send them.
 - **Live updates carry no position or speed.** `POST /devices/<id>/live` keeps
   `team_code`, `match_uuid`, `sequence`, `timestamp`, `elapsed_s`, `distance_m`,
   `on_pitch`, `us_goals`, `them_goals` and, from each of `new_events`, `id`,

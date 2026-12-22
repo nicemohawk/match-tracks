@@ -577,8 +577,8 @@ def _upsert_match_from_session(device_id, session_dict):
 
     events = session_dict.get('events') or []
     stats = {key: value for key, value in (session_dict.get('stats') or {}).items()
-             if key not in payload_limits.DISCARDED_STATS_KEYS}
-    saved =_save_match_record(match_uuid, existing_match, dict(
+             if key in payload_limits.NUMERIC_STATS_KEYS}
+    saved = _save_match_record(match_uuid, existing_match, dict(
         device_id=device_id,
         field_uuid=field_uuid_value,
         recorded_at=_parse_timestamp(session_dict.get('recorded_at')),
