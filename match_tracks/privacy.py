@@ -360,6 +360,7 @@ def export_device_data(identifier):
 
     legacy_device = Device.objects(vendor_identifier=device_id).first()
     player = Player.objects(device_id=device_id).first()
+    secret_record = DeviceSecret.objects(device_id=device_id).first()
 
     memberships = []
     for membership in DeviceTeamMembership.objects(device_id=device_id).order_by('joined_at'):
@@ -397,6 +398,7 @@ def export_device_data(identifier):
     return jsonify({
         'device_id': device_id,
         'exported_at': _json_safe(datetime.utcnow()),
+        'last_seen': _json_safe(secret_record.last_seen) if secret_record else None,
         'device': DeviceSchema().dump(legacy_device) if legacy_device else None,
         'player': _document_json(player, exclude=('device_id',)) if player else None,
         'memberships': memberships,

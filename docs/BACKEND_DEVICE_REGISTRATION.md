@@ -479,7 +479,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   negative limit now means 1 (it used to return every match unpaged), larger
   values are clamped to 100, and a non-numeric limit means the default 20. The
   response's `limit` is the value applied.
-- Export includes `join_requests` and `join_declines`.
+- Export includes `join_requests` and `join_declines`, and `last_seen`: the time of
+  the device's last authenticated request (or `null`), recorded at most once an hour.
 - **Erasure reports shared-timeline deletions.** `DELETE /devices/<id>` still answers
   `202` and still deletes every event the device authored, including those on team
   timelines. The body is now `{"deletion_id": "<uuid>", "deleted_team_events": <int>}`;
@@ -538,3 +539,8 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `Retry-After` header (seconds until the oldest report in the window ages out).
   The cap holds under concurrent submissions: when racing reports cross it, only
   those ranked past the 20th (by time, then report id) are refused.
+
+## How long the server keeps things
+| Record | What it holds | How long | In the export | Removed by erasure |
+|---|---|---|---|---|
+| `last_seen` | the time of the device's last authenticated request, written at most once an hour | as long as the device exists | yes, `last_seen` | yes |
