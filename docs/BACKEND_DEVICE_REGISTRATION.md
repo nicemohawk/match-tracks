@@ -26,6 +26,16 @@ else `400 invalid_device_id`.
    `201 {secret}`. Store the secret in the Keychain; it is returned once.
 5. Send `X-Device-ID` + `X-Device-Secret` on every later request.
 
+**Updating from a build that had no secret.** Register once, the same way, with
+the device id the install already uses. The answer is `201 {secret}`, and the
+device keeps the memberships the deploy migration confirmed, any captaincy, and
+its matches. The app must not mint a new id for such an install. An id registers
+once: a second phone that has the same id (restored from the same backup) gets
+`409 secret_already_issued`, and the app must start over with a new id. To the server it is a
+new device with no teams. Matches the first phone already uploaded are listed in
+its `rejected_sessions` as `uuid_taken`; matches only it has are stored under its
+new id.
+
 Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
 `{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
 only, so there is no `detail` key any more),
