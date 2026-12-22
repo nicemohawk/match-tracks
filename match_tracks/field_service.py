@@ -35,6 +35,7 @@ observation count and asymptotically approaches — but never reaches — 1.0.
 from typing import Optional, Sequence
 
 from mongoengine import NotUniqueError
+from mongoengine.errors import SaveConditionError
 
 from match_tracks import geometry, sports_config
 from match_tracks.geometry import FittedRect
@@ -130,7 +131,8 @@ def find_matching_canonical_field(rect: FittedRect,
 def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
                                  outline: Optional[Sequence] = None,
                                  device_id: Optional[str] = None,
-                                 observed_trained: bool = False) -> CommunityField:
+                                 observed_trained: bool = False,
+                                 upload_uuid: Optional[str] = None) -> CommunityField:
     """Fold a new observation into ``canonical`` and persist it.
 
     Center lat/lon, length, and width are updated as an incremental weighted
@@ -144,6 +146,9 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
     and an untrained one leaves those of a trained field alone. Contributing
     devices, trained-evidence flag, source, confidence, and observation count
     are updated per the merge rules.
+
+    With ``upload_uuid``, the same write records that upload as merged, and
+    raises ``SaveConditionError``, changing nothing, if it already was.
     """
     existing_count = canonical.observation_count or 0
     trained_count = 0
@@ -194,7 +199,11 @@ def merge_observation_into_field(canonical: CommunityField, rect: FittedRect, *,
                        else CONFIDENCE_BASE_INFERRED)
     canonical.confidence = compute_confidence(confidence_base, canonical.observation_count)
 
-    canonical.save()
+    if upload_uuid is None:
+        canonical.save()
+    else:
+        canonical.merged_upload_uuids.append(upload_uuid)
+        canonical.save(save_condition={'merged_upload_uuids__ne': upload_uuid})
     return canonical
 
 
@@ -216,7 +225,9 @@ def ingest_trained_field(device_id: str, field_uuid: str,
     created for the incoming uuid; with no match a new canonical field is stored.
 
     Rows are strict inserts, so of two simultaneous posts of one new uuid the
-    first to insert wins and the other is handled as a retry of it.
+    first to insert wins and the other is handled as a retry of it. A post that
+    merges stores its alias stub first; if it dies before the merge, a retry
+    does the merge, and never twice (``merged_upload_uuids``).
     ``FieldUploadRefused('uuid_taken')`` when the row holding the uuid leads to
     no field.
     """
@@ -235,7 +246,11 @@ def _ingest_outline(device_id, normalized_uuid, outline_coordinates, name, sport
     normalized_sport = sports_config.normalized_sport_id(sport_id)
 
     existing = resolve_field_uuid(normalized_uuid)
-    if existing is not None and (
+    # An alias stub whose merge never finished: this retry completes it (S33-6).
+    merge_pending = (existing is not None and existing.uuid != normalized_uuid
+                     and CommunityField.objects(uuid=normalized_uuid, device_id=device_id,
+                                                merge_pending=True).first() is not None)
+    if existing is not None and not merge_pending and (
             detected or existing.has_trained_observation
             or existing.contributing_device_ids != [device_id]):
         return existing
@@ -262,13 +277,26 @@ def _ingest_outline(device_id, normalized_uuid, outline_coordinates, name, sport
                 device_id=device_id,
                 name=name,
                 merged_into=canonical.uuid,
+                merge_pending=True,
             ).save(force_insert=True)
-        return merge_observation_into_field(
-            canonical, rect,
-            outline=outline_coordinates,
-            device_id=device_id,
-            observed_trained=not detected,
-        )
+            merge_pending = True
+        if not merge_pending or normalized_uuid not in canonical.merged_upload_uuids:
+            try:
+                merge_observation_into_field(
+                    canonical, rect,
+                    outline=outline_coordinates,
+                    device_id=device_id,
+                    observed_trained=not detected,
+                    upload_uuid=normalized_uuid if merge_pending else None,
+                )
+            except SaveConditionError:
+                # Another post of this uuid merged it, or the field was just erased.
+                canonical = resolve_field_uuid(normalized_uuid)
+                if canonical is None:
+                    raise FieldUploadRefused('uuid_taken') from None
+        if merge_pending:
+            CommunityField.objects(uuid=normalized_uuid).update_one(unset__merge_pending=True)
+        return canonical
 
     new_field = CommunityField(
         uuid=normalized_uuid,

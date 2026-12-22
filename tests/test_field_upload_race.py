@@ -91,6 +91,96 @@ def test_another_devices_racing_post_keeps_the_winner(client, monkeypatch):
     assert (field.device_id, field.outline) == (winner, OUTLINE)
 
 
+class _Crash(Exception):
+    pass
+
+
+def _around_first_merge(monkeypatch, before=None, after=None):
+    """Run ``before``/``after`` around the next merge's work, once."""
+    original = field_service.merge_observation_into_field
+    armed = [True]
+
+    def merge(*arguments, **options):
+        if not armed[0]:
+            return original(*arguments, **options)
+        armed[0] = False
+        if before:
+            before()
+        merged = original(*arguments, **options)
+        if after:
+            after()
+        return merged
+
+    monkeypatch.setattr(field_service, 'merge_observation_into_field', merge)
+
+
+def _crash():
+    raise _Crash()
+
+
+@pytest.mark.parametrize('already_contributes', [False, True])
+@pytest.mark.parametrize('crash_point', ['before', 'after'])
+def test_a_retry_completes_a_merge_that_crashed_exactly_once(
+        client, monkeypatch, crash_point, already_contributes):
+    """S33-6: the alias stub was stored, but the merge or its confirmation was not."""
+    first, second, field_uuid = new_uuid(), new_uuid(), new_uuid()
+    canonical_uuid = new_uuid()
+    _post(client, first, canonical_uuid)
+    expected_count = 2
+    if already_contributes:
+        _post(client, second, new_uuid())
+        expected_count = 3
+    _around_first_merge(monkeypatch, **{crash_point: _crash})
+    with pytest.raises(_Crash):
+        _post(client, second, field_uuid)
+
+    for _ in range(3):
+        assert _post(client, second, field_uuid)['rejected_fields'] == []
+        field = CommunityField.objects(uuid=canonical_uuid).get()
+        assert field.contributing_device_ids == [first, second]
+        assert field.observation_count == field.trained_observation_count == expected_count
+
+
+def test_a_post_that_arrives_during_the_merge_of_its_twin_is_not_counted_again(client, monkeypatch):
+    first, second, field_uuid = new_uuid(), new_uuid(), new_uuid()
+    _post(client, first, new_uuid())
+    _around_first_merge(monkeypatch, before=lambda: _post(client, second, field_uuid))
+
+    assert _post(client, second, field_uuid)['rejected_fields'] == []
+
+    field = CommunityField.objects(merged_into=None).get()
+    assert field.contributing_device_ids == [first, second]
+    assert field.observation_count == 2
+
+
+def test_an_earlier_builds_stub_is_never_merged_again(client):
+    """Its merge came before the stub, so a stub without the marker is complete."""
+    first, second, field_uuid = new_uuid(), new_uuid(), new_uuid()
+    canonical_uuid = new_uuid()
+    _post(client, first, canonical_uuid)
+    CommunityField(uuid=field_uuid, device_id=second, merged_into=canonical_uuid).save()
+    before = _rows_without_dates()
+
+    assert _post(client, second, field_uuid)['rejected_fields'] == []
+
+    assert _rows_without_dates() == before
+
+
+def test_a_re_upload_after_erasing_an_imagery_pitch_is_merged_again(client):
+    device_id, field_uuid = new_uuid(), new_uuid()
+    CommunityField(
+        uuid=new_uuid(), source='community', confidence=0.25, observation_count=0, seeded=True,
+        seeded_origin=True, rect_center_lat=VENUE_LAT, rect_center_lon=VENUE_LON,
+        rect_length_m=100.0, rect_width_m=64.0, rect_heading_deg=0.0).save()
+    _post(client, device_id, field_uuid)
+    assert client.delete(f'/devices/{device_id}',
+                         headers={'X-Device-ID': device_id}).status_code == 202
+
+    _post(client, device_id, field_uuid)
+
+    assert field_service.resolve_field_uuid(field_uuid).contributing_device_ids == [device_id]
+
+
 def test_a_row_an_earlier_build_aliased_to_itself(client):
     owner, stranger, field_uuid = new_uuid(), new_uuid(), new_uuid()
     CommunityField(uuid=field_uuid, device_id=owner, merged_into=field_uuid).save()
