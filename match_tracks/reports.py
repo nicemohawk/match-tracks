@@ -11,7 +11,8 @@ from mongoengine.queryset.visitor import Q
 from match_tracks import payload_limits
 from match_tracks.auth import auth, current_principal, device_auth_required
 from match_tracks.json_body import json_object
-from match_tracks.memberships import actor_denial, canonical_team_code, log_audit
+from match_tracks.memberships import (active_membership, actor_denial, canonical_team_code,
+                                      live_join_requests, log_audit, membership_by_member_id)
 from match_tracks.models import ContentReport, MatchComment, MatchEvent
 from match_tracks.rate_limit import rate_limited
 
@@ -19,7 +20,7 @@ reports_blueprint = Blueprint('reports', __name__)
 
 TIMESTAMP_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 ALLOWED_TARGET_TYPES = {'match_event', 'match_comment', 'coach_annotation',
-                        'team_name', 'team_member', 'other'}
+                        'team_name', 'team_member', 'captain_recovery', 'other'}
 REVIEW_ACTIONS = {'hide', 'dismiss'}
 # Per reporting device, counted from stored reports so the cap holds across workers.
 MAX_REPORTS_PER_DEVICE_PER_DAY = 20
@@ -80,6 +81,24 @@ def _admin_denial():
     return None
 
 
+def _captain_recovery_denial(reporter_device_id, team_code, member_id):
+    """None when the reporter is an active member of the team and names another
+    active member or live join request on it; else (response, 4xx).
+
+    A non-member gets the same 403 whether or not the team exists.
+    """
+    reporter = active_membership(reporter_device_id, team_code)
+    if reporter is None:
+        return jsonify({'reason': 'not_a_member'}), 403
+    if member_id and member_id == reporter.member_id:
+        return jsonify({'reason': 'cannot_confirm_yourself'}), 403
+    member = membership_by_member_id(team_code, member_id)
+    if (member is None or member.removed_at is not None) and live_join_requests(
+            team_code=team_code, member_id=member_id).first() is None:
+        return jsonify({'reason': 'unknown_member'}), 404
+    return None
+
+
 # SUBMIT a report (device-authenticated)
 @reports_blueprint.route('/devices/<identifier>/reports', methods=['POST'])
 @device_auth_required
@@ -111,9 +130,15 @@ def submit_report(identifier):
         return limit_denial
 
     presented_team_code = json_data.get('team_code')
+    team_code = canonical_team_code(presented_team_code) or presented_team_code
+    if target_type == 'captain_recovery':
+        recovery_denial = _captain_recovery_denial(
+            str(identifier).lower(), team_code, json_data.get('target_id'))
+        if recovery_denial:
+            return recovery_denial
     report = ContentReport(report_id=str(uuid_module.uuid4()),
                            reporter_device_id=str(identifier).lower(),
-                           team_code=canonical_team_code(presented_team_code) or presented_team_code,
+                           team_code=team_code,
                            target_type=json_data['target_type'],
                            target_id=json_data.get('target_id'),
                            reason=reason,

@@ -248,7 +248,7 @@ def ensure_team_roles(team_code):
 
     Idempotent and lazy (V3 §1): keeps live data correct whether or not the
     batch migration has run. The earliest member (by ``joined_at``) is captain
-    when none is set; extra captains are demoted to the earliest.
+    when none is set; of several captains the team's owner stays, else the earliest.
     """
     active = list(DeviceTeamMembership.objects(
         team_code=team_code, removed_at=None).order_by('joined_at'))
@@ -267,11 +267,47 @@ def ensure_team_roles(team_code):
         active[0].role = 'captain'
         active[0].save()
     elif len(captains) > 1:
-        keep = min(captains, key=lambda m: (m.joined_at or datetime.min))
+        # Read after the captains: make_sole_captain sets the owner before promoting.
+        team = Team.objects(code=team_code).first()
+        owner_device_id = team.owner_device_id if team else None
+        keep = min(captains, key=lambda m: (m.device_id != owner_device_id,
+                                            m.joined_at or datetime.min))
         for membership in captains:
             if membership.id != keep.id:
                 membership.role = 'player'
                 membership.save()
+
+
+def make_sole_captain(membership):
+    """Make an active member the team's owner and only captain; False if they left.
+
+    Owner first, then the promotion, then the demotions, so the team always has
+    a captain. Stopped in between, or raced by another request, it has the old
+    captain or both, and ``ensure_team_roles`` keeps the owner of the two.
+    """
+    team_code = membership.team_code
+    Team.objects(code=team_code).update_one(set__owner_device_id=membership.device_id)
+    promoted = DeviceTeamMembership.objects(
+        pk=membership.pk, removed_at=None).update_one(set__role='captain')
+    ensure_team_roles(team_code)
+    if not promoted:
+        hand_ownership_to_captain(team_code, membership.device_id)
+    return bool(promoted)
+
+
+def admit_requester(join_request):
+    """Make a claimed (already deleted) join request a membership with the same
+    member_id; returns the device's active membership, or None."""
+    team_code = join_request.team_code
+    if active_membership(join_request.device_id, team_code) is None:
+        try:
+            DeviceTeamMembership(device_id=join_request.device_id, team_code=team_code,
+                                 member_id=join_request.member_id, role='player').save()
+        except NotUniqueError:
+            pass
+    ensure_team_roles(team_code)
+    log_audit(team_code, 'join_request_accepted', subject_member_id=join_request.member_id)
+    return active_membership(join_request.device_id, team_code)
 
 
 def reassign_captain(team_code):
@@ -446,11 +482,13 @@ def join_team(identifier):
     if held_for_captain:
         if pending_request is None:
             try:
-                JoinRequest(member_id=str(uuid_module.uuid4()),
-                            team_code=team_code, device_id=device_id).save()
-            except NotUniqueError:
-                pass  # a concurrent join already filed the (device, team) request
-        return jsonify({'pending': True, **team_code_pair(team)}), 202
+                pending_request = JoinRequest(member_id=str(uuid_module.uuid4()),
+                                              team_code=team_code, device_id=device_id).save()
+            except NotUniqueError:  # a concurrent join already filed the (device, team) request
+                pending_request = live_join_requests(
+                    device_id=device_id, team_code=team_code).first()
+        return jsonify({'pending': True, **team_code_pair(team),
+                        'member_id': pending_request.member_id if pending_request else None}), 202
 
     JoinRequest.objects(device_id=device_id, team_code=team_code).delete()
     role = 'player' if has_active_members else 'captain'
@@ -523,7 +561,8 @@ def list_teams(identifier):
         if team is None:
             continue
         if join_request.requested_at > expiry_cutoff:
-            request_row = {**team_code_pair(team), 'status': 'pending'}
+            request_row = {**team_code_pair(team), 'status': 'pending',
+                           'member_id': join_request.member_id}
         else:
             request_row = {'team_code': team.code, 'status': 'expired'}
         request_row['requested_at'] = join_request.requested_at.strftime(TIMESTAMP_FORMAT)

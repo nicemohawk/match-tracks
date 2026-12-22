@@ -749,16 +749,7 @@ def decide_join_request(code, member_id):
     if JoinRequest.objects(member_id=req.member_id, team_code=canonical).delete() != 1:
         return jsonify({'reason': 'unknown_request'}), 404
     if accept:
-        from mongoengine import NotUniqueError
-        if memberships.active_membership(req.device_id, canonical) is None:
-            try:
-                DeviceTeamMembership(device_id=req.device_id, team_code=canonical,
-                                     member_id=req.member_id, role='player').save()
-            except NotUniqueError:
-                pass
-        memberships.ensure_team_roles(canonical)
-        memberships.log_audit(canonical, 'join_request_accepted',
-                              subject_member_id=req.member_id)
+        memberships.admit_requester(req)
     else:
         JoinDecline.objects(device_id=req.device_id, team_code=canonical).update_one(
             set__declined_at=datetime.utcnow(), upsert=True)

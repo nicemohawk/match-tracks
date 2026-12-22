@@ -245,7 +245,8 @@ def delete_device_data(device_id):
     affected_teams = {m.team_code for m in device_memberships}
 
     # Reports about this device's members no longer point at anyone.
-    reported_identifiers = list(member_ids | {normalized_device_id})
+    requested_member_ids = JoinRequest.objects(device_id=normalized_device_id).scalar('member_id')
+    reported_identifiers = [*member_ids, *requested_member_ids, normalized_device_id]
     ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
 
     DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
