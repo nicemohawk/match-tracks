@@ -21,11 +21,18 @@ def test_new_occurrences_fail_and_the_message_never_quotes_the_key(tmp_path):
     (tmp_path / 'old.md').write_text(f'key {FAKE_KEY}')
     (tmp_path / 'grown.md').write_text(f'{FAKE_KEY} {FAKE_KEY}')
     (tmp_path / 'tests' / 'test_x.py').write_text(FAKE_KEY)
-    (tmp_path / 'image.bin').write_bytes(b'\xff\xfe' + FAKE_KEY.encode())
+    (tmp_path / 'not-utf8.txt').write_bytes(b'\xff\xfe' + FAKE_KEY.encode())
 
     problems = check_files(
-        ['new.md', 'old.md', 'grown.md', 'tests/test_x.py', 'image.bin', 'gone.md'],
+        ['new.md', 'old.md', 'grown.md', 'tests/test_x.py', 'not-utf8.txt', 'gone.md'],
         root=tmp_path, allowed={'old.md': 1, 'grown.md': 1}, **KEY_OPTIONS)
 
-    assert [problem.split(':')[0] for problem in problems] == ['new.md', 'grown.md']
+    assert [problem.split(':')[0] for problem in problems] == ['grown.md', 'new.md', 'not-utf8.txt']
     assert FAKE_KEY not in ' '.join(problems)
+
+
+def test_allowance_must_be_lowered_when_text_is_cleaned_up_or_deleted(tmp_path):
+    (tmp_path / 'cleaned.md').write_text(FAKE_KEY)
+    problems = check_files(['cleaned.md'], root=tmp_path,
+                           allowed={'cleaned.md': 2, 'deleted.md': 1}, **KEY_OPTIONS)
+    assert ['lower its ALLOWED_OCCURRENCES' in problem for problem in problems] == [True, True]

@@ -5,10 +5,11 @@ default" instead of quoting either string. The strings are stored here only as
 SHA-256 hashes, so this file doesn't quote them. They are short, so the hashes
 only avoid repeating them; they don't keep them secret.
 
-Every window of the key length in every tracked text file is hashed, ignoring
-case, so punctuation around a key doesn't hide it. ``tests/`` is exempt.
-Files that already held a key when this check was added may keep that many
-occurrences, never more; lower a number here when the text is cleaned up.
+Every window of the key length in every line of every tracked file is hashed,
+ignoring case, so punctuation around a key doesn't hide it. It catches
+accidental quoting, not a key split across lines. ``tests/`` is exempt.
+Files that already held a key when this check was added must keep exactly that
+count: lower it here when text is cleaned up, so it can only go down.
 
 Run from the repo root: ``python scripts/check_retired_keys.py``.
 """
@@ -61,20 +62,23 @@ def find_retired_keys(text, key_hashes=RETIRED_KEY_HASHES, key_length=KEY_LENGTH
 
 
 def check_files(paths, root=Path('.'), allowed=ALLOWED_OCCURRENCES, **key_options):
-    """Messages for every file holding more retired keys than it is allowed."""
+    """Messages for every file whose retired-key count isn't the one it is allowed."""
     problems = []
-    for path in paths:
+    for path in sorted({*paths, *allowed}):
         if path.startswith(EXEMPT_DIRECTORY):
             continue
         try:
-            text = (root / path).read_text(encoding='utf-8')
-        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
-            continue  # binary, deleted in the working tree, or a submodule
+            text = (root / path).read_text(encoding='utf-8', errors='replace')
+        except (FileNotFoundError, IsADirectoryError):
+            text = ''  # deleted, or a submodule
         found = find_retired_keys(text, **key_options)
         limit = allowed.get(path, 0)
         if len(found) > limit:
             where = ', '.join(f'line {line} ({label})' for line, label in found)
             problems.append(f'{path}: {len(found)} retired key(s), {limit} allowed: {where}')
+        elif len(found) < limit:
+            problems.append(f'{path}: only {len(found)} retired key(s) left; '
+                            f'lower its ALLOWED_OCCURRENCES from {limit}')
     return problems
 
 
