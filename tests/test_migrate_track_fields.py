@@ -533,7 +533,9 @@ def test_a_walker_dropped_by_a_racing_merge_is_not_taken_for_erased(app, capsys,
                                  outline=OUTLINE, device_id=walker, observed_trained=True)
     alias_uuid = _insert_alias(field_uuid, device_id=walker)
     _insert_device(walker, {alias_uuid if upload_is_recorded else new_uuid(): OUTLINE})
-    merge_observation_into_field(stale_read, rectangle, device_id=late_player)
+    # The earlier build saved without a condition.
+    stale_read.contributing_device_ids.append(late_player)
+    stale_read.save()
     raced = _fields().find_one({'_id': field_uuid})
     assert raced['contributing_device_ids'] == [creator, late_player]  # the walker is gone
     assert raced['outline'] == OUTLINE and raced['has_trained_observation']
