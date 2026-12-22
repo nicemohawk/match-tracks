@@ -265,6 +265,18 @@ def test_contributors_see_their_detected_fields_in_the_legacy_list(client):
     assert [entry['uuid'] for entry in _legacy_fields(client, second)] == [alias_uuid]
 
 
+@pytest.mark.parametrize('source', ['trained', 'community'])
+def test_legacy_list_omits_another_devices_outline_on_a_field_the_device_created(client, source):
+    # An earlier build created the row from `creator`'s match; `walker` walked it.
+    creator, walker = new_uuid(), new_uuid()
+    assert client.post('/devices/', json={'vendor_identifier': creator},
+                       headers={'X-Device-ID': creator}).status_code == 200
+    CommunityField(uuid=new_uuid(), device_id=creator, source=source, outline=WALKED_OUTLINE,
+                   has_trained_observation=True, contributing_device_ids=[walker]).save()
+
+    assert _legacy_fields(client, creator) == []
+
+
 def test_erasing_the_only_contributor_deletes_its_detected_field(client):
     owner = new_uuid()
     _upload(client, owner, _corners(), detected=True)

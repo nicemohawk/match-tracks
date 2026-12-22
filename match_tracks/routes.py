@@ -356,15 +356,18 @@ def _legacy_field_wire_entries(device):
     An upload (walked or detected) is either a canonical field carrying the
     outline or an alias stub that points at the canonical field it merged into;
     stubs are rendered with the canonical outline. An outline marks an upload
-    whatever its ``source`` says: another device's upload makes it ``community``.
+    whatever its ``source`` says (another device's upload makes it ``community``),
+    but only a contributor's: earlier builds could store another device's outline
+    on a field this device's match had created.
     The embedded fields lead the first page only.
     """
+    device_id = device.vendor_identifier.lower()
     embedded_uuids = [embedded.uuid for embedded in device.fields if embedded.uuid]
     uploaded, next_cursor = _legacy_page(
         CommunityField.objects(
-            Q(merged_into__nin=[None, '']) | Q(source='trained', seeded__ne=True)
-            | Q(outline__0__exists=True),
-            device_id=device.vendor_identifier.lower(), uuid__nin=embedded_uuids),
+            Q(merged_into__nin=[None, ''])
+            | Q(outline__0__exists=True, contributing_device_ids=device_id),
+            device_id=device_id, uuid__nin=embedded_uuids),
         'created_at')
     rendered_fields = []
     for field in uploaded:

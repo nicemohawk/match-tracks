@@ -213,15 +213,19 @@ def _store_legacy_rows(kind, device_uuid, count):
         if kind == 'sessions':
             Match(uuid=new_uuid(), device_id=device_uuid, recorded_at=created).save()
         else:
-            CommunityField(uuid=new_uuid(), device_id=device_uuid, source='trained',
-                           created_at=created).save()
+            _store_trained_field(device_uuid, created)
+
+
+def _store_trained_field(device_uuid, created_at):
+    CommunityField(uuid=new_uuid(), device_id=device_uuid, source='trained',
+                   outline=[[1.0, 2.0], [1.0, 2.1], [1.1, 2.1]],
+                   contributing_device_ids=[device_uuid], created_at=created_at).save()
 
 
 def test_fields_get_pages_through_every_uploaded_field_exactly_once(client, admin_headers):
     device_uuid = register_device(client, admin_headers)
     for index in range(5):
-        CommunityField(uuid=new_uuid(), device_id=device_uuid, source='trained',
-                       created_at=datetime(2026, 7, 1, index // 2)).save()
+        _store_trained_field(device_uuid, datetime(2026, 7, 1, index // 2))
     CommunityField(uuid=new_uuid(), device_id=device_uuid, source='inferred').save()  # not listed
     expected = [field.uuid for field in CommunityField.objects(
         device_id=device_uuid, source='trained').order_by('created_at', 'uuid')]
