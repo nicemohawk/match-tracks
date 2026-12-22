@@ -407,6 +407,7 @@ class DeviceSecret(db.Document):
     sign_count = db.IntField(default=0)
     rotated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
+    last_seen = db.DateTimeField(null=True)  # authenticated request; written hourly at most
 
 
 class DeviceChallenge(db.Document):

@@ -22,16 +22,20 @@ import hashlib
 import hmac
 import os
 import uuid
+from datetime import datetime, timedelta
 from functools import wraps
 
 from flask import current_app, g, jsonify, request
 from flask_httpauth import HTTPTokenAuth
+from mongoengine.queryset.visitor import Q
 
 from match_tracks.rate_limit import (auth_failure_response, auth_failures_exhausted,
                                      record_auth_failure)
 
 
 auth = HTTPTokenAuth(scheme='APIKey')
+
+LAST_SEEN_INTERVAL = timedelta(hours=1)
 
 
 def wrong_credential_denial(denial):
@@ -169,6 +173,23 @@ def _presented_api_key():
     return None
 
 
+def _record_last_seen(record):
+    """Note that the device made an authenticated request, at most once an hour.
+
+    One conditional update: it never re-creates an erased row, and a failure is
+    logged without failing the request.
+    """
+    now = datetime.utcnow()
+    if record.last_seen is not None and record.last_seen > now - LAST_SEEN_INTERVAL:
+        return
+    try:
+        type(record).objects(
+            Q(last_seen=None) | Q(last_seen__lte=now - LAST_SEEN_INTERVAL),
+            device_id=record.device_id).update_one(set__last_seen=now)
+    except Exception:
+        current_app.logger.warning('could not record last_seen', exc_info=True)
+
+
 def _authenticate_device():
     """Principal dict for the calling device, or a ``(response, status)`` denial."""
     from match_tracks.models import DeviceSecret
@@ -190,6 +211,7 @@ def _authenticate_device():
             return wrong_credential_denial((jsonify({'reason': 'device_secret_invalid'}), 403))
         if record.revoked_at is not None:
             return jsonify({'reason': 'device_secret_revoked'}), 403
+        _record_last_seen(record)
         return {'device_id': device_id, 'admin': False}
 
     # Migration window: a legacy shared key (or a per-device key) in place of a
