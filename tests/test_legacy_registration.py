@@ -15,7 +15,7 @@ from match_tracks.models import (AuditLog, CommunityField, Device, DeviceChallen
 from tests.helpers import new_uuid
 from tests.test_legacy_teams import dry_run_hash
 
-CLOSED = {'reason': 'legacy_registration_closed'}
+CLOSED = {'reason': 'secret_already_issued'}
 CLOSES_AT = datetime(2027, 1, 20)
 
 

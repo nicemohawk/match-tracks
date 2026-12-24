@@ -30,7 +30,7 @@ else `400 invalid_device_id`.
 the device id the install already uses. The answer is `201 {secret}`, and the
 device keeps the memberships the deploy migration confirmed, any captaincy, and
 its matches. The app must not mint a new id for such an install, unless it gets
-`409 legacy_registration_closed` (see the errors below). An id registers
+`409 secret_already_issued`. An id registers
 once: a second phone that has the same id (restored from the same backup) gets
 `409 secret_already_issued`, and the app must start over with a new id. To the server it is a
 new device with no teams. Matches the first phone already uploaded are listed in
@@ -41,10 +41,9 @@ Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
 `{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
 only, so there is no `detail` key any more),
 `409 challenge_invalid_or_used` (expired/replayed/other device),
-`409 secret_already_issued`, `409 legacy_registration_closed` (registration of
-pre-1.0 devices closes on a configured date; the challenge is not consumed, and
-the app handles it like `secret_already_issued`: it starts over with a new
-device id), `503 attestation_unconfigured` (server missing
+`409 secret_already_issued` (this id can't be registered; the challenge is not
+consumed, and the app starts over with a new device id. Registration of pre-1.0
+devices closes on a configured date, with this same answer), `503 attestation_unconfigured` (server missing
 `ATTEST_APP_ID`). Development-signed (Xcode) builds attest in Apple's sandbox
 and are rejected unless the server sets `ATTEST_ALLOW_DEVELOPMENT=1`;
 TestFlight/App Store builds always work. Both bootstrap routes are rate-limited

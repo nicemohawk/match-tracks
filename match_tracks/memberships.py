@@ -650,7 +650,9 @@ def issue_device_secret(identifier):
         return jsonify({'reason': 'secret_already_issued'}), 409
     is_legacy_device = legacy_registration.known_to_server(device_id)
     if is_legacy_device and legacy_registration.registration_closed():
-        return jsonify({'reason': 'legacy_registration_closed'}), 409
+        # The same answer as for an id that is taken; only the log tells them apart.
+        current_app.logger.info('registration closed for pre-1.0 device %s', device_id)
+        return jsonify({'reason': 'secret_already_issued'}), 409
 
     body = json_object()
     key_id, verified, attestation_denial = _verified_attestation(device_id, body)

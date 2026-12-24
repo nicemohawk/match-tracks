@@ -13,6 +13,12 @@ StoreKit receipts travel in request headers/bodies, and Apple only delivers App
 Store Server Notifications to `https://`. Do not deploy (or point a build at the
 backend) until the host terminates TLS; every verify step below uses `https://`.
 
+**Precondition: the app no longer sends an API key.** An app route answers `426`
+to a request with an API key and no device secret, so the 1.0 build must be made
+from an app `master` that contains
+`61f8afcefc0d040b6685643410cfdba00304e276` (key removed, every request tested, and
+a CI rule that keeps it out).
+
 ## Pre-deploy data steps (one maintenance window, web scaled to zero)
 These run against prod Mongo **before** the new build serves traffic; the new
 code creates unique indexes on first use and would fail on existing duplicates.
