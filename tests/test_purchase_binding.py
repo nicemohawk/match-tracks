@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 
-from match_tracks.models import AuditLog, DeviceSecret
+from match_tracks.models import AuditLog, DeviceSecret, RefusedReceipt
 from tests.conftest import ensure_device_secret
 from tests.helpers import new_uuid
 from tests.test_entitlements_v4 import (NOW, captain_of_new_team, entitlement_for,
@@ -72,13 +72,30 @@ def test_conflicting_token_on_same_original_transaction_is_409(client):
     assert row.device_id == device and row.app_account_token == device
 
 
-def test_row_moved_by_operator_can_be_claimed_back_by_token_owner(client, admin_headers):
+def test_row_moved_by_operator_goes_back_only_when_an_operator_moves_it_again(
+        client, admin_headers):
     purchaser, other = new_uuid(), new_uuid()
+
+    def move_payer(device_id):
+        assert client.post(f'/operator/entitlements/{CONNECTED}/payer', headers=admin_headers,
+                           json={'device_id': device_id, 'reason': 'support case'}
+                           ).status_code == 200
+
     submit_receipt(client, purchaser)
-    client.post(f'/operator/entitlements/{CONNECTED}/payer',
-                json={'device_id': other, 'reason': 'support case'}, headers=admin_headers)
+    move_payer(other)
+    refused = submit_receipt(client, purchaser, signed=NOW + timedelta(minutes=1))
+    assert (refused.status_code, refused.get_json()) == (403, {'reason': 'account_token_mismatch'})
     assert entitlement_for().device_id == other
-    assert submit_receipt(client, purchaser, signed=NOW + timedelta(minutes=1)).status_code == 200
+    # Recorded, so support can see the purchaser's claim and undo a wrong move.
+    assert RefusedReceipt.objects.get().device_id == purchaser
+    assert submit_receipt(client, other, token=purchaser,
+                          signed=NOW + timedelta(minutes=2)).status_code == 200
+
+    move_payer(purchaser)
+    assert submit_receipt(client, purchaser, signed=NOW + timedelta(minutes=3)).status_code == 200
+    # As if never moved: erased and reinstalled with the same id, it can restore.
+    client.delete(f'/devices/{purchaser}', headers=headers_for(purchaser))
+    assert submit_receipt(client, purchaser, signed=NOW + timedelta(minutes=4)).status_code == 200
     assert entitlement_for().device_id == purchaser
 
 

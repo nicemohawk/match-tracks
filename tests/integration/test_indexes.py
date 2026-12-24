@@ -12,7 +12,8 @@ from pymongo.errors import DuplicateKeyError
 
 from match_tracks.models import (AuditLog, CaptainRecovery, CommunityField, DeviceChallenge,
                                  DeviceSecret, DeviceTeamMembership, Entitlement,
-                                 IdempotencyRecord, JoinDecline, JoinRequest, Match)
+                                 IdempotencyRecord, JoinDecline, JoinRequest, Match,
+                                 RefusedReceipt)
 from tests.integration.conftest import _document_classes
 
 pytestmark = pytest.mark.integration
@@ -38,6 +39,7 @@ def find_index(document_class, key_fields):
     (IdempotencyRecord, ('scope', 'key'), False),
     (Entitlement, ('original_transaction_id',), True),
     (CaptainRecovery, ('open_team_code',), True),
+    (RefusedReceipt, ('device_id', 'original_transaction_id', 'reason'), False),
 ])
 def test_declared_unique_indexes_exist_on_the_server(document_class, key_fields, sparse):
     definition = find_index(document_class, key_fields)
@@ -111,6 +113,7 @@ EXPECTED_TTL = {
     AuditLog: ('created_at', 90 * DAY),
     IdempotencyRecord: ('created_at', DAY),
     CaptainRecovery: ('first_confirmed_at', 90 * DAY),
+    RefusedReceipt: ('refused_at', 90 * DAY),
 }
 
 

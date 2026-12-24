@@ -333,8 +333,8 @@ class Entitlement(db.Document):
     # purchasing device id, so only that device may link the row via a receipt.
     app_account_token = db.StringField(null=True)
     claimed_without_token = db.BooleanField(default=False)  # legacy purchase, first submitter won
-    # How the payer last moved: 'transfer' (proof of the old device's secret,
-    # so the token's device may not claim it back) or 'operator'.
+    # How the payer last moved away from the token's device, which then may not
+    # claim it back: 'transfer' (proof of the old device's secret) or 'operator'.
     payer_moved_by = db.StringField(null=True)
     # Set when the payer, or the device its token named, erased its data: the
     # row keeps only Apple's subscription state and never stores a token again.
@@ -349,6 +349,23 @@ class Entitlement(db.Document):
     updated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
     source = db.StringField(null=True)  # None: App Store | legacy_complimentary
+
+
+class RefusedReceipt(db.Document):
+    """A correctly signed receipt refused because the subscription is another
+    device's: one row per subscription, device and reason, with the latest time.
+
+    An operator needs one from the requesting phone before moving a payer. Rows
+    expire 90 days after the latest refusal.
+    """
+    meta = {'collection': 'refused_receipts',
+            'indexes': [{'fields': ['device_id', 'original_transaction_id', 'reason'],
+                         'unique': True},
+                        {'fields': ['refused_at'], 'expireAfterSeconds': 60 * 60 * 24 * 90}]}
+    original_transaction_id = db.StringField(required=True)
+    device_id = db.StringField(required=True)
+    reason = db.StringField(required=True)
+    refused_at = db.DateTimeField(required=True)
 
 
 class AppStoreNotification(db.Document):

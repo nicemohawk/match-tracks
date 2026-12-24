@@ -143,9 +143,23 @@ must not be in `API_TOKENS`, where it would be an operator (admin) key.
   untouched; the server accepts it for the new payer).
 - **No old secret, or a token-less purchase claimed by the wrong device:** operator
   only, `POST /operator/entitlements/<original_transaction_id>/payer`
-  `{device_id, reason}` with an admin `Authorization: APIKey`. Audited as
+  `{device_id, reason, dry_run?}` with an admin `Authorization: APIKey`. Audited as
   `subscription_payer_reassigned`; the team is detached if the new payer cannot
-  manage it. Device credentials get 401.
+  manage it. Device credentials get 401. As after a transfer, the previous device can
+  no longer reclaim the subscription with a receipt (`403 account_token_mismatch`);
+  only another operator move undoes it. If the new payer then erases its data, no
+  receipt can restore the subscription either; an operator sets the payer. Moving it
+  back to the device that bought it lifts both. Returns `{dry_run,
+  original_transaction_id, previous_device_id, device_id, team_code, detaches_team, refused_receipts: [{reason, refused_at}]}`;
+  with `dry_run: true` nothing is written and `team_code` is what it would become.
+- **Refused receipts are recorded.** When a receipt with a valid Apple signature gets
+  `403 account_token_mismatch`, `403 subscription_claimed` or
+  `409 account_token_conflict`, the server keeps the subscription's
+  `originalTransactionId`, the device, the reason and the latest time. Support needs
+  that record from the new phone before moving a payer, so on a new phone the app
+  should send the receipt when the user restores purchases, even though it is refused.
+  The answers are unchanged. The device's export lists them as `refused_receipts`:
+  `[{original_transaction_id, reason, refused_at}]`.
 - Export rows include `app_account_token`.
 - A Team subscription auto-attaches when the payer captains or owns exactly one
   team. Otherwise the app attaches it with
@@ -629,3 +643,4 @@ invalid_member_id|reason_required|invalid_dry_run|invalid_force`.
 |---|---|---|---|---|
 | `last_seen` | the time of the device's last authenticated request, written at most once an hour; for a captain also from when a recovery made the server record the next one | as long as the device exists | yes, `last_seen` | yes |
 | Captain recoveries | team, the waiting phone's device and `member_id`, when it asked to join, who confirmed and when, the captain's objection, when and why it closed | 90 days after the first confirmation | yes, `captain_recoveries` (the device's own part) | yes: its own recoveries, its confirmations, its objection |
+| Refused receipts | the subscription's `originalTransactionId`, the device that sent the receipt, the reason and the latest time | 90 days after the latest refusal | yes, `refused_receipts` | yes |
