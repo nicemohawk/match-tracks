@@ -204,7 +204,7 @@ def delete_device_data(device_id):
 
     deletion_id = str(uuid_module.uuid4())
     current_app.logger.warning(
-        'device data deletion: device=%s deletion_id=%s (backups purge within 30 days)',
+        'device data deletion: device=%s deletion_id=%s',
         normalized_device_id, deletion_id)
 
     return jsonify({'deletion_id': deletion_id,

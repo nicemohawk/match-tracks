@@ -733,7 +733,8 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
      work with the separate operator key from section 1. If that key is the same
      one, first create a new operator key as in section 1.
   2. CloudKit dashboard → public database → delete the record `default` (its
-     field `apiKey` is the key build 18 reads).
+     field `apiKey` is the key build 18 reads) in **both** environments,
+     Development and Production.
   3. Drop the key from `API_TOKENS` by setting it to the operator key alone, in
      a shell on the dokku host (this restarts the app):
      ```
