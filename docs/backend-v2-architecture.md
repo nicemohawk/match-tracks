@@ -140,7 +140,7 @@ config `RATE_LIMIT_LIVE_PER_MINUTE`), `'comment'` (default 10/min,
   DeviceTeamMembership rows, Player row, legacy Device document (embedded sessions/fields go
   with it), Entitlements. Respond 202 `{"deletion_id": <uuid4>, "deleted_team_events": <int>}`
   (S01-3: count of the device's MatchEvents on team timelines); log at warning level.
-  Retention: backups purge within 30 days (documented, not enforced in code). Never rate-limit.
+  No backup retention is claimed: see the backup items in `DEPLOY_RUNBOOK.md`. Never rate-limit.
 - Team creation (existing sessions ingest) accepts optional `team_requires_consent` bool? NO —
   requires_consent is set only when a Team row is explicitly created via
   `POST /teams` (NEW, Agent C in privacy.py or memberships.py): body `{"code", "name"?,
