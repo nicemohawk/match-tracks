@@ -423,7 +423,9 @@ pre-deploy window and always with `--no-restart`: `config:set` and
 window would bring PR #14 back up against migrated rows. The new values take
 effect when the new build starts (window item 7).
 
-**`API_TOKENS` holds the operator key, a secret.** Create the key in your
+**`API_TOKENS` holds the operator key, a secret. Create a new one for this
+deploy**, not the key build 18 reads from CloudKit: the command below replaces it,
+and no app needs a key in this build. Create the key in your
 password manager (at least 32 characters, e.g. 32 random bytes URL-safe
 base64; prod refuses to boot on a shorter key) and paste it at a hidden
 prompt, so it is not in your shell history, on screen or in the commands
@@ -727,8 +729,8 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
   restarts the app) **before** the old one passes. Set after it, a later date
   reopens registration for every pre-1.0 device that has not registered, and
   does not help a device whose app has already started over with a new id.
-- **After the closing date, once build 18 is retired** (expired in TestFlight,
-  no tester still on it), retire its key, in this order:
+- **After the closing date, once build 18 is retired** (no tester still has it;
+  it was installed from Xcode, so it doesn't expire like a TestFlight build), retire its key, in this order:
   1. Make sure no operator uses that key: every operator request and script must
      work with the separate operator key from section 1. If that key is the same
      one, first create a new operator key as in section 1.
