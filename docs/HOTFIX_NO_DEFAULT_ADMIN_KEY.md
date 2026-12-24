@@ -95,6 +95,23 @@ old key. The 2019 app treats both alike.
 testers more time to restart the app; a shorter one retires the old key sooner.
 Suggested: 48 hours with the extra commit, 7 days without it.
 
+## Which CloudKit record the installed app reads
+
+CloudKit has two separate databases, Development and Production, and an app reads
+only one. Build 18 was installed from Xcode and doesn't name one, so it most
+likely reads **Development**. A change made only in Production would then reach no
+phone.
+
+- Look at the record in the public database of **both** environments. Change it in
+  the one the installed build uses: Development is expected; both if unsure.
+- While both keys are accepted, a working app doesn't show which key it uses. The
+  only proof is dropping the old key. So restart your own phone as described
+  above, drop the old key, and check that the Team tab loads and an upload goes
+  through. If not, put both keys back at once (`config:set` with `$BOTH`) and look
+  at the record again. Do this with the extra commit deployed: without it, a phone
+  that still has the old key clears its saved season.
+- Once build 18 is retired, delete the record from both environments.
+
 ## Check the server first (read-only)
 
 Do both checks before the sequence, from a shell on the dokku host (the quoting
@@ -144,8 +161,9 @@ BOTH=$(printf '{"%s":"operator","hi-bob":"legacy"}' "$KEY" | base64 | tr -d '\n'
 ONLY=$(printf '{"%s":"operator"}' "$KEY" | base64 | tr -d '\n')
 ssh dokku@service.nicemohawk.com config:set --encoded --no-restart match-tracks API_TOKENS="$BOTH"
 git push dokku fix/claude_cli_hotfix-admin-key-only:refs/heads/main   # deploy; both keys work
-# CloudKit dashboard → public DB → record "default" → field "apiKey" → set to $KEY.
+# CloudKit dashboard → the right environment (above) → public DB → record "default" → field "apiKey" → set to $KEY.
 # Message the testers (above) and wait until every install has been restarted as described there.
+# Keep this shell open: $BOTH puts the old key back if your own phone fails the check above.
 ssh dokku@service.nicemohawk.com config:set --encoded match-tracks API_TOKENS="$ONLY"   # drops hi-bob, restarts
 curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Authorization: APIKey hi-bob' -H 'Content-Type: application/json' -d '{}' https://match-tracks.service.nicemohawk.com/devices/   # expect 401
 printf 'Authorization: APIKey %s\n' "$KEY" > /tmp/hotfix-auth && chmod 600 /tmp/hotfix-auth
