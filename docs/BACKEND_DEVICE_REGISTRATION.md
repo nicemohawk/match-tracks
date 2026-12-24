@@ -583,7 +583,7 @@ phone until the subscription has moved to the new one:** erasure detaches a plan
 phone pays for.
 
 **The old phone is gone.** Support makes the new phone captain, 72 hours or more after
-a teammate has confirmed it (`SUPPORT_RECOVERY.md`). Times are UTC with a `Z`.
+a teammate has confirmed it. Times are UTC with a `Z`.
 
 1. **The waiting phone** shows its own `member_id`, from the `202` or from its `pending`
    row in `GET /devices/<id>/teams`. That row's `earliest_action_at` is the first

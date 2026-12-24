@@ -1,5 +1,5 @@
 """Signed receipts refused because the subscription is another device's, and the
-operator payer route that shows them (docs/SUPPORT_RECOVERY.md)."""
+operator payer route that shows them."""
 
 from datetime import timedelta
 

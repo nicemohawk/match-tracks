@@ -375,7 +375,7 @@ refused). PR #14 does not read the section 1 config, so that can stay.
   `{"name": "Team 1", "reason": "..."}` (or `{"archived": true}`). The change is
   audit-logged and locks that field against owner/captain edits; lift with
   `{"unlock_name": true}` / `{"archived": false}`.
-- **A captain's old phone is gone:** follow `SUPPORT_RECOVERY.md`.
+- **A captain's old phone is gone:** follow the support procedure (kept outside this repo).
 
 Prod today accepts only the built-in `hi-bob` admin key, so the shared key the
 current iOS build fetches from CloudKit **is `hi-bob`**. After this deploy, an

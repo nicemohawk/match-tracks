@@ -189,7 +189,7 @@ def _captain_possibly_seen(asked_at, captain_last_seen):
                 and captain_last_seen <= asked_at < captain_last_seen + LAST_SEEN_INTERVAL)
 
 
-# OPERATOR captain recovery (admin APIKey only; docs/SUPPORT_RECOVERY.md)
+# OPERATOR captain recovery (admin APIKey only)
 @team_admin_blueprint.route('/operator/teams/<code>/captain', methods=['POST'])
 @auth.login_required
 @rate_limited('write')

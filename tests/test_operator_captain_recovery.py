@@ -1,4 +1,4 @@
-"""Captain recovery (docs/SUPPORT_RECOVERY.md): teammates confirm, the captain may
+"""Captain recovery : teammates confirm, the captain may
 object, and an operator changes the captain with POST /operator/teams/<code>/captain.
 """
 
@@ -547,7 +547,7 @@ def test_the_team_subscription_is_shown_and_not_changed(recovery):
 
 
 def test_leaving_keeps_the_team_plan_and_erasing_detaches_it(recovery):
-    """What docs/SUPPORT_RECOVERY.md says when the old phone still works."""
+    """What the support procedure says when the old phone still works."""
     grant_team_features(recovery.code, device_id=recovery.captain_device)
     headers = _headers(recovery.captain_device)
     recovery.client.post(f'/teams/{recovery.code}/requests/{recovery.member_id}',

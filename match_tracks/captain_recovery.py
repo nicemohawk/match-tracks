@@ -2,7 +2,7 @@
 
 A ``CaptainRecovery`` opens with the first confirmation. The captain is told and
 may object; an operator acts on it no earlier than ``CONFIRMATION_WAIT`` later
-(``POST /operator/teams/<code>/captain``, docs/SUPPORT_RECOVERY.md).
+(``POST /operator/teams/<code>/captain``).
 """
 
 from datetime import datetime, timedelta
