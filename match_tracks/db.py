@@ -33,6 +33,15 @@ def init_app(app):
     mongoengine.connect(**settings)
 
 
+def update_if_present(document, **changes):
+    """Store ``changes`` on a loaded document; False when its row is gone by now.
+
+    ``save()`` would insert such a row again, holding only the changed fields.
+    """
+    return bool(type(document).objects(pk=document.pk).update_one(
+        **{f'set__{name}': value for name, value in changes.items()}))
+
+
 def first_or_404(queryset):
     """First document, or abort(404) — flask-mongoengine parity."""
     document = queryset.first()

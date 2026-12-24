@@ -6,11 +6,12 @@ handling. mongomock cannot interleave writes, so none of this is covered there.
 """
 
 from collections import Counter
+from datetime import datetime, timedelta
 
 import pytest
 
-from match_tracks.models import (DeviceSecret, DeviceTeamMembership, Entitlement,
-                                 IdempotencyRecord, JoinRequest, Team)
+from match_tracks.models import (AuditLog, DeviceSecret, DeviceTeamMembership, Entitlement,
+                                 IdempotencyRecord, JoinRequest, Player, Team)
 from tests.helpers import create_team, new_uuid
 from tests.test_entitlements_v4 import TEAM_YEARLY, transaction_jws
 
@@ -56,6 +57,27 @@ def test_secret_issuance_race_has_one_winner(run_in_parallel):
     assert DeviceSecret.objects(device_id=device_id).count() == 1
     winner = next(response for response in responses if response.status_code == 201)
     assert winner.get_json()['secret']
+
+
+def test_pre_1_0_devices_register_until_the_closing_date(run_in_parallel, app, monkeypatch):
+    early, late = new_uuid(), new_uuid()
+    for device_id in (early, late):
+        Player(device_id=device_id).save()
+
+    def race_to_register(device_id, closes_in):
+        monkeypatch.setitem(app.config, 'LEGACY_REGISTRATION_CLOSES_AT',
+                            datetime.utcnow() + closes_in)
+        return status_counts(run_in_parallel([
+            lambda client: client.post(f'/devices/{device_id}/secret', json={'key_id': 'key'},
+                                       headers={'X-Device-ID': device_id})
+            for _ in range(RACERS)]))
+
+    assert race_to_register(early, timedelta(hours=1)) == {201: 1, 409: RACERS - 1}
+    assert race_to_register(late, timedelta(0)) == {409: RACERS}
+
+    assert list(DeviceSecret.objects.scalar('device_id')) == [early]
+    audited = AuditLog.objects(action='legacy_device_registered')
+    assert list(audited.scalar('subject_device_id')) == [early]  # the winner alone
 
 
 def test_same_device_joining_concurrently_files_one_pending_request(

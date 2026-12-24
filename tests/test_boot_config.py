@@ -11,13 +11,15 @@ import pytest
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 PROD_REQUIRED = ('ATTEST_APP_ID', 'ATTEST_APPLE_ROOT_CERTS_PATH',
-                 'ENTITLEMENT_APPLE_ROOT_CERTS_PATH', 'APPLE_APP_ID_PREFIX', 'APP_STORE_URL')
+                 'ENTITLEMENT_APPLE_ROOT_CERTS_PATH', 'APPLE_APP_ID_PREFIX', 'APP_STORE_URL',
+                 'LEGACY_REGISTRATION_CLOSES_AT')
 
 
 def _boot(environment, program='import match_tracks'):
     clean = {name: value for name, value in os.environ.items()
              if not name.startswith(('ATTEST_', 'ENTITLEMENT_', 'APPLE_', 'APP_STORE', 'DEV_'))
-             and name not in ('ENV', 'API_TOKENS', 'MONGO_URL', 'TRUSTED_PROXY_COUNT')}
+             and name not in ('ENV', 'API_TOKENS', 'MONGO_URL', 'TRUSTED_PROXY_COUNT',
+                              'LEGACY_REGISTRATION_CLOSES_AT')}
     clean.update(environment, PYTHONPATH=str(REPO_ROOT))
     return subprocess.run([sys.executable, '-c', program], cwd=REPO_ROOT, env=clean,
                           capture_output=True, text=True, timeout=60)
@@ -54,6 +56,7 @@ def prod_environment(tmp_path):
         'APPLE_APP_ID_PREFIX': 'ABCDE12345',
         'APP_STORE_URL': 'https://apps.apple.com/app/matchtracker/id1234567890',
         'TRUSTED_PROXY_COUNT': '1',
+        'LEGACY_REGISTRATION_CLOSES_AT': '2027-01-20',
     }
 
 
@@ -86,6 +89,53 @@ def test_prod_refuses_to_boot_without_each_required_key(prod_environment, missin
     result = _boot(prod_environment)
     assert result.returncode != 0
     assert 'RuntimeError' in result.stderr and missing in result.stderr
+
+
+@pytest.mark.parametrize('value', ('soon', '2027-13-01', ' '))
+def test_prod_refuses_to_boot_with_a_bad_legacy_closing_date(prod_environment, value):
+    prod_environment['LEGACY_REGISTRATION_CLOSES_AT'] = value
+    result = _boot(prod_environment)
+    assert result.returncode != 0
+    assert 'LEGACY_REGISTRATION_CLOSES_AT' in result.stderr
+
+
+def _date_in(days):
+    return (datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(days=days)).isoformat()
+
+
+@pytest.mark.parametrize('days, exit_code, message', (
+    (30, 0, '30 day(s) remaining'), (-365, 1, 'the date is in the past'),
+    (61, 1, 'more than 60 days ahead')))
+def test_the_check_command_judges_the_closing_date(prod_environment, days, exit_code, message):
+    prod_environment['LEGACY_REGISTRATION_CLOSES_AT'] = _date_in(days)
+    result = _boot(prod_environment,
+                   'from match_tracks.check_registration_date import main; main()')
+    assert result.returncode == exit_code, result.stderr
+    assert message in (result.stderr if exit_code else result.stdout)
+    assert 'LEGACY_REGISTRATION_CLOSES_AT is 20' in result.stdout
+
+
+@pytest.mark.parametrize('days, warning', (
+    (30, None), (-1, 'the date is in the past'), (61, 'more than 60 days ahead')))
+def test_prod_boots_and_logs_the_closing_date_even_after_it(prod_environment, days, warning):
+    prod_environment['LEGACY_REGISTRATION_CLOSES_AT'] = _date_in(days)
+    result = _boot(prod_environment)
+    assert result.returncode == 0, result.stderr
+    [line] = [line for line in result.stdout.splitlines() if 'LEGACY_REGISTRATION' in line]
+    assert f'{max(days, 0)} day(s) remaining' in line
+    assert ('WARNING' in line) is bool(warning) and (warning or '') in line
+
+
+@pytest.mark.parametrize('value, expected', (
+    ('2027-01-20', '2027-01-20 00:00:00'), ('2027-01-20T12:30:00Z', '2027-01-20 12:30:00'),
+    ('2027-01-20T12:30:00+02:00', '2027-01-20 10:30:00'), ('2027-01-20T12:30', '2027-01-20 12:30:00')))
+def test_the_legacy_closing_date_is_read_as_utc(prod_environment, value, expected):
+    prod_environment['LEGACY_REGISTRATION_CLOSES_AT'] = value
+    result = _boot(prod_environment, (
+        'from match_tracks import app; print(app.config["LEGACY_REGISTRATION_CLOSES_AT"])'))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().endswith(expected)
 
 
 @pytest.mark.parametrize('path_key', ('ATTEST_APPLE_ROOT_CERTS_PATH',

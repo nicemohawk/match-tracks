@@ -8,6 +8,7 @@ identity exposed about a teammate — never a device id), a ``role``
 and a per-device secret.
 """
 
+import json
 import secrets
 import string
 import uuid as uuid_module
@@ -16,10 +17,11 @@ from datetime import datetime, timedelta
 from flask import Blueprint, current_app, g, jsonify, request
 from mongoengine import NotUniqueError
 
-from match_tracks import attest, join_rate
+from match_tracks import attest, join_rate, legacy_registration
 from match_tracks.auth import (auth, bootstrap_device_denial, current_principal,
                               device_auth_required, effective_device_id,
                               hash_device_secret)
+from match_tracks.db import update_if_present
 from match_tracks.json_body import json_object
 from match_tracks.models import (AuditLog, DeviceChallenge, DeviceSecret,
                                  DeviceTeamMembership, JoinDecline, JoinRequest,
@@ -256,22 +258,18 @@ def ensure_team_roles(team_code):
         return
     for membership in active:
         if not membership.member_id:
-            membership.member_id = str(uuid_module.uuid4())
             try:
-                membership.save()
+                update_if_present(membership, member_id=str(uuid_module.uuid4()))
             except NotUniqueError:  # astronomically unlikely uuid clash
-                membership.member_id = str(uuid_module.uuid4())
-                membership.save()
+                update_if_present(membership, member_id=str(uuid_module.uuid4()))
     captains = [membership for membership in active if membership.role == 'captain']
     if not captains:
-        active[0].role = 'captain'
-        active[0].save()
+        update_if_present(active[0], role='captain')
     elif len(captains) > 1:
         keep = min(captains, key=lambda m: (m.joined_at or datetime.min))
         for membership in captains:
             if membership.id != keep.id:
-                membership.role = 'player'
-                membership.save()
+                update_if_present(membership, role='player')
 
 
 def reassign_captain(team_code):
@@ -289,6 +287,10 @@ def hand_ownership_to_captain(team_code, departed_device_id):
         team_code=team_code, role='captain', removed_at=None).first()
     Team.objects(code=team_code, owner_device_id=departed_device_id.lower()).update_one(
         set__owner_device_id=captain.device_id if captain else None)
+    # The captain may have left or been erased since: then it passes on again.
+    if captain and active_membership(captain.device_id, team_code) is None:
+        reassign_captain(team_code)
+        hand_ownership_to_captain(team_code, captain.device_id)
 
 
 # --- authorization gates (app routes only; admin keys never reach these) ----
@@ -646,6 +648,11 @@ def issue_device_secret(identifier):
     device_id = str(identifier).lower()
     if DeviceSecret.objects(device_id=device_id).first() is not None:
         return jsonify({'reason': 'secret_already_issued'}), 409
+    is_legacy_device = legacy_registration.known_to_server(device_id)
+    if is_legacy_device and legacy_registration.registration_closed():
+        # The same answer as for an id that is taken; only the log tells them apart.
+        current_app.logger.info('registration closed for pre-1.0 device %s', device_id)
+        return jsonify({'reason': 'secret_already_issued'}), 409
 
     body = json_object()
     key_id, verified, attestation_denial = _verified_attestation(device_id, body)
@@ -668,6 +675,16 @@ def issue_device_secret(identifier):
         if DeviceSecret.objects(device_id=device_id).first() is None:
             return jsonify({'reason': 'attest_key_already_registered'}), 409
         return jsonify({'reason': 'secret_already_issued'}), 409
+    if is_legacy_device:  # only the request whose insert won gets here
+        try:
+            log_audit(None, 'legacy_device_registered', subject_device_id=device_id,
+                      detail=json.dumps({'attest_key_id': key_id,
+                                         'app_version': verified.bundle_version}))
+        except Exception:
+            # The device never sees this secret: withdraw it, so that it can register again.
+            DeviceSecret.objects(device_id=device_id,
+                                 secret_hash=hash_device_secret(secret)).delete()
+            raise
     return jsonify({'secret': secret}), 201
 
 
@@ -689,7 +706,8 @@ def rotate_device_secret(identifier):
     new_secret = secrets.token_urlsafe(32)
     record.secret_hash = hash_device_secret(new_secret)
     record.rotated_at = datetime.utcnow()
-    record.save()
+    # An erasure that has begun must stay possible to finish with the old secret.
+    record.save(save_condition={'device_id': record.device_id, 'erasing_at': None})
     return jsonify({'secret': new_secret}), 200
 
 
@@ -702,10 +720,8 @@ def revoke_device_secret(identifier):
     if not (principal and principal.get('admin')):
         return jsonify({'reason': 'admin_required'}), 403
     record = DeviceSecret.objects(device_id=str(identifier).lower()).first()
-    if record is None:
+    if record is None or not update_if_present(record, revoked_at=datetime.utcnow()):
         return jsonify({'reason': 'no_secret_issued'}), 404
-    record.revoked_at = datetime.utcnow()
-    record.save()
     log_audit(None, 'device_secret_revoked', subject_device_id=record.device_id,
               detail='admin:%s' % (current_app.config.get('API_TOKENS') or {}).get(
                   principal.get('key'), 'admin'))

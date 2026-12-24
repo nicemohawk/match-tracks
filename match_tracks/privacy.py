@@ -7,14 +7,16 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine import NotUniqueError
+from mongoengine.errors import SaveConditionError
 
 from match_tracks import field_service, payload_limits, seeding
-from match_tracks.auth import device_auth_required, effective_device_id
+from match_tracks.auth import (device_auth_required, effective_device_id,
+                               erasure_auth_required)
 from match_tracks.json_body import json_object
 from match_tracks.memberships import (active_membership, actor_denial,
                                        effective_join_policy,
                                        generate_unique_team_code, log_audit, team_code_pair)
-from match_tracks.models import (CommunityField, ContentReport, Device, DeviceBlock,
+from match_tracks.models import (AuditLog, CommunityField, ContentReport, Device, DeviceBlock,
                                  DeviceSchema, DeviceSecret, DeviceTeamMembership,
                                  Entitlement, IdempotencyRecord, JoinDecline,
                                  JoinRequest,
@@ -73,7 +75,7 @@ def record_consent(identifier):
     player = Player.objects(device_id=device_id).first() or Player(device_id=device_id)
     player.consent_acknowledged_at = datetime.utcnow()
     player.updated_at = datetime.utcnow()
-    player.save()
+    player.save(save_condition={'device_id': device_id})  # never revives an erased row
 
     return jsonify({
         'acknowledged_at': player.consent_acknowledged_at.strftime(TIMESTAMP_FORMAT),
@@ -174,16 +176,115 @@ def _team_json(team):
 # DELETE a device and everything it contributed (compliance path — never
 # rate-limited: an exhausted write bucket must not drop an erasure request)
 @privacy_blueprint.route('/devices/<device_id>', methods=['DELETE'])
-@device_auth_required
+@erasure_auth_required
 def delete_device_data(device_id):
+    """Erase the device. Interrupted at any point, it can be sent again.
+
+    The secret is marked first, which refuses the device's other requests, and
+    deleted last, after the audit entry.
+    """
     denial = actor_denial(device_id)
     if denial:
         return denial
 
     normalized_device_id = str(device_id).lower()
+    secret = DeviceSecret.objects(device_id=normalized_device_id)
+    secret.filter(erasing_at=None).update_one(set__erasing_at=datetime.utcnow())
+    erasing_since = secret.scalar('erasing_at').first() or datetime.utcnow()
 
-    Match.objects(device_id=normalized_device_id).delete()
+    # Counted so the app can state how many shared-timeline entries went.
+    deleted_team_events = MatchEvent.objects(
+        device_id=normalized_device_id, team_code__nin=[None, '']).count()
+    erase_device_records(normalized_device_id, erasing_since)
 
+    # AuditLog rows that carry this device id (actor/subject) are kept on purpose:
+    # they are the operator audit trail and expire on their own after 90 days (TTL).
+    _audit_erasure_once(erasing_since, normalized_device_id, None, 'device_deleted')
+    secret.filter(erasing_at__ne=None).delete()
+
+    deletion_id = str(uuid_module.uuid4())
+    current_app.logger.warning(
+        'device data deletion: device=%s deletion_id=%s',
+        normalized_device_id, deletion_id)
+
+    return jsonify({'deletion_id': deletion_id,
+                    'deleted_team_events': deleted_team_events}), 202
+
+
+def erase_device_records(device_id, erasing_since):
+    """Remove everything stored about ``device_id`` except its secret and audit rows.
+
+    Every step finds its rows by what is still stored, and changes last what
+    another step needs to find them, so it can stop anywhere and run again.
+    """
+    _erase_team_footprint(device_id)
+    _erase_field_contributions(device_id)
+    _unlink_subscriptions(device_id, erasing_since)
+    for records in _records_of_device(device_id):
+        records.delete()
+
+
+def _records_of_device(device_id):
+    """The rows an erasure deletes whole, in order. A new collection goes here."""
+    return [
+        Match.objects(device_id=device_id),
+        MatchEvent.objects(device_id=device_id),
+        # No tombstone: that kept the comment's body and its author's id.
+        MatchComment.objects(author_device=device_id),
+        ContentReport.objects(reporter_device_id=device_id),
+        IdempotencyRecord.objects(scope='device:%s' % device_id),
+        LiveStatus.objects(device_id=device_id),
+        SeedRequest.objects(device_id=device_id),
+        JoinRequest.objects(device_id=device_id),
+        JoinDecline.objects(device_id=device_id),
+        Player.objects(device_id=device_id),
+        Device.objects(vendor_identifier=device_id),
+        DeviceTeamMembership.objects(device_id=device_id),
+        # After the memberships: ``create_block`` re-checks those once it has stored a row.
+        DeviceBlock.objects(blocker_device_id=device_id),
+        DeviceBlock.objects(blocked_device_id=device_id),
+    ]
+
+
+def _audit_erasure_once(erasing_since, device_id, team_code, action, detail=None):
+    """``log_audit``, unless an earlier attempt at the same erasure wrote the entry."""
+    if AuditLog.objects(action=action, team_code=team_code, subject_device_id=device_id,
+                        created_at__gte=erasing_since).first() is None:
+        log_audit(team_code, action, subject_device_id=device_id, detail=detail)
+
+
+def _erase_team_footprint(device_id):
+    """Take the device off its teams (V3 §7): lineup slots, next-match entries,
+    lineup authorship, captaincy, ownership and the reports about its members.
+
+    The membership rows are only marked removed: they name the teams and member
+    ids for a second attempt, until ``_records_of_device`` deletes them.
+    """
+    from match_tracks import memberships
+    own_memberships = DeviceTeamMembership.objects(device_id=device_id)
+    own_memberships.update(set__removed_at=datetime.utcnow(), set__role='player')
+    member_ids = [member_id for member_id in own_memberships.scalar('member_id') if member_id]
+    team_codes = own_memberships.distinct('team_code')
+
+    # Reports about this device's members no longer point at anyone.
+    ContentReport.objects(target_id__in=[*member_ids, device_id]).update(set__target_id=None)
+    for model, list_name in ((TeamLineup, 'slots'), (TeamNext, 'entries')):
+        of_device = {'member_id': {'$in': member_ids}}
+        model.objects(__raw__={'_id': {'$in': team_codes}, list_name: {'$elemMatch': of_device}}
+                      ).update(__raw__={'$pull': {list_name: of_device}})
+    TeamLineup.objects(updated_by_device=device_id).update(set__updated_by_device=None)
+    # Teams it owned pass to their new captain, as when an owner leaves.
+    for team_code in team_codes:
+        memberships.reassign_captain(team_code)
+        memberships.hand_ownership_to_captain(team_code, device_id)
+    # Teams it owned without being a member (or left memberless) become unowned.
+    Team.objects(owner_device_id=device_id).update(unset__owner_device_id=True)
+    Team.objects(legacy_member_device_ids=device_id).update(
+        pull__legacy_member_device_ids=device_id)
+
+
+def _erase_field_contributions(normalized_device_id):
+    """Delete the fields only this device observed; unlink it from the others."""
     # A field outline no other device observed may be a private place (a back
     # garden), so it goes, with the alias stubs that point at it (S28-3). One
     # another device also observed is a shared pitch: it stays, unlinked below.
@@ -202,12 +303,16 @@ def delete_device_data(device_id):
         merged_into__in=sole_contributor_field_uuids).scalar('uuid'))
     alias_uuids += CommunityField.objects(
         merged_into__in=reverted_seed_uuids, device_id=normalized_device_id).scalar('uuid')
+    # The images and stubs go first: a second attempt finds them through the fields.
+    seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
+    CommunityField.objects(uuid__in=alias_uuids).delete()
     CommunityField.objects(uuid__in=reverted_seed_uuids).update(
         set__seeded=True, set__contributing_device_ids=[], set__observation_count=0,
         set__confidence=0.25, set__source='community', set__has_trained_observation=False,
         set__trained_observation_count=0, set__outline=None, set__device_id=None,
         set__merged_upload_uuids=[])
-    CommunityField.objects(uuid__in=sole_contributor_field_uuids + alias_uuids).delete()
+    CommunityField.objects(uuid__in=sole_contributor_field_uuids).delete()
+    # Again, for an image requested (and cached) while the fields still existed.
     seeding.delete_cached_imagery(sole_contributor_field_uuids + alias_uuids)
 
     # Shared field observations: decrement counts, keep the merged community geometry.
@@ -222,73 +327,17 @@ def delete_device_data(device_id):
                            else field_service.CONFIDENCE_BASE_INFERRED)
         field.confidence = field_service.compute_confidence(
             confidence_base, field.observation_count)
-        field.save()
+        try:
+            field.save(save_condition={'contributing_device_ids': normalized_device_id})
+        except SaveConditionError:
+            pass  # already unlinked by another attempt
 
-    # The device's own comments go with it (no tombstone: that kept the body
-    # and the author id), and so do its reports and idempotency records.
-    MatchComment.objects(author_device=normalized_device_id).delete()
-    ContentReport.objects(reporter_device_id=normalized_device_id).delete()
-    IdempotencyRecord.objects(scope='device:%s' % normalized_device_id).delete()
     # Leave the community field (merged geometry) but drop the original-uploader link.
     CommunityField.objects(device_id=normalized_device_id).update(set__device_id=None)
-    # Teams it owned pass to their new captain below, as when an owner leaves
-    # (hand_ownership_to_captain after reassign_captain).
-    Team.objects(legacy_member_device_ids=normalized_device_id).update(
-        pull__legacy_member_device_ids=normalized_device_id)
 
-    # V3 §7: clear this device's team footprint — membership, lineup slots,
-    # next-match entries, lineup authorship, pending requests and the device
-    # secret — and hand over captaincy on any team it led.
-    from match_tracks import memberships
-    device_memberships = list(
-        DeviceTeamMembership.objects(device_id=normalized_device_id))
-    member_ids = {m.member_id for m in device_memberships if m.member_id}
-    affected_teams = {m.team_code for m in device_memberships}
 
-    # Reports about this device's members no longer point at anyone.
-    reported_identifiers = list(member_ids | {normalized_device_id})
-    ContentReport.objects(target_id__in=reported_identifiers).update(set__target_id=None)
-
-    LiveStatus.objects(device_id=normalized_device_id).delete()
-    DeviceTeamMembership.objects(device_id=normalized_device_id).delete()
-    # After the memberships: ``create_block`` re-checks those once it has stored a row.
-    DeviceBlock.objects(blocker_device_id=normalized_device_id).delete()
-    DeviceBlock.objects(blocked_device_id=normalized_device_id).delete()
-    JoinRequest.objects(device_id=normalized_device_id).delete()
-    JoinDecline.objects(device_id=normalized_device_id).delete()
-    # Events on a team timeline are counted so the app can state how many
-    # shared-timeline entries the erasure removed.
-    deleted_team_events = MatchEvent.objects(
-        device_id=normalized_device_id, team_code__nin=[None, '']).delete()
-    MatchEvent.objects(device_id=normalized_device_id).delete()
-    SeedRequest.objects(device_id=normalized_device_id).delete()
-    DeviceSecret.objects(device_id=normalized_device_id).delete()
-
-    for team_code in affected_teams:
-        lineup = TeamLineup.objects(team_code=team_code).first()
-        if lineup is not None:
-            kept = [slot for slot in (lineup.slots or [])
-                    if slot.get('member_id') not in member_ids]
-            changed = len(kept) != len(lineup.slots or [])
-            if lineup.updated_by_device == normalized_device_id:
-                lineup.updated_by_device = None
-                changed = True
-            if changed:
-                lineup.slots = kept
-                lineup.save()
-        nxt = TeamNext.objects(team_code=team_code).first()
-        if nxt is not None and nxt.entries:
-            kept_entries = [entry for entry in nxt.entries
-                            if entry.get('member_id') not in member_ids]
-            if len(kept_entries) != len(nxt.entries):
-                nxt.entries = kept_entries
-                nxt.save()
-        memberships.reassign_captain(team_code)
-        memberships.hand_ownership_to_captain(team_code, normalized_device_id)
-    # Teams it owned without being a member (or left memberless) become unowned.
-    Team.objects(owner_device_id=normalized_device_id).update(unset__owner_device_id=True)
-
-    Player.objects(device_id=normalized_device_id).delete()
+def _unlink_subscriptions(normalized_device_id, erasing_since):
+    """Unlink the device's subscriptions from it and from their teams."""
     # The device's subscriptions are unlinked, not deleted: a Team row leaves
     # its team, which loses Team features until a captain attaches another
     # subscription (the App Store subscription itself is Apple's to cancel).
@@ -298,29 +347,14 @@ def delete_device_data(device_id):
     # originalTransactionId for Apple to notify about, so they are deleted.
     for entitlement in Entitlement.objects(device_id=normalized_device_id):
         if entitlement.team_code:
-            log_audit(entitlement.team_code, 'team_subscription_detached',
-                      subject_device_id=normalized_device_id,
-                      detail='device deleted')
+            _audit_erasure_once(erasing_since, normalized_device_id, entitlement.team_code,
+                                'team_subscription_detached', detail='device deleted')
     erased_at = datetime.utcnow()
     Entitlement.objects(device_id=normalized_device_id, original_transaction_id=None).delete()
     Entitlement.objects(device_id=normalized_device_id).update(
         set__device_id=None, set__team_code=None, set__device_erased_at=erased_at)
     Entitlement.objects(app_account_token=normalized_device_id).update(
         set__app_account_token=None, set__device_erased_at=erased_at)
-    Device.objects(vendor_identifier=normalized_device_id).delete()
-
-    # AuditLog rows that carry this device id (actor/subject) are kept on purpose:
-    # they are the operator audit trail and expire on their own after 90 days (TTL).
-    # The audit row is outside the cascade above (it only carries the device id).
-    log_audit(None, 'device_deleted', subject_device_id=normalized_device_id)
-
-    deletion_id = str(uuid_module.uuid4())
-    current_app.logger.warning(
-        'device data deletion: device=%s deletion_id=%s (backups purge within 30 days)',
-        normalized_device_id, deletion_id)
-
-    return jsonify({'deletion_id': deletion_id,
-                    'deleted_team_events': deleted_team_events}), 202
 
 
 # --- data export (GDPR/CCPA access) -----------------------------------------
@@ -410,6 +444,8 @@ def export_device_data(identifier):
         'blocks': blocks,
         'join_requests': join_requests,
         'join_declines': join_declines,
-        'entitlements': [_document_json(entitlement)
-                         for entitlement in Entitlement.objects(device_id=device_id)],
+        'entitlements': [
+            _document_json(entitlement, exclude=(
+                () if entitlement.app_account_token == device_id else ('app_account_token',)))
+            for entitlement in Entitlement.objects(device_id=device_id)],
     })

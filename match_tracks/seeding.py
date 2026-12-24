@@ -24,6 +24,7 @@ from match_tracks.auth import device_auth_required, effective_device_id, is_vali
 from match_tracks.geometry import FittedRect
 from match_tracks.imagery import get_imagery_provider, grid_cell_center
 from match_tracks.json_body import json_object
+from match_tracks.db import update_if_present
 from match_tracks.models import CommunityField, SeedRequest
 from match_tracks.rate_limit import rate_limited
 
@@ -179,8 +180,7 @@ def run_pending_seed_jobs(provider=None):
         mask = provider.line_mask(
             seed_request.latitude, seed_request.longitude, seed_request.radius_m)
         if mask is None:
-            seed_request.status = 'failed'
-            seed_request.save()
+            update_if_present(seed_request, status='failed')
             continue
 
         for rectangle in detect_pitch_rectangles(mask):
@@ -213,8 +213,7 @@ def run_pending_seed_jobs(provider=None):
             ).save()
             fields_created += 1
 
-        seed_request.status = 'completed'
-        seed_request.save()
+        update_if_present(seed_request, status='completed')
 
     return {'processed': processed, 'fields_created': fields_created}
 

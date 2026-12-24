@@ -9,7 +9,7 @@ never do.
 |---|---|---|
 | iOS app (normal) | `X-Device-ID: <UUID>` + `X-Device-Secret: <secret>` | **No `Authorization` header.** |
 | iOS app, legacy build (dev/staging only) | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`, which production refuses to boot with; scoped to that device id, never admin. |
-| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`. Ignored on app routes. |
+| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`, `GET /operator/legacy-devices`. Ignored on app routes. |
 
 `X-Device-ID` must be a hyphenated UUID (any case; iOS `uuidString` is fine),
 else `400 invalid_device_id`.
@@ -29,7 +29,8 @@ else `400 invalid_device_id`.
 **Updating from a build that had no secret.** Register once, the same way, with
 the device id the install already uses. The answer is `201 {secret}`, and the
 device keeps the memberships the deploy migration confirmed, any captaincy, and
-its matches. The app must not mint a new id for such an install. An id registers
+its matches. The app must not mint a new id for such an install, unless it gets
+`409 secret_already_issued`. An id registers
 once: a second phone that has the same id (restored from the same backup) gets
 `409 secret_already_issued`, and the app must start over with a new id. To the server it is a
 new device with no teams. Matches the first phone already uploaded are listed in
@@ -40,7 +41,9 @@ Errors: `400 attestation_required`, `403 attestation_invalid` (body is just
 `{"reason": "attestation_invalid"}`; the verifier's reason is logged server-side
 only, so there is no `detail` key any more),
 `409 challenge_invalid_or_used` (expired/replayed/other device),
-`409 secret_already_issued`, `503 attestation_unconfigured` (server missing
+`409 secret_already_issued` (this id can't be registered; the challenge is not
+consumed, and the app starts over with a new device id. Registration of pre-1.0
+devices closes on a configured date, with this same answer), `503 attestation_unconfigured` (server missing
 `ATTEST_APP_ID`). Development-signed (Xcode) builds attest in Apple's sandbox
 and are rejected unless the server sets `ATTEST_ALLOW_DEVELOPMENT=1`;
 TestFlight/App Store builds always work. Both bootstrap routes are rate-limited
@@ -52,8 +55,9 @@ per IP and per device id.
 | 401 | `device_auth_required` | No secret and no API key |
 | 426 | `upgrade_required` | An `Authorization: APIKey` header and no secret, whatever the key: a pre-1.0 app, which keeps its data and tries again later. 1.0 never sends that header |
 | 403 | `device_secret_invalid` | Wrong secret |
-| 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery) |
+| 403 | `device_secret_revoked` | Operator revoked it; the device is locked out (no self-recovery), except to finish an erasure that had begun |
 | 403 | `not_your_device` | Path device id ≠ authenticated device |
+| 409 | `erasure_in_progress` | The device's erasure has begun. Only `DELETE /devices/<id>` is accepted; send it again if it didn't answer `202`. Also the answer to a request that was running when the erasure began: what it wrote is removed |
 
 A list, object or number where a route expects a string is refused with 400:
 `invalid_team_code` (`POST /devices/<id>/live` `team_code`; a live POST with no
@@ -87,6 +91,28 @@ means the 1500 m default.
 - A lost secret cannot be recovered by the device: rotate needs the current
   secret, and re-issue returns `409 secret_already_issued`. The app starts over
   with a new device id (see "New device id" below for moving a subscription).
+
+## Pre-1.0 devices (operator)
+Registration of pre-1.0 devices closes on `LEGACY_REGISTRATION_CLOSES_AT`, 30
+days after the 1.0 TestFlight build is available to testers; registrations are
+audited. `GET /operator/legacy-devices` (operator key) →
+`{closes_at, closed, days_remaining, registered: [{device_id, registered_at, attest_key_id, app_version|null}], registered_kept_days: 90, unregistered: [{device_id, player_name|null, holds: [{role: captain|owner|subscription, team_code|null, team_name|null}]}]}`.
+`registered` comes from the audit log, whose rows expire after 90 days;
+`app_version` is the attested bundle version. `days_remaining` counts a started
+day whole and is 0 once closed. `unregistered` lists only devices
+that hold a captaincy, a team ownership or a subscription.
+
+## How long the server keeps things
+Records that expire by themselves. MongoDB removes a row within about a minute
+of the time given.
+
+| Record | What it holds | How long | In the export | Removed by erasure |
+|---|---|---|---|---|
+| Audit log (`audit_log`) | Role changes, removals, operator actions, erasures, pre-1.0 registrations: action, team, device ids, member id, request id, time, and a detail that can hold an attestation key id and app version, a subscription's transaction id, a report id, a role or join policy, the operator's label and the reason they typed | 90 days | No | No, it expires |
+| Join request (`join_requests`) | Device id, team, time | 30 days (can be accepted for 14), or until decided or withdrawn | Yes | Yes |
+| Join decline (`join_declines`) | Device id, team, time | 7 days | Yes | Yes |
+| Idempotency record (`idempotency_records`) | Device id, `Idempotency-Key`, the team it created | 24 hours | No | Yes |
+| Registration challenge (`device_challenges`) | Challenge, device id, IP address | 15 minutes (valid for 5), or until used | No | No, it expires |
 
 ## Not built yet (post-launch)
 - Per-request App Attest assertions and `sign_count` tracking (field exists).
@@ -147,7 +173,8 @@ must not be in `API_TOKENS`, where it would be an operator (admin) key.
   `{device_id, reason}` with an admin `Authorization: APIKey`. Audited as
   `subscription_payer_reassigned`; the team is detached if the new payer cannot
   manage it. Device credentials get 401.
-- Export rows include `app_account_token`.
+- Export rows include `app_account_token` only when it is the exporting device's
+  own id; otherwise the key is absent.
 - A Team subscription auto-attaches when the payer captains or owns exactly one
   team. Otherwise the app attaches it with
   `PUT /devices/<id>/entitlements/<original_transaction_id>/team {team_code}`;
@@ -492,6 +519,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   `deleted_team_events` counts the deleted events that carried a team (shown on a
   team timeline), so the app can state it in the delete confirmation. The field is
   additive; clients that read only `deletion_id` are unaffected.
+- **An erasure that fails can be sent again** with the same secret, until it answers
+  `202`, and ends as if it had not been interrupted. Keep the secret until then. The
+  count above covers only the events the last request still found.
 - **Erasure unlinks subscriptions instead of deleting them.** Apple keeps sending
   notifications for a subscription after the device that paid for it is erased, and
   every signed transaction still carries the device id as `appAccountToken`. Deleting

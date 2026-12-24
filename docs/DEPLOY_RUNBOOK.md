@@ -3,8 +3,8 @@
 Covers the stacked local branches up to `feature/claude_cli_ugc-export-observability`.
 The backend **fails closed**: under `ENV=prod` it refuses to boot unless
 `API_TOKENS`, `MONGO_URL`, `ATTEST_APP_ID`, `ATTEST_APPLE_ROOT_CERTS_PATH`,
-`ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, `APPLE_APP_ID_PREFIX` and `APP_STORE_URL`
-are set (and both cert paths load at least one certificate) and `TRUSTED_PROXY_COUNT` is at least 1, and the built-in `hi-bob` admin default is
+`ENTITLEMENT_APPLE_ROOT_CERTS_PATH`, `APPLE_APP_ID_PREFIX`, `APP_STORE_URL`
+and `LEGACY_REGISTRATION_CLOSES_AT` are set (and both cert paths load at least one certificate) and `TRUSTED_PROXY_COUNT` is at least 1, and the built-in `hi-bob` admin default is
 gone. Do the steps below **before** deploying, or the app will crash-loop on
 boot. Nothing here has been applied to prod — these are for Ben.
 
@@ -12,6 +12,12 @@ boot. Nothing here has been applied to prod — these are for Ben.
 StoreKit receipts travel in request headers/bodies, and Apple only delivers App
 Store Server Notifications to `https://`. Do not deploy (or point a build at the
 backend) until the host terminates TLS; every verify step below uses `https://`.
+
+**Precondition: the app no longer sends an API key.** An app route answers `426`
+to a request with an API key and no device secret, so the 1.0 build must be made
+from an app `master` that contains
+`61f8afcefc0d040b6685643410cfdba00304e276` (key removed, every request tested, and
+a CI rule that keeps it out).
 
 ## Pre-deploy data steps (one maintenance window, web scaled to zero)
 These run against prod Mongo **before** the new build serves traffic; the new
@@ -90,7 +96,11 @@ The window, in order:
 
 1. **Before the window:** apply the section 1 config (section 1 gives the
    commands, with `--no-restart`). The running PR #14 build doesn't read the new
-   keys.
+   keys. Check the closing date first, in a checkout of the build to deploy:
+   `ENV=dev LEGACY_REGISTRATION_CLOSES_AT=<the date> python -m match_tracks.check_registration_date`.
+   Also check there that the operator captain route exists:
+   `grep -rn "/operator/teams/<code>/captain" match_tracks`. **If it prints
+   nothing, stop:** a wrong captain could not be corrected after the deploy.
 2. **Stop serving:** `dokku ps:scale match-tracks web=0`. This stops the PR #14
    containers, and later deploys start no web container while the scale is 0.
 3. **Back up the database** (after the scale-down, so nothing writes after the
@@ -121,7 +131,11 @@ The window, in order:
    `mongodump --archive` (the restore above fails clearly if not).
 5. **Build the new image without serving:** from a checkout of `master`,
    `git push dokku master:main` (section 4). With web at 0 it builds and
-   releases but starts nothing.
+   releases but starts nothing. Check the closing date in the app's new
+   configuration:
+   `dokku run match-tracks python -m match_tracks.check_registration_date`.
+   Fix the date before going on if it exits with `STOP`: the server starts with
+   any date, but one in the past refuses every pre-1.0 device.
 6. **Run data steps 1–7 below**, the Python ones with `dokku run`, each after
    its preview.
 7. **Serve:** `dokku ps:scale match-tracks web=1`, then run section 4's checks.
@@ -164,7 +178,9 @@ authenticates only `Authorization: APIKey` (its built-in `hi-bob`), which the
 registering iOS build no longer sends. Their `device_secrets` rows are gone
 too, so if the new build is deployed again they are refused until they
 register again (check for iOS: that the app re-registers when its secret is
-refused). PR #14 does not read the section 1 config, so that can stay.
+refused). PR #14 does not read the section 1 config, so that can stay, except
+`LEGACY_REGISTRATION_CLOSES_AT`: set a new date before deploying the new build
+again, or devices with data are refused once the old one has passed.
 
 1. **Entitlements migration:** `dokku run match-tracks env PYTHONPATH=. python scripts/migrate_entitlements_v4.py`.
    It drops the old unique `(device_id, product_id)` index and backfills
@@ -200,7 +216,8 @@ refused). PR #14 does not read the section 1 config, so that can stay.
    ```
    If it lists a key, delete the stale `device_secrets` rows in `mongosh` (the
    operator revoke route needs the app running, and it is stopped); the
-   affected device re-registers.
+   affected device re-registers. A device that has data can't register again
+   after `LEGACY_REGISTRATION_CLOSES_AT`, so delete its row before that date.
    New rows store the key id canonically (standard-alphabet, padded base64 of
    the decoded bytes), so URL-safe or unpadded spellings of one key collide.
    iOS already sends that form, so existing rows need no rewrite; this should
@@ -218,7 +235,11 @@ refused). PR #14 does not read the section 1 config, so that can stay.
       the team) with what will happen to it, the memberships it would create,
       the captain it would elect, owner hand-overs, the move to approval and
       the default teams it would clear (step (d) below, which only the backup
-      undoes), then the totals and a `plan_hash`.
+      undoes), then every team's captain after the run (elected or existing,
+      with the player's name), the devices with no secret that will hold a
+      captaincy, a team ownership or a subscription, the teams with a code
+      that is not only capital letters and digits (by name and hash;
+      `--find-team <hash>` shows the code), the totals and a `plan_hash`.
    2. **Review each team** against the roster you know. By default every
       candidate becomes a member: that is exactly the access PR #14 grants
       through its `Player.team_code` fallback, so it widens nothing. PR #14
@@ -231,13 +252,21 @@ refused). PR #14 does not read the section 1 config, so that can stay.
       repeatable). Their default team is cleared instead. An unknown hash
       is an error and nothing is written. If you exclude anything, run the
       dry run again with those flags and review its table and `plan_hash`.
+      **Check the captain of every team** against the person you know runs it.
+      Note the wrong ones and correct them after the deploy with
+      `POST /operator/teams/<code>/captain`; if the build being deployed
+      doesn't have that route (window item 1), stop. Before the first deploy no device
+      has a secret, so the unregistered list names every captain, owner and
+      payer; compare it with `GET /operator/legacy-devices` later (section 5).
+      This output holds players' names: keep it on your terminal.
    3. **Real run** with the same flags and that hash:
       `dokku run match-tracks python -m match_tracks.migrate_v3 --confirm-plan <plan_hash> [the same flags]`.
       It recomputes the plan, prints the same table for the record and
       applies it only if the hash matches; otherwise it exits 2 and writes
       nothing (the data or the flags changed since the dry run: go back to
       1). The hash is keyed like the labels below, covers every planned
-      write and the flags, and reveals no code.
+      write and the flags, and reveals no code. It leaves out what the run
+      doesn't write: existing captains, players' names, unregistered devices, irregular codes.
    Teams are printed as `'<name>' [<hash>]` (the name as a Python string
    literal, so control characters in it show as escapes) and devices as
    `device <hash>`, never by code: `Team.code` is the primary key (the Mongo
@@ -366,7 +395,8 @@ refused). PR #14 does not read the section 1 config, so that can stay.
   App Attest registration). No `Authorization` header. Admin keys are rejected
   there. See `BACKEND_DEVICE_REGISTRATION.md`.
 - **Operator routes** — `GET /reports`, `POST /reports/<id>/review`,
-  `DELETE /devices/<id>/secret` and `PATCH /operator/teams/<code>` — take
+  `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>` and
+  `GET /operator/legacy-devices` — take
   `Authorization: APIKey <API_TOKENS key>`. Owner rename/archive/claim and field
   seed requests are app routes for the owning/requesting device.
 - **Abusive team name:** `PATCH /operator/teams/<code>` with
@@ -399,7 +429,8 @@ pre-deploy window and always with `--no-restart`: `config:set` and
 window would bring PR #14 back up against migrated rows. The new values take
 effect when the new build starts (window item 7).
 
-**`API_TOKENS` holds the operator key, a secret.** Create the key in your
+**`API_TOKENS` holds the operator key, a secret. Create a new operator key for
+the full deploy**; the command below replaces whatever is set. Create it in your
 password manager (at least 32 characters, e.g. 32 random bytes URL-safe
 base64; prod refuses to boot on a shorter key) and paste it at a hidden
 prompt, so it is not in your shell history, on screen or in the commands
@@ -423,7 +454,8 @@ the host, and that `dokku config:help` lists `--encoded`.
 
 - `ENV=prod` and `MONGO_URL` are already set on the app (leave them).
 - The Apple keys in 1a (`ATTEST_APP_ID`, both root cert paths, `APPLE_APP_ID_PREFIX`,
-  `APP_STORE_URL`) are **required**: the app will not boot without them.
+  `APP_STORE_URL`) and `LEGACY_REGISTRATION_CLOSES_AT` are **required**: the app
+  will not boot without them.
 - `DEVICE_API_KEYS` is optional (defaults to `{}`); app auth uses `X-Device-Secret`.
 - `LEGACY_SHARED_API_KEYS`: leave unset in prod (see the hard cut above).
 
@@ -435,6 +467,7 @@ the host, and that `dokku config:help` lists `--encoded`.
 | `ENTITLEMENT_APPLE_ROOT_CERTS_PATH` | Path to Apple's root PEM for StoreKit JWS (file or directory); must load at least one certificate (directories: `.pem`/`.crt`/`.cer` files only) | **Boot refused** |
 | `APPLE_APP_ID_PREFIX` | The 10-char Apple Team ID, used in the `apple-app-site-association` document | **Boot refused** (otherwise the AASA would ship the `TEAMID` placeholder and Universal Links would not work) |
 | `APP_STORE_URL` | The App Store listing URL, e.g. `https://apps.apple.com/app/matchtracker/id<numeric id>`; the `/join/<code>` invite page links to it | **Boot refused** (otherwise the invite page would link to the `id0000000000` placeholder) |
+| `LEGACY_REGISTRATION_CLOSES_AT` | When registration of pre-1.0 devices closes: **30 days after the 1.0 TestFlight build is available to testers** (the deploy is planned for the day that build is ready), as an ISO 8601 date (its midnight) or datetime, UTC unless it carries an offset. If the build slips, move it too. Every start logs the date and the days remaining, with a warning when it is past or more than 60 days ahead | **Boot refused** (also if it doesn't parse, in every environment); elsewhere unset means open |
 | `ENTITLEMENT_ALLOWED_ENVIRONMENTS` | Comma-separated or JSON list of Apple environments whose purchases grant entitlements. Default `Production,Sandbox` | Default applies |
 | `DEVICE_SECRET_DUAL_ACCEPT` | `0` (leave unset) in prod | Default `0`: any install without a registered secret gets 401 (426 if it sends an API key) on every device route |
 | `ATTEST_ALLOW_DEVELOPMENT` | Leave unset (`0`) in prod; ignored under `ENV=prod` | Default `0`: only production attestations (AAGUID `appattest`) register |
@@ -518,6 +551,7 @@ ssh dokku@service.nicemohawk.com config:set --no-restart match-tracks \
   ENTITLEMENT_APPLE_ROOT_CERTS_PATH='/app/certs/app-store' \
   APPLE_APP_ID_PREFIX='<TEAMID>' \
   APP_STORE_URL='https://apps.apple.com/app/matchtracker/id<numeric id>' \
+  LEGACY_REGISTRATION_CLOSES_AT='<TestFlight build date + 30 days, YYYY-MM-DD>' \
   ENTITLEMENT_ALLOWED_ENVIRONMENTS='Production,Sandbox' \
   DEVICE_SECRET_DUAL_ACCEPT=0 \
   TRUSTED_PROXY_COUNT=1
@@ -668,8 +702,14 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
   read -rs OPERATOR_KEY
   (umask 077; printf 'Authorization: APIKey %s\n' "$OPERATOR_KEY" > ~/.match-tracks-operator-header); unset OPERATOR_KEY
   curl -s -H @"$HOME/.match-tracks-operator-header" 'https://match-tracks.service.nicemohawk.com/reports?status=open'
+  curl -s -H @"$HOME/.match-tracks-operator-header" 'https://match-tracks.service.nicemohawk.com/operator/legacy-devices'
   rm ~/.match-tracks-operator-header
   ```
+- **Right after scaling up**, before anyone updates the app: in the second
+  answer `closed` must be `false` and `closes_at` the date you intended. Run
+  `dokku run match-tracks python -m match_tracks.check_registration_date`
+  again too. If either is wrong, set the right date with `dokku config:set`
+  at once (this restarts the app).
 
 ## 5. After deploy — retire the shared key
 1. Confirm `LEGACY_SHARED_API_KEYS` is unset and `DEVICE_SECRET_DUAL_ACCEPT=0`
@@ -678,4 +718,24 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
    dokku config:get match-tracks LEGACY_SHARED_API_KEYS | wc -c    # must print 0
    dokku config:get match-tracks DEVICE_SECRET_DUAL_ACCEPT          # 0 or nothing
    ```
-2. Remove the shared key from CloudKit so old builds stop fetching it.
+2. Build 18's CloudKit record goes after the closing date (below).
+
+**Pre-1.0 devices.** Registration of pre-1.0 devices closes on
+`LEGACY_REGISTRATION_CLOSES_AT`; registrations are audited.
+- **On day 14 and day 25** after the build reached testers, call
+  `GET /operator/legacy-devices` with the operator key (header file as in
+  section 4) and contact the testers behind the `unregistered` devices: those
+  still to register that hold a captaincy, a team ownership or a subscription.
+  They need to open the 1.0 build before the date.
+- `registered` is the audit. Its rows expire after 90 days, so save the answer
+  if you need it longer.
+- Correct a captain with `POST /operator/teams/<code>/captain`.
+- To give everyone more time, set a later date with `dokku config:set` (this
+  restarts the app) **before** the old one passes. Set after it, a later date
+  reopens registration for every pre-1.0 device that has not registered, and
+  does not help a device whose app has already started over with a new id.
+- **After the closing date, once build 18 is retired** (no tester still has it;
+  it was installed from Xcode, so it doesn't expire like a TestFlight build),
+  clean up: CloudKit dashboard → public database → delete the record `default` in
+  **both** environments, Development and Production. `API_TOKENS` must hold only
+  the operator key from section 1.

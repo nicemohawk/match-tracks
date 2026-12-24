@@ -120,6 +120,7 @@ Production runs on [dokku](https://dokku.com/) (app `match-tracks`, deploy
 branch `main`). **Deploys and any change to production config are made by Ben
 only.** Follow `docs/DEPLOY_RUNBOOK.md`. In short: set the env config it lists
 (`API_TOKENS`, `ATTEST_APP_ID`, Apple root cert paths, `TRUSTED_PROXY_COUNT=1`,
+`LEGACY_REGISTRATION_CLOSES_AT`,
 …), push to the dokku remote's `main`, verify `/health`, then run any one-off
 migration the runbook names. The committed `Pipfile.lock`, as tested and audited
 by CI, is what ships: never run `pipenv lock` at deploy time. Dependency changes
