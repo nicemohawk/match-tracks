@@ -429,9 +429,8 @@ pre-deploy window and always with `--no-restart`: `config:set` and
 window would bring PR #14 back up against migrated rows. The new values take
 effect when the new build starts (window item 7).
 
-**`API_TOKENS` holds the operator key, a secret. Create a new one for this
-deploy**, not the key build 18 reads from CloudKit: the command below replaces it,
-and no app needs a key in this build. Create the key in your
+**`API_TOKENS` holds the operator key, a secret. Create a new operator key for
+the full deploy**; the command below replaces whatever is set. Create it in your
 password manager (at least 32 characters, e.g. 32 random bytes URL-safe
 base64; prod refuses to boot on a shorter key) and paste it at a hidden
 prompt, so it is not in your shell history, on screen or in the commands
@@ -719,7 +718,7 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
    dokku config:get match-tracks LEGACY_SHARED_API_KEYS | wc -c    # must print 0
    dokku config:get match-tracks DEVICE_SECRET_DUAL_ACCEPT          # 0 or nothing
    ```
-2. The key that build 18 reads from CloudKit goes after the closing date (below).
+2. Build 18's CloudKit record goes after the closing date (below).
 
 **Pre-1.0 devices.** Registration of pre-1.0 devices closes on
 `LEGACY_REGISTRATION_CLOSES_AT`; registrations are audited.
@@ -736,21 +735,7 @@ Then run the data steps, `dokku ps:scale match-tracks web=1`, and verify:
   reopens registration for every pre-1.0 device that has not registered, and
   does not help a device whose app has already started over with a new id.
 - **After the closing date, once build 18 is retired** (no tester still has it;
-  it was installed from Xcode, so it doesn't expire like a TestFlight build), retire its key, in this order:
-  1. Make sure no operator uses that key: every operator request and script must
-     work with the separate operator key from section 1. If that key is the same
-     one, first create a new operator key as in section 1.
-  2. CloudKit dashboard → public database → delete the record `default` (its
-     field `apiKey` is the key build 18 reads) in **both** environments,
-     Development and Production.
-  3. Drop the key from `API_TOKENS` by setting it to the operator key alone, in
-     a shell on the dokku host (this restarts the app):
-     ```
-     read -rs OPERATOR_KEY    # paste the operator key, not build 18's
-     dokku config:set match-tracks "API_TOKENS={\"$OPERATOR_KEY\":\"operator\"}"
-     unset OPERATOR_KEY
-     ```
-     With several operator keys, list each of them in that JSON object. If
-     section 1's command already replaced build 18's key, this changes nothing.
-  4. Check: `GET /reports?status=open` answers `200` with the operator key and
-     `401` with the old one (header file as in section 4, one key at a time).
+  it was installed from Xcode, so it doesn't expire like a TestFlight build),
+  clean up: CloudKit dashboard → public database → delete the record `default` in
+  **both** environments, Development and Production. `API_TOKENS` must hold only
+  the operator key from section 1.
