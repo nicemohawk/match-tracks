@@ -9,7 +9,7 @@ never do.
 |---|---|---|
 | iOS app (normal) | `X-Device-ID: <UUID>` + `X-Device-Secret: <secret>` | **No `Authorization` header.** |
 | iOS app, legacy build (dev/staging only) | `X-Device-ID: <UUID>` + `Authorization: APIKey <legacy shared key>` | Accepted only while `DEVICE_SECRET_DUAL_ACCEPT=1`, which production refuses to boot with; scoped to that device id, never admin. |
-| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`. Ignored on app routes. |
+| Operator | `Authorization: APIKey <API_TOKENS key>` | Only `GET /reports`, `POST /reports/<id>/review`, `DELETE /devices/<id>/secret`, `PATCH /operator/teams/<code>`, `POST /operator/teams/<code>/captain`, `POST /operator/entitlements/<original_transaction_id>/payer`. Ignored on app routes. |
 
 `X-Device-ID` must be a hyphenated UUID (any case; iOS `uuidString` is fine),
 else `400 invalid_device_id`.
@@ -186,7 +186,9 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   codes) are moved to `approval` by the deploy migration.
 - `POST /teams` makes the creating device the team's captain member
   immediately; its own later join is a no-op `200 {joined: false}`.
-- Joining an approval team returns `202 {pending: true, team_code, join_code}`. The first
+- Joining an approval team returns `202 {pending: true, team_code, join_code, member_id}`
+  (`member_id` is the request's own id, kept as the membership's id if it is
+  accepted; in a rare race it is `null`, and the pending row then has it). The first
   member of a memberless team still gets `201` and becomes captain, except on a
   legacy team: there only a device that was a member when it was migrated (an
   "original member") does; anyone else gets `202 pending`.
@@ -229,8 +231,14 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   digits without `0 O 1 I L`, so the app may upper-case input but need not. A
   legacy mixed-case code from before server-generated codes resolves only as
   stored (exact case).
+- **A code the server issues never contains a dot.** That covers every `join_code`
+  and `team_code` made by `POST /teams` and every `join_code` made by a rotation. A
+  legacy team's code was chosen by a client and never checked, so its `team_code`,
+  and its `join_code` until the first rotation, may contain any character, a dot
+  included. Percent-encode codes in paths.
 - `GET /devices/<id>/teams` row `status`: `active` (with `team_name`, `archived`,
-  `joined_at`), `pending` (live request, `requested_at`), `declined` (cooldown
+  `joined_at`), `pending` (live request, `requested_at`, `member_id`,
+  `earliest_action_at`, `objected`; see "Captain recovery"), `declined` (cooldown
   active; `retry_after` seconds, no `requested_at`) and `expired` (request older
   than 14 days, `requested_at`; kept visible until its row is swept at 30 days).
   `declined` and `expired` rows carry `team_code` but no `join_code`, so a
@@ -484,8 +492,14 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   negative limit now means 1 (it used to return every match unpaged), larger
   values are clamped to 100, and a non-numeric limit means the default 20. The
   response's `limit` is the value applied.
+- Export includes `captain_recoveries`, rows of `{team_code, member_id, confirmed_at,
+  objected_at}`: the recoveries the device took part in, with only its own
+  confirmation and objection times. A recovery of its own also has `requested_at`,
+  `first_confirmed_at`, `closed_at` and `closed_reason`. `team_code` is `null` unless
+  the device is an active member.
 - Export includes `join_requests` and `join_declines`, and `last_seen`: the time of
-  the device's last authenticated request (or `null`), recorded at most once an hour.
+  the device's last authenticated request (or `null`), recorded at most once an hour
+  (for a captain, also the first request after a recovery of the team opens).
 - **Erasure reports shared-timeline deletions.** `DELETE /devices/<id>` still answers
   `202` and still deletes every event the device authored, including those on team
   timelines. The body is now `{"deletion_id": "<uuid>", "deleted_team_events": <int>}`;
@@ -545,7 +559,73 @@ Full rules: `docs/CAPTAIN_APPROVED_JOINS.md`.
   The cap holds under concurrent submissions: when racing reports cross it, only
   those ranked past the 20th (by time, then report id) are refused.
 
+## Captain recovery (the captain has a new phone)
+A new phone is a new device, so it joins like anyone else.
+
+**The old phone still opens.** The new phone joins, the old one accepts it and hands
+over (`POST /teams/<code>/captain`), then the old one leaves the team. Leaving keeps
+the Team plan attached. **Don't use `DELETE /devices/<id>` (Delete My Data) on the old
+phone until the subscription has moved to the new one:** erasure detaches a plan that
+phone pays for.
+
+**The old phone is gone.** Support makes the new phone captain, 72 hours or more after
+a teammate has confirmed it. Times are UTC with a `Z`.
+
+1. **The waiting phone** shows its own `member_id`, from the `202` or from its `pending`
+   row in `GET /devices/<id>/teams`. That row's `earliest_action_at` is the first
+   confirmation plus 72 hours, and `null` until someone has confirmed. Once the
+   captain has objected, `objected` is `true` (otherwise `false`) and
+   `earliest_action_at` is `null`. Only the requester's own rows carry these.
+2. **A teammate confirms** with `POST /devices/<id>/reports`
+   `{"target_type": "captain_recovery", "target_id": "<waiting member_id>", "team_code": "<code>"}`.
+   `reason` is optional for this type, and neither it nor `note` is stored. It isn't a
+   content report and doesn't count toward the report cap.
+
+   | Answer | When |
+   |---|---|
+   | `201 {member_id, first_confirmed_at, earliest_action_at}` | Confirmed. `200` with the same body when this device already had |
+   | `400 invalid_field` (`field`) | `target_id` or `team_code` missing or not a string |
+   | `400 cannot_confirm_self` | `target_id` is the sender's own |
+   | `403 not_a_member` | The sender isn't an active member of that team, or there is no such team |
+   | `403 joined_after_request` | The sender joined after the phone asked to join. If `target_id` is already an active member: the sender has been a member for less than 72 hours |
+   | `404 unknown_request` | `target_id` is neither a live pending request nor an active member of that team |
+   | `409 captain_objected` | The captain has objected |
+   | `409 recovery_already_open` | A recovery for another phone is open on that team |
+   | `429 recovery_limit` (`retry_after` seconds, in the body) | That phone already had a recovery in the last 30 days |
+
+3. **The captain is told.** `GET /teams/<code>` has `captain_recovery` for the captain
+   only (the key is absent for others): `null`, or `{member_id, player_name,
+   requested_at, first_confirmed_at, earliest_action_at, objected_at}`. `requested_at`
+   is `null` when the phone was already a member. The captain objects with
+   `POST /teams/<code>/captain-recovery/objection {"member_id": "<member_id>"}` → `204`,
+   also when repeated. `403 not_captain`, `400 invalid_member_id`, `404 unknown_recovery`
+   (none is live for that id).
+
+A recovery ends when the captain changes to the new phone, when the request is gone
+(declined, expired, join code rotated, or left), or after 14 days; `captain_recovery`
+and `earliest_action_at` are then `null`. Accepting the request doesn't end it. An
+objection stands until the recovery ends, and until then no other recovery can open on
+that team: the captain declines the request to clear it at once.
+
+**Operator:** `POST /operator/teams/<code>/captain {member_id, reason, dry_run?, force?}`
+makes that member, or pending phone, the only captain and the owner. The old captain
+stays as a player and no subscription changes. `200` returns `{dry_run, force,
+team_code, team_name, new_captain: {member_id, device_id, status: active|pending},
+old_captain: {member_id, last_seen, possibly_seen_since_request}|null, old_owner_member_id, team_subscriptions:
+[{original_transaction_id, status, expires_at, payer_is_new_captain}], recovery:
+{requested_at, first_confirmed_at, earliest_action_at, objected_at, confirmations:
+[{member_id, role, joined_at, confirmed_at}]}|null, refusals: [{reason, message?}]}`, as
+things were before the change. `last_seen` is a time or `"unknown"`;
+`possibly_seen_since_request` is `true` when that time is in the hour before the
+request, and refuses nothing. Without `force`
+it answers `409 {reason, message?, refusals}` for `no_confirmation`,
+`confirmation_too_recent`, `captain_objected` or `captain_seen_since_request`. Never
+overridden: `404 unknown_team|unknown_member`, `409
+team_archived|member_removed|request_expired`, `400
+invalid_member_id|reason_required|invalid_dry_run|invalid_force`.
+
 ## How long the server keeps things
 | Record | What it holds | How long | In the export | Removed by erasure |
 |---|---|---|---|---|
-| `last_seen` | the time of the device's last authenticated request, written at most once an hour | as long as the device exists | yes, `last_seen` | yes |
+| `last_seen` | the time of the device's last authenticated request, written at most once an hour; for a captain also from when a recovery made the server record the next one | as long as the device exists | yes, `last_seen` | yes |
+| Captain recoveries | team, the waiting phone's device and `member_id`, when it asked to join, who confirmed and when, the captain's objection, when and why it closed | 90 days after the first confirmation | yes, `captain_recoveries` (the device's own part) | yes: its own recoveries, its confirmations, its objection |

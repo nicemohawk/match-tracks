@@ -9,8 +9,8 @@ from collections import Counter
 
 import pytest
 
-from match_tracks.models import (DeviceSecret, DeviceTeamMembership, Entitlement,
-                                 IdempotencyRecord, JoinRequest, Team)
+from match_tracks.models import (CaptainRecovery, DeviceSecret, DeviceTeamMembership,
+                                 Entitlement, IdempotencyRecord, JoinRequest, Team)
 from tests.helpers import create_team, new_uuid
 from tests.test_entitlements_v4 import TEAM_YEARLY, transaction_jws
 
@@ -73,6 +73,29 @@ def test_same_device_joining_concurrently_files_one_pending_request(
     assert status_counts(responses) == {202: RACERS}, status_counts(responses)
     assert JoinRequest.objects(device_id=joiner, team_code=code).count() == 1
     assert DeviceTeamMembership.objects(device_id=joiner, team_code=code).count() == 0
+
+
+def test_racing_captain_recovery_confirmations_open_one_and_count_each_device_once(
+        run_in_parallel, client, device_headers_for):
+    code = create_team(client, headers=device_headers_for(new_uuid()), join_policy='approval')
+    waiting_device_id = new_uuid()
+    senders = [new_uuid() for _ in range(RACERS // 2)]
+    headers = {device_id: device_headers_for(device_id) for device_id in [waiting_device_id, *senders]}
+    for sender in senders:
+        DeviceTeamMembership(device_id=sender, team_code=code, member_id=new_uuid()).save()
+    member_id = client.post(f'/devices/{waiting_device_id}/teams', json={'team_code': code},
+                            headers=headers[waiting_device_id]).get_json()['member_id']
+
+    responses = run_in_parallel([
+        (lambda thread_client, sender=sender: thread_client.post(
+            f'/devices/{sender}/reports', headers=headers[sender],
+            json={'target_type': 'captain_recovery', 'target_id': member_id, 'team_code': code}))
+        for sender in senders * 2])  # each device twice
+
+    assert status_counts(responses) == {201: len(senders), 200: len(senders)}
+    assert len({response.get_data() for response in responses}) == 1
+    recovery = CaptainRecovery.objects.get()
+    assert sorted(row['device_id'] for row in recovery.confirmations) == sorted(senders)
 
 
 def test_same_device_joining_an_open_team_concurrently_is_one_membership(

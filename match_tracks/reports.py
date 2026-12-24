@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, current_app, jsonify, request
 from mongoengine.queryset.visitor import Q
 
-from match_tracks import payload_limits
+from match_tracks import captain_recovery, payload_limits
 from match_tracks.auth import auth, current_principal, device_auth_required
 from match_tracks.json_body import json_object
 from match_tracks.memberships import actor_denial, canonical_team_code, log_audit
@@ -88,14 +88,21 @@ def submit_report(identifier):
     denial = actor_denial(identifier)
     if denial:
         return denial
-    cap_denial = _report_cap_denial(str(identifier).lower())
-    if cap_denial:
-        return cap_denial
-
     json_data = request.get_json(silent=True)
     if not isinstance(json_data, dict):
         json_data = {}
     target_type = json_data.get('target_type')
+    if target_type == 'captain_recovery':  # a confirmation, not a content report
+        for field_name in ('target_id', 'team_code'):
+            if not isinstance(json_data.get(field_name), str):
+                return jsonify({'reason': 'invalid_field', 'field': field_name}), 400
+        body, status = captain_recovery.confirm(
+            str(identifier).lower(), json_data['team_code'], json_data['target_id'])
+        return jsonify(body), status
+
+    cap_denial = _report_cap_denial(str(identifier).lower())
+    if cap_denial:
+        return cap_denial
     if not isinstance(target_type, str) or target_type not in ALLOWED_TARGET_TYPES:
         return jsonify({'reason': 'invalid_target_type'}), 400
     reason = json_data.get('reason')

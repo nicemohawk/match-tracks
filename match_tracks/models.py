@@ -410,6 +410,9 @@ class DeviceSecret(db.Document):
     rotated_at = db.DateTimeField(null=True)
     revoked_at = db.DateTimeField(null=True)
     last_seen = db.DateTimeField(null=True)  # authenticated request; written hourly at most
+    # The first request from here on updates last_seen whatever the hourly limit
+    # (set on a team's captain by captain_recovery.watch_captain).
+    last_seen_watched_from = db.DateTimeField(null=True)
 
 
 class DeviceChallenge(db.Document):
@@ -480,6 +483,33 @@ class JoinDecline(db.Document):
     device_id = db.StringField(required=True)
     team_code = db.StringField(required=True)
     declined_at = db.DateTimeField(default=datetime.utcnow)
+
+
+class CaptainRecovery(db.Document):
+    """Teammates' confirmations that a new phone is their captain's.
+
+    ``open_team_code`` equals ``team_code`` while the recovery is open and is
+    absent once closed, so its unique index allows one open recovery per team.
+    Rows expire 90 days after the first confirmation.
+    """
+    meta = {'collection': 'captain_recoveries',
+            'indexes': [{'fields': ['open_team_code'], 'unique': True, 'sparse': True},
+                        ('device_id', 'first_confirmed_at'),
+                        'confirmations.device_id',
+                        {'fields': ['first_confirmed_at'],
+                         'expireAfterSeconds': 60 * 60 * 24 * 90}]}
+    team_code = db.StringField(required=True)
+    open_team_code = db.StringField()
+    member_id = db.StringField(required=True)  # the waiting phone's
+    device_id = db.StringField(required=True)
+    requested_at = db.DateTimeField(null=True)  # None: already an active member
+    first_confirmed_at = db.DateTimeField(required=True)
+    confirmations = db.ListField(db.DictField())  # [{device_id, member_id, confirmed_at}]
+    objected_at = db.DateTimeField(null=True)
+    objected_by_device = db.StringField(null=True)
+    closed_at = db.DateTimeField(null=True)
+    # captain_changed | declined | code_rotated | left | removed | expired | request_gone
+    closed_reason = db.StringField(null=True)
 
 
 class ContentReport(db.Document):

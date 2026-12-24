@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify, request
 
-from match_tracks import entitlements, memberships, payload_limits
+from match_tracks import captain_recovery, entitlements, memberships, payload_limits
 from match_tracks.auth import device_auth_required, effective_device_id
 from match_tracks.json_body import json_object
 from match_tracks.models import (DeviceTeamMembership, JoinDecline, JoinRequest,
@@ -90,6 +90,22 @@ def _members_payload(team, canonical, viewer_device_id):
     return members
 
 
+def _captain_recovery_payload(canonical):
+    """What the captain is told about the team's live recovery, or None."""
+    recovery = captain_recovery.live_recovery(canonical)
+    if recovery is None:
+        return None
+    player = Player.objects(device_id=recovery.device_id).first()
+    return {
+        'member_id': recovery.member_id,
+        'player_name': player_display_name(player) or 'No name',
+        'requested_at': _format_timestamp(recovery.requested_at),
+        'first_confirmed_at': _format_timestamp(recovery.first_confirmed_at),
+        'earliest_action_at': _format_timestamp(captain_recovery.earliest_action_at(recovery)),
+        'objected_at': _format_timestamp(recovery.objected_at),
+    }
+
+
 def _etag_for(body):
     digest = hashlib.sha256(
         json.dumps(body, sort_keys=True, default=str).encode('utf-8')).hexdigest()
@@ -122,6 +138,8 @@ def get_team(code):
         'team_features': features_active,
         'team_features_until': _format_timestamp(features_until),
     }
+    if my_membership and my_membership.role == 'captain':
+        body['captain_recovery'] = _captain_recovery_payload(canonical)
 
     etag = _etag_for(body)
     if request.headers.get('If-None-Match') == etag:
@@ -252,6 +270,7 @@ def remove_member(code, member_id):
         memberships.log_audit(canonical, 'remove', subject_member_id=member_id)
         memberships.reassign_captain(canonical)  # in case the captain removed self
         memberships.hand_ownership_to_captain(canonical, row.device_id)
+        captain_recovery.close_if_over(canonical, 'removed')
     return '', 204
 
 
@@ -305,6 +324,27 @@ def hand_over_captain(code):
     new_captain.role = 'captain'
     new_captain.save()
     memberships.log_audit(canonical, 'handover', subject_member_id=new_captain.member_id)
+    captain_recovery.close_if_over(canonical)
+    return '', 204
+
+
+# OBJECT to a captain recovery (captain)
+@teams_blueprint.route('/teams/<code>/captain-recovery/objection', methods=['POST'])
+@device_auth_required
+@rate_limited('write')
+def object_to_captain_recovery(code):
+    team, canonical = _resolve_team_or_404(code)
+    if team is None:
+        return _missing_team_denial('not_captain')
+    captain_denial = memberships.require_captain(canonical)
+    if captain_denial:
+        return captain_denial
+
+    member_id = json_object().get('member_id')
+    if not isinstance(member_id, str) or not member_id:
+        return jsonify({'reason': 'invalid_member_id'}), 400
+    if not captain_recovery.record_objection(canonical, member_id, effective_device_id()):
+        return jsonify({'reason': 'unknown_recovery'}), 404
     return '', 204
 
 
@@ -370,6 +410,7 @@ def rotate_code(code):
     if cleared:
         memberships.log_audit(canonical, 'join_requests_cleared_on_rotation',
                               detail=str(cleared))
+        captain_recovery.close_if_over(canonical, 'code_rotated')
     return jsonify({'code': new_code, **memberships.team_code_pair(team)}), 200
 
 
@@ -749,19 +790,11 @@ def decide_join_request(code, member_id):
     if JoinRequest.objects(member_id=req.member_id, team_code=canonical).delete() != 1:
         return jsonify({'reason': 'unknown_request'}), 404
     if accept:
-        from mongoengine import NotUniqueError
-        if memberships.active_membership(req.device_id, canonical) is None:
-            try:
-                DeviceTeamMembership(device_id=req.device_id, team_code=canonical,
-                                     member_id=req.member_id, role='player').save()
-            except NotUniqueError:
-                pass
-        memberships.ensure_team_roles(canonical)
-        memberships.log_audit(canonical, 'join_request_accepted',
-                              subject_member_id=req.member_id)
+        memberships.admit_requester(req)
     else:
         JoinDecline.objects(device_id=req.device_id, team_code=canonical).update_one(
             set__declined_at=datetime.utcnow(), upsert=True)
         memberships.log_audit(canonical, 'join_request_declined',
                               subject_member_id=req.member_id)
+        captain_recovery.close_if_over(canonical, 'declined')
     return '', 204

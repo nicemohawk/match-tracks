@@ -38,6 +38,7 @@ OBJECT_BODY_ROUTES = [
     ('POST', '/fields/seed-request', 'device'),
     ('PATCH', f'/teams/{TEAM}', 'device'),
     ('PATCH', f'/operator/teams/{TEAM}', 'admin'),
+    ('POST', f'/operator/teams/{TEAM}/captain', 'admin'),
     ('PUT', f'/teams/{TEAM}', 'device'),
     ('PUT', f'/teams/{TEAM}/join-policy', 'device'),
     ('PUT', f'/devices/{DEVICE}/player', 'device'),

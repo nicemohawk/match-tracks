@@ -662,6 +662,17 @@ def _detach_if_payer_cannot_manage(entitlement, now):
         _detach(entitlement, now)
 
 
+def attached_team_subscriptions(team_code, device_id):
+    """The App Store Team subscriptions attached to a team, for an operator,
+    each saying whether `device_id` is its payer."""
+    return [{'original_transaction_id': entitlement_reference(entitlement),
+             'status': effective_status(entitlement),
+             'expires_at': _format(entitlement.expires_at),
+             'payer_is_new_captain': entitlement.device_id == device_id}
+            for entitlement in Entitlement.objects(team_code=team_code)
+            if entitlement.source != LEGACY_COMPLIMENTARY_SOURCE and _kind_of(entitlement) == 'team']
+
+
 def _attach(entitlement, team, now):
     previous_code = entitlement.team_code
     entitlement.team_code = team.code
